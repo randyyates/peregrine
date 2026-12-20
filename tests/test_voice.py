@@ -106,7 +106,7 @@ class VoiceTest(unittest.TestCase):
         self.assertEqual((v.rest(), v.hold), ("Here you are.", False))
 
     def test_murmurs_and_phantoms_do_not_stop_it(self):
-        for heard in ("Yeah.", "Mm-hm.", "Uh-huh.", "Okay.", "Yeah, yeah, yeah.", "Mm.", "Ha ha ha ha.", "Thank you.", "Oh, nice.", "All right", "Got it.", "you", "You. You."):
+        for heard in ("Yeah.", "Mm-hm.", "Uh-huh.", "Okay.", "Yeah, yeah, yeah.", "Mm.", "Ha ha ha.", "Thank you.", "Oh, nice.", "All right", "Got it.", "you", "You. You."):
             self.assertTrue(murmur(heard) or phantom(heard), heard)
             ear = Interruption()
             for text in ("Firefox is open on", heard, heard, "results page " + heard, "results page " + heard):
@@ -120,9 +120,9 @@ class VoiceTest(unittest.TestCase):
     def test_it_waits_longer_after_half_a_sentence(self):
         for text in ("Yes.", "Stop.", "no", "Scroll down."):
             self.assertEqual(actions.patience(text), actions.QUICK, text)
-        for text in ("Go to the settings page.", "Can you hear me?", "You look great in that hat."):
+        for text in ("Go to the settings page.", "Is the kettle on?", "You look great in that hat."):
             self.assertEqual(actions.patience(text), actions.NORMAL, text)
-        for text in ("Where is the, uh...", "So we need to go to", "And the.", "It is nearly right, but.", "Scroll down and then go to the blue folder"):
+        for text in ("Where is the, uh...", "Then you have to walk to", "And the.", "It is nearly right, but.", "Scroll down and then go to the blue folder"):
             self.assertEqual(actions.patience(text), actions.UNFINISHED, text)
 
     def test_only_words_spoken_lately_can_be_its_own(self):

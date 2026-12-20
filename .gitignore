@@ -2,6 +2,13 @@
 __pycache__/
 *.log
 .env
+.env.*
+*.db
+
+# Recordings
+*.wav
+*.mp4
+*.webm
 
 # The vault: only its empty folders are shared, never what is in them
 /memory/**

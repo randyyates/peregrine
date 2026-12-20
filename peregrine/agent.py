@@ -24,6 +24,7 @@ class Agent:
         self.desktop, self.planner, self.show, self.recall = desktop, planner, show, recall
         self.hints, self.remember = hints, remember     # lasting notes on apps
         self.speaking = speaking            # a note on a reply that is being read out, or that the user cut off
+        self.open = None                    # (question, command, time, answer) of the last thing held back and not approved
         self.told, self.missed = "", []     # the last such note given; what was said on both sides without the model
         self.phrases = {} if phrases is None else phrases   # replies to questions, and whether they meant yes
         self.job, self.question, self.lock = None, None, threading.RLock()
@@ -178,7 +179,7 @@ class Agent:
                         shown["say"] = True
                         return self.show("say", args[0])
                     if actions.risky(verb, args) and not allowed:
-                        state["end"] = ("confirm", [line, "grave"])
+                        state["end"] = ("confirm", ["", line])
                         return False
                     if not self.acting:
                         self.acting = True
@@ -212,8 +213,19 @@ class Agent:
                 if cancelled():
                     return
                 answered = True
-                prompt = f"The user said yes. Do it now. Their words: {self.answer}" if allowed else \
-                    f"The user did not agree. They said: {self.answer or 'nothing'}"
+                held = end[1][1] if len(end[1]) > 1 else None
+                if allowed and held:        # exactly what was approved, and only that
+                    allowed = False
+                    self.acting = job.begun = True
+                    self.desktop.watch_pointer(True)
+                    self.show("acting", held)
+                    self.desktop.run(*actions.parse(held), cancelled)
+                    self.desktop.settle(cancelled)
+                    prompt = f"The user said yes, and this has been done: {held}\nTheir words: {self.answer}\nNew screenshot. Continue the task, or write done."
+                else:
+                    prompt = f"The user said yes. Do it now, without asking again. Their words: {self.answer}" if allowed else \
+                        f"The user did not agree. They said: {self.answer or 'nothing'}\nGo by what they mean. Do not ask for the same thing " \
+                        "again unless they bring it up."
                 continue
             if end and end[0] == "recall":
                 prompt = f"{self.recall(*end[1])}\nNow answer or continue: {job.text}"
@@ -255,52 +267,89 @@ class Agent:
         return [(f"Frame {i + 1} of {len(frames)}, at {t:.2f} s" + (":" if jpeg else ": no change since the frame before"), jpeg)
                 for i, (t, jpeg) in enumerate(frames)] + [("The whole screen now:", self.desktop.jpeg)]
 
-    def _confirm(self, what, grave=False, cancelled=lambda: False):
-        """Ask, and work out whether the answer is a yes. Only a plain yes allows something grave."""
-        grave = grave or bool(actions.GRAVE.search(what))
-        self.answer, early = self._question(what)
-        said = actions.plain(self.answer)
-        if not said or cancelled():
-            return False
-        clear = bool(actions.YES.fullmatch(said))
-        if clear and not (grave and early):
+    def _confirm(self, what, line=None, cancelled=lambda: False):
+        """Ask, and work out from the meaning of the answer whether it is a yes. line: what was held back, if the model did
+        not ask by itself. An approval of it that comes a moment later, in other words, counts without asking again."""
+        old = self.open if self.open and line and self.open[1] == line and time.monotonic() - self.open[2] < 120 else None
+        job = self.job
+        if old and job and job.start < old[2] and old[3] != "other":
+            return False                    # refused during this very task: do not nag
+        if old and job and job.start >= old[2] and self._meaning(old[0], job.raw, cancelled, True) == "yes":
+            self.answer, self.open = job.raw, None
             return True
-        if not clear and actions.NO.search(said):
-            return False                    # "that works, but..." is for the model to sort out
-        if not clear:
-            verdict = self.phrases.get(said) or self._judge(what, cancelled)
-            if verdict == "other" or cancelled():
-                return False                # a question back, or something else: the model answers it
-            if verdict == "no" or verdict and not grave:
-                self._learn(said, verdict)
-                return verdict == "yes"
-        self.missed.append("You asked: Just to be sure: is that a yes?")
-        again, early = self._question("Just to be sure: is that a yes?")      # short: it may still be reading out the question
-        if not actions.YES.fullmatch(actions.plain(again)) or (grave and early):
-            self.answer = again or self.answer
+        if cancelled():
             return False
-        if not clear:
-            self._learn(said, "yes")
-        return True
+        if line:
+            self.show("held", f"Waiting for your approval: {line}")       # to be read, not heard
+        if line or actions.RAW.search(what):
+            what = old[0] if old else self._plainly(line or what, cancelled)
+        grave, self.open = bool(line or actions.GRAVE.search(what)), None
+        self.answer, early = self._question(what)
+        meaning = "unsure" if self.answer and grave and early else self._meaning(what, self.answer, cancelled, grave)
+        if meaning == "unsure" and not cancelled():
+            again = "I didn't catch whether that was a yes. Shall I go ahead?"
+            self.missed.append(f"You asked: {again}")
+            first = self.answer
+            self.answer, early = self._question(again)      # short: it may still be reading out the question
+            meaning = "unsure" if grave and early else self._meaning(f"{what} {again}", self.answer, cancelled, grave)
+            self.answer = self.answer or first
+        if cancelled():
+            return False
+        if meaning != "yes" and line:
+            self.open = (what, line, time.monotonic(), meaning)
+        return meaning == "yes"
+
+    def _plainly(self, line, cancelled):
+        """One sentence, fit to be heard, for a command that needs approval."""
+        lines = []
+        self.planner.ask(
+            f"This was held back, because the user must approve it first: {line}\nAsk them. Reply with one command and nothing else: "
+            'confirm "one short, plain sentence that says what will happen and what it changes or deletes". It is spoken aloud: no command '
+            "names, options, paths or symbols.", None, lines.append, cancelled)
+        try:
+            verb, args = actions.parse(lines[0])
+            if verb == "confirm" and args[0].strip() and not actions.RAW.search(args[0]):
+                return args[0]
+        except (IndexError, ValueError):
+            pass
+        return "I'm about to run a command that could change things on your computer. Shall I?"
 
     def _question(self, what):
         q = self.question = [threading.Event(), "", False]
-        self.show("confirm", f"{what}  —  say yes or no")
+        self.show("confirm", what)
         q[0].wait(30)
         self.question = None
         return q[1], q[2]
 
-    def _judge(self, what, cancelled):
-        """Ask the model what an unfamiliar reply means, with how the user has put things before. None: unclear."""
+    def _meaning(self, what, answer, cancelled, grave=False):
+        """yes, no, other (a question back, or something else: the model answers it) or unsure. The plainest answers are
+        known; the model judges the rest, in the light of the conversation and of how this user has put things before."""
+        said = actions.plain(answer)
+        if not said or cancelled():
+            return "no"
+        if actions.NEGATIVE.fullmatch(said):
+            return "no"
+        if actions.POSITIVE.fullmatch(said):
+            return "yes"
+        before = self.phrases.get(said)
         lines = []
         self.planner.ask(
-            f"You asked the user: {json.dumps(what)}. They replied: {json.dumps(self.answer)}. Did they approve? Judge only those "
-            f"words, and how this user has spoken before:\n{self.recall(self.answer)}\nReply with one word and no command: yes, no, "
-            "other or unsure. Other: a question, or about something else. Anything short of a clear approval of exactly this is unsure.", None, lines.append, cancelled)
+            f"You asked the user for approval: {json.dumps(what)}. They said: {json.dumps(answer)}. What do they mean? Go by the sense of it "
+            "in this conversation, not by particular words; speech recognition may have got words wrong."
+            + (f" When they said this before, it meant {before}." if before else "") +
+            "\nReply with one word and no command:\nyes: in whatever words, they want it done, as asked\nno: they do not want it, or not now\n"
+            "other: they ask something, want it done differently or on a condition, or talk about something else\n"
+            "unsure: it truly could be either", None, lines.append, cancelled)
         word = actions.plain(lines[0]) if len(lines) == 1 else ""
-        return word if word in ("yes", "no", "other") and not cancelled() else None
+        if cancelled() or word not in ("yes", "no", "other"):
+            return "unsure"
+        if word == "yes" and grave and actions.DOUBT.search(said):
+            return "unsure"                 # something risky is not done on the strength of a guess
+        if word != "other":
+            self._learn(said, word)
+        return word
 
     def _learn(self, said, meaning):
-        if len(said.split()) <= 6 and said not in self.phrases:     # longer ones belong to their question
+        if len(said.split()) <= 6 and self.phrases.get(said) != meaning:     # longer ones belong to their question
             print(f"learned: {said!r} means {meaning}", flush=True)
             self.phrases[said] = meaning

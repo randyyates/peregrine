@@ -29,7 +29,7 @@ LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
 META_SPACE = 0x10000000 | 0x20
 SLEEP_AFTER = 120                           # seconds without speech until the microphone closes
 COLORS = {"off": "#7d8597", "listening": "#3ddc84", "hearing": "#3ddc84", "thinking": "#ffb02e", "acting": "#4c9aff",
-          "recording": "#ff2d2d", "say": "#c58bff", "confirm": "#ff5c5c", "error": "#ff5c5c", "idle": "#3ddc84"}
+          "recording": "#ff2d2d", "say": "#c58bff", "confirm": "#ff5c5c", "held": "#ff5c5c", "error": "#ff5c5c", "idle": "#3ddc84"}
 
 
 class Speech:
@@ -253,14 +253,13 @@ def serve(a):
         desktop.status(state, text)
         bridge.status.emit(state, text)
         if state in ("say", "confirm"):
-            spoken = text.removesuffix("  —  say yes or no")
             if conf["voice"]:
                 if st["on"] and time.monotonic() - st["talking"] < 0.4:
                     voice.wait()            # never start while the user is talking
-                voice.say(spoken, conf["voice_name"], conf["voice_speed"])
+                voice.say(text, conf["voice_name"], conf["voice_speed"])
                 speech.tell("partials")     # so that the user can cut in
             elif conf["subtitles"]:
-                bridge.subtitle.emit(spoken, False)
+                bridge.subtitle.emit(text, False)
         elif state == "thinking":
             if conf["voice"]:
                 voice.wake()
@@ -437,6 +436,8 @@ def serve(a):
                     voice.stop()
             return
         early = "unheard" if voice.unheard else voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
+        if kind in ("maybe", "final") and agent.question and early is True:      # cutting in on the question itself is an answer to it
+            early = not voice.answering(e["since"] + 0.5, True)
         if kind in ("maybe", "final"):
             quiet = stops(text, own) and (voice.speaking or voice.hold)
             text = "" if own and is_echo(text, own, sure=voice.hold) else strip_echo(text, own, voice.hold) if own else text

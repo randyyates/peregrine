@@ -249,7 +249,7 @@ class Window(QtWidgets.QWidget):
                             .replace("&", "&amp;").replace("<", "&lt;"))
         if text and state in ("say", "confirm", "error"):
             self.chat.message("peregrine", text, alert=state != "say")
-        elif text and state in ("acting", "recording", "idle"):
+        elif text and state in ("acting", "recording", "held", "idle"):
             if self.last and text.startswith(self.last + "  ·  "):
                 text = "Done" + text[len(self.last):]       # do not repeat the user's words as Peregrine's
             self.chat.note("→ " + text if state == "acting" else text)

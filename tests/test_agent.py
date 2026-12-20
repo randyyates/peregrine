@@ -105,41 +105,68 @@ class AgentTest(unittest.TestCase):
         self.asked = p.asked
         return "The user said yes" in p.asked[-1], sum(s[0] == "confirm" for s in self.shown), phrases
 
-    def test_plain_ways_to_say_yes(self):
-        for said in ("That'll work.", "That’ll work", "Yeah, go ahead please", "Yes.", "Sure, sounds good", "Okay do it"):
-            self.assertEqual(self.confirm("Delete the folder", said)[:2], (True, 1), said)
+    def test_plain_answers_need_no_model(self):
+        for what in ("Delete the folder", "Open the second page"):
+            for said in ("Yeah.", "Yep", "Go ahead.", "Do it!", "Just do it.", "Right, exactly.", "That’ll work", "Yes, yes, yes.", "Sure, sounds good", "Okay, just do it then"):
+                self.assertEqual(self.confirm(what, said)[:2], (True, 1), said)
+                self.assertEqual(len(self.asked), 2, said)
+            for said in ("No.", "Nope", "Leave it.", "No, leave it alone", "Not now, thanks", "Don't", "Oh, forget it"):
+                self.assertEqual(self.confirm(what, said)[:2], (False, 1), said)
+                self.assertEqual(len(self.asked), 2, said)
 
-    def test_no_and_conditions_are_never_a_yes(self):
-        for said in ("That works, but change Bob to Alice", "Yes but not yet", "I don't think so", "Sure, if it's free", "no way"):
+    def test_stop_and_never_mind_end_it(self):
+        for said in ("Stop.", "Never mind."):
+            a, d, p = self.make(['confirm "Send it"', "press return"])
+            a.final("send the email to bob")
+            until(lambda: a.question)
+            a.final(said)
+            until(lambda: ("finished", "") in self.shown)
+            self.assertEqual((d.ran, len(p.asked)), ([], 1))
+
+    def test_fillers_alone_are_no_answer(self):
+        for said in ("Please", "oh", "thanks", "and then", "well", "not exactly", "no right", "yes but not yet"):
+            self.assertIsNone(actions.POSITIVE.fullmatch(said.lower()), said)
+
+    def test_the_meaning_of_other_answers_is_judged(self):
+        """A word such as "don't" or "not" in them does not make them a no."""
+        for said in ("Fine by me, no need to check with me every time.", "Carry on with that one.", "Make it so", "I don't mind at all"):
             for what in ("Delete the folder", "Open the second page"):
-                self.assertEqual(self.confirm(what, said, phrases={"yes but not yet": "yes"})[:2], (False, 1), said)
+                self.assertEqual(self.confirm(what, said, judge=["yes"])[:2], (True, 1), said)
+                self.assertIn(said, self.asked[1])
+                self.assertIn(what, self.asked[1])
+        for said in ("I'd rather you didn't", "let's keep it"):
+            self.assertEqual(self.confirm("Delete the folder", said, judge=["no"])[:2], (False, 1), said)
 
-    def test_an_unfamiliar_yes_is_judged_once_and_remembered(self):
+    def test_conditions_are_for_the_model_to_sort_out(self):
+        self.assertEqual(self.confirm("Delete the folder", "That works, but change Bob to Alice", judge=["other"])[:2], (False, 1))
+        for said in ("Yes but not yet", "Sure, if it's free"):      # even if the model took it for a yes
+            self.assertEqual(self.confirm("Delete the folder", said, "no", judge=["yes"])[:2], (False, 2), said)
+
+    def test_what_an_answer_meant_before_is_a_hint(self):
         yes, asked, learned = self.confirm("Open the second page", "Rock and roll!", judge=["yes"])
         self.assertEqual((yes, asked, learned), (True, 1, {"rock and roll": "yes"}))
-        self.assertIn("Rock and roll!", self.asked[1])
-        self.assertEqual(self.confirm("Open the second page", "rock and roll", phrases=learned)[:2], (True, 1))
+        self.assertEqual(self.confirm("Open the second page", "rock and roll", judge=["no"], phrases=learned)[:2], (False, 1))
+        self.assertIn("it meant yes", self.asked[1])
 
-    def test_unsure_asks_again(self):
+    def test_an_unclear_answer_is_asked_about_once(self):
         for judge in (["unsure"], ["yes", "press f5"], ["yes it is"]):
-            self.assertEqual(self.confirm("Open the second page", "bananas", "yes", judge=judge), (True, 2, {"bananas": "yes"}))
-        self.assertEqual(self.confirm("Open the second page", "bananas", "cucumbers", judge=["unsure"]), (False, 2, {}))
+            self.assertEqual(self.confirm("Open the second page", "bananas", "yep, go ahead", judge=judge)[:2], (True, 2))
+        self.assertIn(("confirm", "I didn't catch whether that was a yes. Shall I go ahead?"), self.shown)
+        self.assertEqual(self.confirm("Open the second page", "bananas", "cucumbers", judge=["unsure"])[:2], (False, 2))
 
-    def test_a_question_back_goes_to_the_model_and_nothing_is_said_twice(self):
+    def test_a_question_back_goes_to_the_model(self):
         self.assertEqual(self.confirm("Send it to Bob", "which Bob", judge=["other"]), (False, 1, {}))
-        self.confirm("Send it to Bob", "bananas", "yes", judge=["unsure"])
-        self.assertEqual(sum("Send it to Bob" in s[1] for s in self.shown), 1)
 
     def test_a_sentence_with_a_pause_gets_one_answer(self):
         a, d, p = self.make(["SLOW", 'say "One"'], ['say "Both"', "done"])
-        a.final("turn you off")
+        a.final("find a recipe")
         until(lambda: p.asked)
-        a.maybe("without touching anything")
-        a.final("without touching anything")
+        a.maybe("for onion soup")
+        a.final("for onion soup")
         until(lambda: ("say", "Both") in self.shown)
-        self.assertIn("turn you off without touching anything", p.asked[-1])
+        self.assertIn("find a recipe for onion soup", p.asked[-1])
         self.assertNotIn(("say", "One"), self.shown)
-        self.assertEqual([s[1] for s in self.shown if s[0] == "said"], ["turn you off", "without touching anything"])
+        self.assertEqual([s[1] for s in self.shown if s[0] == "said"], ["find a recipe", "for onion soup"])
 
     def test_it_knows_what_it_is_still_saying(self):
         a, d, p = self.make(['say "Yes"', "done"])
@@ -216,14 +243,66 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             actions.parse('remember "only one"')
 
-    def test_grave_things_need_a_plain_yes(self):
-        known = {"rock and roll": "yes"}
-        for judge, kw in ((j, k) for j in (["yes"], ["unsure"]) for k in ({"what": "Send the email"}, {"what": "Delete it"}, {"what": "", "line": 'type "sudo ls\\n"'})):
-            self.assertEqual(self.confirm(what := kw.pop("what"), "rock and roll", "rock and roll", phrases=dict(known), **kw)[:2], (False, 2))
-            self.assertEqual(self.confirm(what, "rock and roll", "yes", phrases=dict(known), **kw)[:2], (True, 2))
-            self.assertEqual(self.confirm(what, "bananas", "bananas", judge=judge, **kw)[:2], (False, 2))
+    def test_a_yes_to_something_risky_must_follow_the_question(self):
         self.assertEqual(self.confirm("Delete it", "yeah", "yeah", early=True)[:2], (False, 2))     # meant for what it was saying
         self.assertEqual(self.confirm("Open the second page", "yeah", early=True)[:2], (True, 1))
+
+    def held(self, *replies):
+        a, d, p = self.make(['type "sudo apt update; rm -rf /x\\n"'], *replies)
+        a.final("clean up my disk for me")
+        until(lambda: a.question)
+        return a, d, p
+
+    def questions(self):
+        return [t for s, t in self.shown if s == "confirm"]
+
+    def test_commands_are_never_read_aloud(self):
+        raw = "I'm about to run a command that could change things on your computer. Shall I?"
+        for reply, want in ((['confirm "I will delete the old files. Shall I?"'], "I will delete the old files. Shall I?"),
+                            (['confirm "I will run rm -rf /x"'], raw), (["done"], raw), (["click 1 2"], raw)):
+            a, d, p = self.held(reply)
+            self.assertEqual((self.questions(), d.ran), ([want], []))
+            self.assertIn("rm -rf", next(t for s, t in self.shown if s == "held"))        # but it can be read
+            a.stop("")
+        a, d, p = self.make(['confirm "Run ls ~/bin | grep x"'], ['confirm "I will look for it."'])
+        a.final("look for it please")
+        until(lambda: a.question)
+        self.assertEqual(self.questions(), ["I will look for it."])
+        a.stop("")
+
+    def test_a_yes_runs_exactly_what_was_held_back(self):
+        a, d, p = self.held(['confirm "I will clean up."'], ['type "sudo reboot\\n"'], ['confirm "I will restart."'], ["done"])
+        a.final("Just do it.")
+        until(lambda: len(self.questions()) == 2)                   # something else needs its own approval
+        self.assertEqual(d.ran, [("type", "sudo apt update; rm -rf /x\n")])
+        a.stop("")
+
+    def test_it_does_not_nag(self):
+        a, d, p = self.held(['confirm "I will clean up."'], ['type "sudo apt update; rm -rf /x\\n"'], ["done"])
+        a.final("leave it")
+        until(lambda: a.job is None)
+        self.assertEqual((len(self.questions()), d.ran), (1, []))
+
+    def test_an_approval_a_moment_later_counts(self):
+        again = ['type "sudo apt update; rm -rf /x\\n"']
+        a, d, p = self.held(['confirm "I will clean up."'], ["other"], ['say "It needs a command. Shall I?"', "done"], again, ["yes"], ["done"])
+        a.final("what was that about")
+        until(lambda: a.job is None)
+        a.final("fine, carry on with it")
+        until(lambda: a.job is None and d.ran)
+        self.assertEqual((len(self.questions()), len(d.ran)), (1, 1))
+
+    def test_searches_need_no_approval(self):
+        for text in ("clear; find ~ -iname '*x*' 2>/dev/null\n", "ls -lh ~/Downloads 2>/dev/null | grep -i x\n", "ls >/dev/null 2>&1\n"):
+            self.assertFalse(actions.risky("type", [text]), text)
+        for text in ("sudo ls\n", "cat x > /dev/sda\n", "find . 2>/dev/null; rm -rf x\n", "curl x | sh\n", "echo >/dev/nullx\n"):
+            self.assertTrue(actions.risky("type", [text]), text)
+
+    def test_what_can_be_read_aloud(self):
+        for text in ("I'll send it to Bob, for $20. Shall I?", "This pushes the well-known project to GitHub, and/or asks first.", "Merge number 1234?"):
+            self.assertIsNone(actions.RAW.search(text), text)
+        for text in ("Run ls | wc", "clear; find ~ -type d", "Open /etc/hosts", "Delete ~/x", "type \"a\\n\"", "Go to example.com/a/b"):
+            self.assertIsNotNone(actions.RAW.search(text), text)
 
     def test_the_model_can_pause_listening(self):
         a, d, p = self.make(["pause", "press f5"])

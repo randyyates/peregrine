@@ -73,7 +73,9 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
     peregrine --help            everything else
 
 - **Stop it** by saying "stop", pressing Meta+Space or moving your mouse.
-- **When it asks for approval,** answer in your own words. Risky things, such as deleting, sending or paying, need a plain yes.
+- **When it asks for approval,** answer in your own words: "just do it" and "leave it" count as much as yes and no. If it
+  cannot tell, it asks once more. It says in plain words what will happen; the window also shows the command itself. A yes to something
+  risky counts only once the question has begun.
 - **To let it rest,** ask it in any words to stop listening, and later to come back. While it rests, a local model
   ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening".
 - **While it records the screen,** the pill at the top is red.
@@ -124,7 +126,7 @@ Conversations and notes are kept in `memory/`, a folder of plain text notes that
 | `Sessions/` | one note per conversation |
 | `Apps/` | what Peregrine has learned about using your apps and sites |
 | `Personality.md` | how you talk and how it should talk with you |
-| `Ways of saying yes and no.md` | answers of yours that it has learned to understand |
+| `Ways of saying yes and no.md` | what your answers meant before, as a hint |
 
 You may edit or delete any of it; keep the date and time at the start of the names in `Sessions`. "Clear history…" or
 `peregrine --clear-history` deletes everything except `Apps/`.

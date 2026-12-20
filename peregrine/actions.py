@@ -13,7 +13,7 @@ NAMED = {"escape": 1, "esc": 1, "backspace": 14, "tab": 15, "return": 28, "enter
 TEXT = ("type", "open", "say", "confirm")
 COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
           "done": (0, 0), "ignore": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0)}
-RISKY = re.compile(r"\b(sudo|rm|mkfs\S*|dd|shred|shutdown|reboot|pkexec)\s|\bgit\s+push|\|\s*(ba|z)?sh\b|>\s*/dev/", re.I)
+RISKY = re.compile(r"\b(sudo|rm|mkfs\S*|dd|shred|shutdown|reboot|pkexec)\s|\bgit\s+push|\|\s*(ba|z)?sh\b|>\s*/dev/(?!(?:null|stdout|stderr|tty)\b)", re.I)
 
 
 def parse(line):
@@ -114,6 +114,13 @@ AGREE = r"(?:yes|yeah|yep|yup|sure|sure thing|ok|okay|confirm|confirmed|approved
         r"please do|that'll work|that will work|that works|works for me|that'll do|sounds good|sounds great|" \
         r"absolutely|definitely|of course|by all means|that's fine)"
 YES = re.compile(rf"(?:please )?{AGREE}(?: (?:and |then )?{AGREE})*(?: (?:please|thanks|thank you|peregrine))*")
+# Answers to a question that need no thinking about. The model judges all others.
+FILL = r"(?:please|just|and|then|well|oh|thanks|peregrine)"
+_AYE = rf"(?:{AGREE}|just do (?:it|that)|yea|aye|right|exactly|correct|that's (?:right|it)|go on)"
+_NAY = r"(?:no|nope|nah|no way|no thanks|don't|don't do (?:it|that)|do not|leave it(?: alone)?|never ?mind|not now|not yet|wait|hold on|forget (?:it|that)|stop(?: it)?|cancel(?: it| that)?)"
+POSITIVE, NEGATIVE = (re.compile(rf"(?:{FILL} )*{w}(?: (?:{FILL}|{w}))*") for w in (_AYE, _NAY))
+DOUBT = re.compile(r"\b(but|unless|until|if|except|instead|not yet|wait|hold on|only|later|maybe|perhaps|first|not sure)\b")
+RAW = re.compile(r"[|<>\\{}`~*]|&&|\$\(|(?:^|\s)--?[a-z]|\S*/\S+/|(?:^|\s)/\w|\b(?:sudo|grep|mkdir|chmod|chown|2>)(?!\w)")    # not fit to be read aloud
 NO = re.compile(r"\b(no|nope|nah|not|never|don't|dont|do not|won't|can't|cannot|shouldn't|isn't|wait|hold|but|unless|until|"
                 r"except|instead|only|if|maybe|later|stop|cancel|wrong|actually|rather|first|\w+n't)\b")
 GRAVE = re.compile(r"\b(delet\w*|eras\w*|remov\w*|wip\w*|overwrit\w*|format\w*|uninstall\w*|empty\w*|trash\w*|discard\w*|reset\w*|"

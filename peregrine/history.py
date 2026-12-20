@@ -47,7 +47,7 @@ class Phrases:
             with os.fdopen(self.history._private(self.path), "a", encoding="utf-8") as f:
                 if not f.tell():
                     f.write("Peregrine learned these from your answers to its questions. Delete or change a line to correct it.\n"
-                            "They are not enough for risky things, such as deleting, sending or paying: those need a plain yes.\n\n")
+                            "They are hints: each answer is judged by what it means at the time.\n\n")
                 f.write(f'- "{said}" means {meaning} ({time.strftime("%Y-%m-%d")})\n')
 
 
