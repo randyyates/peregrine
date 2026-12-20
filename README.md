@@ -147,3 +147,6 @@ Clearing the history empties it, and every start begins a new one.
 
 The app uses the system's Python; speech recognition and the voice run as separate programs in `.venv`. How long it waits before
 replying is set in `peregrine/actions.py` (`QUICK`, `NORMAL`, `UNFINISHED`).
+
+## Licence
+[MIT](LICENSE). The speech models and libraries that the installation downloads have licences of their own.
