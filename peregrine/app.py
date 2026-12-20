@@ -1,0 +1,568 @@
+"""Peregrine: talk, and it uses the computer.
+
+  peregrine              open the window (starts Peregrine if needed)
+  peregrine "request"    do one thing from the terminal, and wait for it
+  peregrine --listen     start or stop listening, like Meta+Space
+  peregrine --stop       stop the current task
+  peregrine --quit       shut Peregrine down
+  peregrine --clear-history    delete every saved conversation
+
+Models are named vendor:model, for example claude:sonnet (your Claude
+subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
+  peregrine --models openai           list what a vendor offers
+  peregrine --set-key openai          save its API key in the desktop keyring
+  peregrine --use openai:ID           switch, now and from now on
+
+  peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
+                                      history=on|off (save conversations),
+                                      voice_name=bm_george, voice_speed=1.25
+"""
+import argparse, getpass, json, os, signal, subprocess, sys, threading, time
+from gi.repository import Gio, GLib
+from . import actions, keys, local, planner
+from .desktop import BUS, OBJ, Desktop, register_shortcut
+from .history import SHOWN, Apps, History, Personality, Phrases
+from .voice import NAME, WAKE, Interruption, Voice, is_echo, murmur, phantom, stops, strip_echo, switch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
+META_SPACE = 0x10000000 | 0x20
+SLEEP_AFTER = 120                           # seconds without speech until the microphone closes
+COLORS = {"off": "#7d8597", "listening": "#3ddc84", "hearing": "#3ddc84", "thinking": "#ffb02e", "acting": "#4c9aff",
+          "recording": "#ff2d2d", "say": "#c58bff", "confirm": "#ff5c5c", "error": "#ff5c5c", "idle": "#3ddc84"}
+
+
+class Speech:
+    """The speech worker. It starts on first use: it takes about 2 GB of GPU memory."""
+    def __init__(self, on_event):
+        self.on_event, self.p = on_event, None
+
+    def start(self):
+        if self.p and self.p.poll() is None:
+            return
+        py = f"{ROOT}/.venv/bin/python"
+        site = subprocess.check_output([py, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
+        libs = ":".join(f"{site}/nvidia/{d}/lib" for d in ("cublas", "cudnn"))
+        self.p = subprocess.Popen([py, "-u", f"{ROOT}/peregrine/stt_worker.py"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True, env={**os.environ, "LD_LIBRARY_PATH": libs})
+        threading.Thread(target=self._read, args=(self.p,), daemon=True).start()
+
+    def _read(self, p):
+        for line in p.stdout:
+            self.on_event(json.loads(line))
+        self.on_event({"ev": "died"})
+
+    def listen(self, on):
+        if on:
+            self.start()
+        self.tell("on" if on else "off")
+
+    def tell(self, word):
+        if self.p and self.p.poll() is None:
+            self.p.stdin.write(word + "\n")
+            self.p.stdin.flush()
+
+
+def parse_setting(text):
+    name, _, value = text.partition("=")
+    kind = type(keys.DEFAULTS.get(name))
+    if name == "model" or name not in keys.DEFAULTS:
+        raise ValueError("Settings: voice, subtitles, wake, history, voice_name, voice_speed")
+    if kind is bool:
+        if value not in ("on", "off"):
+            raise ValueError(f"{name} is on or off")
+        return name, value == "on"
+    if kind is float:
+        if not 0.5 <= float(value) <= 2:
+            raise ValueError(f"{name} is between 0.5 and 2")
+        return name, float(value)
+    return name, value
+
+
+# ---- the terminal side ----
+def session():
+    return Gio.bus_get_sync(Gio.BusType.SESSION)
+
+
+def running(bus):
+    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                         GLib.Variant("(s)", (BUS,)), None, 0, 3000, None).unpack()[0]
+
+
+def send(bus, method, *args):
+    bus.call_sync(BUS, OBJ, BUS, method, GLib.Variant("(s)", args) if args else None, None,
+                  Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
+
+
+def start_in_background(bus, *flags):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    if os.path.exists(LOG):
+        os.unlink(LOG)                      # apps it launched earlier may still write to the old one
+    with os.fdopen(os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "w") as log:
+        subprocess.Popen([f"{ROOT}/run-peregrine", "--serve", *flags], stdout=log, stderr=log,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    end = time.monotonic() + 15
+    while not running(bus):
+        if time.monotonic() > end:
+            sys.exit(f"Peregrine did not start. See {LOG}")
+        time.sleep(0.1)
+
+
+def ask(bus, request):
+    """Send a request and follow it on the terminal. Exit code 1 if it failed."""
+    loop, result = GLib.MainLoop(), {"code": 0}
+
+    def status(*a):
+        state, text = a[5].unpack()
+        if state == "finished":
+            return loop.quit()
+        if state == "error":
+            result["code"] = 1
+        print({"thinking": "…", "acting": "→", "recording": "●", "error": "error:"}.get(state, " "), text, flush=True)
+        if state == "confirm":
+            answer = input("  yes/no: ") if sys.stdin.isatty() else "no"
+            send(bus, "Ask", answer.strip() or "no")
+        elif state == "idle":
+            loop.quit()
+
+    bus.signal_subscribe(BUS, BUS, "Status", OBJ, None, 0, status)
+    bus.watch_name = Gio.bus_watch_name_on_connection(
+        bus, BUS, 0, None, lambda *_: (result.update(code=1), print("Peregrine quit"), loop.quit()))
+    send(bus, "Ask", request)
+    try:
+        loop.run()
+    except KeyboardInterrupt:
+        send(bus, "Stop")
+        result["code"] = 130
+    return result["code"]
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="peregrine", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("request", nargs="?")
+    ap.add_argument("--listen", action="store_true")
+    ap.add_argument("--stop", action="store_true")
+    ap.add_argument("--quit", action="store_true")
+    ap.add_argument("--clear-history", action="store_true")
+    ap.add_argument("--serve", action="store_true", help="run in this terminal and show timings")
+    ap.add_argument("--window", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--use", metavar="VENDOR:MODEL")
+    ap.add_argument("--set", metavar="NAME=VALUE")
+    ap.add_argument("--models", metavar="VENDOR")
+    ap.add_argument("--set-key", metavar="VENDOR")
+    a = ap.parse_args()
+    bus = session()
+    up = running(bus)
+    try:
+        if a.models:
+            return print("\n".join(planner.list_models(a.models)))
+        if a.set_key:
+            if not (planner.VENDORS.get(a.set_key) or (0, 0))[1]:
+                sys.exit(f"{a.set_key} does not use a key")
+            keys.set_key(a.set_key, getpass.getpass(f"{a.set_key} API key (empty removes it): ").strip())
+            return print("Saved")
+        if a.set:
+            name, value = parse_setting(a.set)
+            if up:
+                send(bus, "Set", a.set)
+            else:
+                keys.save(**{name: value})
+            return print(f"{name} is now {a.set.partition('=')[2]}")
+        if a.use:
+            vendor, _ = planner.split(a.use)
+            if vendor != "claude":
+                planner.endpoint(vendor)
+            keys.save(model=a.use)
+            if up:
+                send(bus, "Use", a.use)
+            return print(f"Using {a.use}")
+    except (ValueError, RuntimeError, OSError, GLib.Error) as e:
+        sys.exit(str(e))
+    if a.clear_history:
+        if up:
+            send(bus, "ClearHistory")
+        else:
+            History().clear()
+            if os.path.exists(LOG):
+                os.truncate(LOG, 0)
+        return print("History cleared")
+    if a.serve:
+        return sys.exit("Peregrine is already running") if up else serve(a)
+    if a.stop or a.quit:
+        return send(bus, "Stop" if a.stop else "Quit") if up else print("Peregrine is not running")
+    if not up:
+        if a.request is None and not a.listen:
+            return start_in_background(bus, "--window")
+        start_in_background(bus)
+    if a.request is not None:
+        if not a.request.strip():
+            sys.exit("the request is empty")
+        return sys.exit(ask(bus, a.request))
+    send(bus, "Toggle" if a.listen else "Window")
+
+
+# ---- the desktop side ----
+def serve(a):
+    os.environ["QT_NO_GLIB"] = "1"          # GLib runs in its own thread below
+    from PySide6 import QtCore, QtWidgets
+    from .agent import Agent
+    from .gui import Pill, Subtitles, Tray, Window, icon
+    # X11 (XWayland) lets the pill sit on top without ever taking the focus.
+    app = QtWidgets.QApplication(["peregrine", "-platform", "xcb"])
+    del os.environ["QT_NO_GLIB"]            # apps we launch must not inherit it
+    app.setApplicationName("peregrine")
+    app.setApplicationDisplayName("Peregrine")
+    app.setDesktopFileName("peregrine")
+    app.setWindowIcon(icon())
+    app.setQuitOnLastWindowClosed(False)
+
+    class Bridge(QtCore.QObject):           # carries events from other threads to Qt's
+        status = QtCore.Signal(str, str)
+        said = QtCore.Signal(str)
+        window = QtCore.Signal()
+        subtitle = QtCore.Signal(str, bool)
+        setting = QtCore.Signal(str, object)
+        cleared = QtCore.Signal()
+
+    bridge, st = Bridge(), {"on": False, "paused": False, "ready": False, "heard": time.monotonic(), "used": time.monotonic(),
+                                "talking": 0.0}         # when the microphone last picked up a voice
+    conf = keys.settings()
+    history = History(conf["history"])
+    personality, apps = Personality(history), Apps(history)
+    planner.Planner.note = staticmethod(lambda: personality.note() + apps.note() + history.note())
+    run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
+
+    def show(state, text):
+        if state == "pause":                # the model understood that it should stop listening
+            return run(pause)()
+        if state == "hush":
+            return voice.stop()
+        if state == "continue":
+            return None if voice.hold else carry_on()
+        if state != "finished":
+            print(f"[{state}] {text}", flush=True)
+        try:
+            history.add(state, text)
+            personality.new += state == "said"
+        except OSError as e:                # a full disk must not stop the assistant
+            print(f"history not saved: {e}", flush=True)
+        if state == "said":                 # the user's words: only the conversation shows them
+            return bridge.said.emit(text)
+        st["used"] = time.monotonic()
+        desktop.status(state, text)
+        bridge.status.emit(state, text)
+        if state in ("say", "confirm"):
+            spoken = text.removesuffix("  —  say yes or no")
+            if conf["voice"]:
+                if st["on"] and time.monotonic() - st["talking"] < 0.4:
+                    voice.wait()            # never start while the user is talking
+                voice.say(spoken, conf["voice_name"], conf["voice_speed"])
+                speech.tell("partials")     # so that the user can cut in
+            elif conf["subtitles"]:
+                bridge.subtitle.emit(spoken, False)
+        elif state == "thinking":
+            if conf["voice"]:
+                voice.wake()
+
+    def on_voice(e):
+        if e["ev"] == "start" and conf["subtitles"]:
+            bridge.subtitle.emit(e["text"], True)
+        elif e["ev"] == "done":
+            ear.forget()                    # what it made of this reply says nothing about the next
+            speech.tell("whole")
+            bridge.subtitle.emit("", False)
+        elif e["ev"] == "error":
+            show("error", e["text"])
+
+    def carry_on():
+        rest = voice.rest()
+        if rest and conf["voice"]:
+            print(f"carrying on: {rest}", flush=True)
+            voice.say(rest, conf["voice_name"], conf["voice_speed"])
+            speech.tell("partials")
+
+    def cut_in(text):
+        """The user talks over it: fall silent until they have finished."""
+        print(f"the user cut in: {text}", flush=True)
+        st["heard"] = time.monotonic()
+        voice.stop(hold=True)
+        ear.forget()
+        speech.tell("cut")
+
+    def saying():
+        """For the model: what the user has heard of its last reply, if they did not hear all of it."""
+        if voice.speaking:
+            return f"You are still saying this aloud: {json.dumps(voice.text)}. Your reply is heard after it: add only what is " \
+                   "new, and do not repeat or rephrase any of it."
+        if voice.cut:
+            heard, rest = voice.cut[0], json.dumps(" ".join(voice.cut[1]))
+            return f"You were cut off. The user had heard: {json.dumps(heard)}. Left unsaid: {rest}" if heard else \
+                f"The user went on talking before you could say this, so they heard none of it: {rest}" if voice.cut[1] else ""
+        return ""
+
+    def setting(text):
+        try:
+            name, value = parse_setting(text)
+        except ValueError as e:
+            return show("error", str(e))
+        conf.update(keys.save(**{name: value}))
+        if name == "history":
+            history.on = value
+        if name == "voice":
+            voice.warm() if value else voice.stop()
+        if name == "wake" and not st["on"]:
+            speech.listen(value or st["paused"])
+        bridge.setting.emit(name, value)
+
+    def clear_history():
+        agent.stop("")
+        history.clear()
+        if os.path.exists(LOG):
+            os.truncate(LOG, 0)             # it has the words too
+        with agent.planner.lock:
+            agent.planner.close()           # the model forgets as well
+        personality.new, voice.cut, agent.missed = 0, None, []
+        agent.planner.warm()
+        bridge.cleared.emit()
+        show("idle", "History cleared")
+
+    def grow():
+        try:
+            if personality.grow(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text)):
+                agent.planner.tell(personality.note())
+                print("personality updated", flush=True)
+        except Exception as e:              # it can wait until after the next conversation
+            print(f"personality not updated: {e}", flush=True)
+
+    def use(spec):
+        try:
+            new = planner.make(spec)
+        except Exception as e:
+            return show("error", str(e))
+        old, agent.planner = agent.planner, new
+        keys.save(model=spec)
+        show("idle", f"Using {spec}")
+        with old.lock:                      # let a running turn finish
+            old.close()
+
+    def toggle():
+        if voice.speaking:
+            return voice.stop()
+        if agent.acting or agent.question:
+            return agent.stop("Stopped")
+        listen(not st["on"])
+
+    def pause():
+        """Ignore everything but the phrase that ends this. The microphone stays open; nothing leaves this machine."""
+        if not st["on"]:
+            return                          # a typed request: the microphone is closed already
+        st.update(on=False, paused=True)    # first, so that nothing said meanwhile counts
+        show("say", "I'll rest, then. Just ask when you want me back.")
+        show("off", "Resting. Ask me back, or say “start listening”")
+        if not local.warm():
+            show("off", "Resting. Say “start listening”")
+
+    def called(text):
+        """Resting, and something was said. Only this computer looks at it."""
+        if local.called_back(text) and st["paused"]:
+            listen(True)
+            if NAME.search(text):
+                return agent.final(text)
+            show("said", text)
+            show("say", "I'm listening.")
+
+    def request(text, early=False):
+        """Something the user said to it, or typed."""
+        what = switch(text)
+        if not what:
+            return agent.final(text, early)
+        show("said", text)
+        if what == "pause":
+            return pause()
+        if not st["on"]:
+            listen(True)
+        show("say", "I'm listening.")
+
+    def listen(on):
+        st.update(on=on, paused=False, heard=time.monotonic())
+        speech.listen(on or conf["wake"])
+        voice.release()
+        if not on:
+            agent.stop("")
+            show("off", "")
+            return desktop.close()          # no screen sharing while asleep
+        show("listening", "Listening" if st["ready"] else "Loading speech recognition…")
+        run(connect)()
+
+    def connect():
+        try:
+            desktop.connect()
+        except Exception as e:
+            show("error", str(e))
+
+    def on_speech(e):
+        kind, text = e["ev"], e.get("text") or ""
+        if kind == "ready":
+            st["ready"] = True
+            if st["on"]:
+                show("listening", "Listening")
+            return
+        if kind == "died":                  # for example, another program took the GPU's memory
+            st["ready"] = False
+            if voice.hold:
+                carry_on()
+            show("error", "Speech recognition stopped. Starting it again")
+            time.sleep(3)
+            if st["on"] or st["paused"] or conf["wake"]:
+                st["heard"] = time.monotonic()
+                speech.listen(True)
+            return
+        if kind == "error":
+            return show("error", text)
+        if kind == "mic":
+            return print(f"microphone: {e['name']}", flush=True)
+        if kind == "level":
+            st["talking"] = time.monotonic()
+            return
+        own = voice.recent(e.get("since", 0)) if kind in ("partial", "maybe", "final") else ""
+        if kind == "partial":               # only while Peregrine is talking
+            if not voice.speaking:
+                ear.forget()
+            elif st["on"] and ear.check(text, own):
+                cut_in(text)
+            elif not st["on"]:              # asleep or resting: the room may talk, but "stop" still works
+                st["stops"] = st.get("stops", 0) + 1 if stops(text, own) else 0
+                if st["stops"] == 2:
+                    voice.stop()
+            return
+        early = "unheard" if voice.unheard else voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
+        if kind in ("maybe", "final"):
+            quiet = stops(text, own) and (voice.speaking or voice.hold)
+            text = "" if own and is_echo(text, own, sure=voice.hold) else strip_echo(text, own, voice.hold) if own else text
+            if quiet and not actions.STOP.fullmatch(actions.plain(text)):
+                if voice.speaking:
+                    cut_in(text) if st["on"] else voice.stop()
+                if kind == "final":         # only the talking had to stop
+                    voice.release()
+                    agent.missed.append(f"The user said: {text}")
+                return
+            if phantom(text):
+                text = ""
+            if (own or voice.hold) and murmur(text) and not voice.answering(e["since"] + 0.5, agent.question):
+                if kind == "final":         # it talks on; the model learns of it with the next request
+                    print(f"a murmur: {text}", flush=True)
+                    if st["on"]:
+                        show("said", text)
+                        agent.missed.append(f"The user said, while you were talking: {text}")
+                    if voice.hold:
+                        carry_on()
+                return
+            if text and voice.speaking and (st["on"] or quiet):
+                cut_in(text) if st["on"] else voice.stop()
+            if kind == "final" and voice.hold:
+                if not text:                # a noise, or its own voice after all
+                    return carry_on()
+                voice.release()
+            if not text:
+                return
+        if st["paused"]:
+            if kind == "final" and switch(text) == "resume":
+                request(text)
+            elif kind == "final" and text:
+                run(called)(text)
+            return
+        if not st["on"]:                    # asleep: only its name wakes it, and nothing leaves this machine
+            m = WAKE.match(text) if kind == "final" and conf["wake"] else None
+            if not m:
+                return
+            listen(True)
+            heard, text = text, m[1].strip()
+            if not text:
+                show("said", heard)
+                return show("say", "Yes?")
+        st["heard"] = time.monotonic()
+        if kind == "maybe" and switch(text):
+            return                          # nothing to plan
+        if kind == "maybe":
+            print(f"heard in {e['ms']} ms: {text}", flush=True)
+            if text:
+                show("hearing", text)
+            if text and conf["voice"]:
+                voice.wake()
+            agent.maybe(text)
+        elif kind == "resume":
+            agent.resume()
+        elif kind == "final":
+            request(text, early=early)
+
+    loop = GLib.MainLoop()
+    threading.Thread(target=loop.run, daemon=True).start()
+    desktop = Desktop({"Ask": run(request), "Toggle": run(toggle), "Use": run(use), "Set": run(setting),
+                       "Stop": run(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": run(clear_history),
+                       "Quit": lambda: st.update(quit=True), "takeover": run(lambda: agent.takeover())})
+    try:
+        first = planner.make(conf["model"])
+    except Exception as e:                  # a missing key must not stop the app from opening
+        first = planner.make("claude:sonnet")
+        st["problem"] = f"{e}. Using claude:sonnet"
+    agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
+                  saying, apps.about, apps.learn)
+    speech, voice, ear = Speech(on_speech), Voice(on_voice), Interruption()
+    if conf["voice"]:
+        voice.warm()
+    if conf["wake"]:
+        speech.listen(True)
+    register_shortcut(desktop.bus, META_SPACE, "Start or stop listening", run(toggle))
+
+    earlier = history.last(SHOWN)
+    pill, subtitles = Pill(app, COLORS), Subtitles(app)
+    bridge.subtitle.connect(subtitles.change)
+    window = Window(COLORS, run(request), run(toggle), run(use), run(setting), conf, run(clear_history))
+    window.restore(earlier)
+    tray = Tray(window, run(toggle), app.quit, COLORS)
+    for part in (pill, window, tray):
+        bridge.status.connect(part.change)
+    bridge.said.connect(window.said)
+    bridge.cleared.connect(window.chat.clear)
+    bridge.window.connect(window.bring_up)
+    bridge.setting.connect(window.set_option)
+    if st.get("problem"):
+        show("error", st["problem"])
+    if a.window:
+        window.bring_up()
+
+    def tick():
+        if st.get("quit"):                  # Qt must be told from its own thread
+            return app.quit()
+        now = time.monotonic()
+        if not voice.unheard:
+            st["waiting"] = now
+        elif now - st.get("waiting", now) > 15:     # a television or a song, not the user
+            carry_on()
+        if st["on"] and not voice.speaking and not agent.job and not agent.acting and now - st["heard"] > SLEEP_AFTER:
+            run(listen)(False)
+        elif not st["on"] and not agent.job and not agent.acting and not agent.question:
+            if personality.due() and now - st["used"] > 20:
+                personality.new = 0
+                run(grow)()
+            if pill.isVisible() and now - st["used"] > 8:
+                pill.hide()
+            if desktop.session and now - st["used"] > 60:
+                desktop.close()             # typed requests must not leave the screen shared
+
+    timer = QtCore.QTimer()
+    timer.timeout.connect(tick)
+    timer.start(500)                        # also lets Python see Ctrl+C
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    print("Peregrine is ready. Press Meta+Space and talk.", flush=True)
+    app.exec()
+    desktop.watch_pointer(False)
+    desktop.close()
+    agent.planner.close()
+    for worker in (speech.p, voice.p):
+        if worker:
+            worker.kill()
+    sys.stdout.flush()
+    os._exit(0)

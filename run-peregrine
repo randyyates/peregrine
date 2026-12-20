@@ -1,0 +1,2 @@
+#!/bin/sh
+cd "$(dirname "$(readlink -f "$0")")" && exec /usr/bin/python3 -c 'from peregrine.app import main; main()' "$@"

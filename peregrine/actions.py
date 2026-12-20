@@ -1,0 +1,153 @@
+"""Command lines: parsing, the local safety check, and requests that need no model."""
+import json, math, re, shlex
+
+KEYS = {**{c: k for c, k in zip("1234567890-=", range(2, 14))}, **{c: k for c, k in zip("qwertyuiop[]", range(16, 28))},
+        **{c: k for c, k in zip("asdfghjkl;'`", range(30, 42))}, **{c: k for c, k in zip("\\zxcvbnm,./", range(43, 54))},
+        " ": 57, "\n": 28, "\t": 15}
+SHIFTED = dict(zip('!@#$%^&*()_+{}:"~|<>?', "1234567890-=[];'`\\,./"))
+NAMED = {"escape": 1, "esc": 1, "backspace": 14, "tab": 15, "return": 28, "enter": 28, "ctrl": 29, "control": 29,
+         "shift": 42, "alt": 56, "space": 57, "capslock": 58, "home": 102, "up": 103, "pageup": 104, "left": 105,
+         "right": 106, "end": 107, "down": 108, "pagedown": 109, "insert": 110, "delete": 111, "del": 111,
+         "meta": 125, "super": 125, "win": 125, "cmd": 125, "plus": 13, "minus": 12, "print": 99,
+         **{f"f{i}": 58 + i for i in range(1, 11)}, "f11": 87, "f12": 88}
+TEXT = ("type", "open", "say", "confirm")
+COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
+          "done": (0, 0), "ignore": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0)}
+RISKY = re.compile(r"\b(sudo|rm|mkfs\S*|dd|shred|shutdown|reboot|pkexec)\s|\bgit\s+push|\|\s*(ba|z)?sh\b|>\s*/dev/", re.I)
+
+
+def parse(line):
+    """'click 10 20' -> ('click', [10, 20]). Raises ValueError on anything else."""
+    verb, _, rest = line.strip().partition(" ")
+    rest = rest.strip()
+    if verb in TEXT:
+        try:
+            value = json.loads(rest, strict=False)
+        except ValueError:
+            value = rest.strip('"')
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"bad text: {line}")
+        return verb, [value]
+    if verb == "remember":
+        try:
+            name, end = json.JSONDecoder(strict=False).raw_decode(rest)
+            fact = json.loads(rest[end:], strict=False)
+        except ValueError:
+            raise ValueError(f"remember needs two quoted texts: {line}")
+        if not (isinstance(name, str) and isinstance(fact, str) and name.strip() and fact.strip()):
+            raise ValueError(f"remember needs two quoted texts: {line}")
+        return verb, [name, fact]
+    if verb == "recall":
+        return verb, [rest.strip('"')]
+    if verb == "watch":
+        try:
+            n = [float(a) for a in rest.split()]
+        except ValueError:
+            n = []
+        if len(n) not in (1, 5) or not all(map(math.isfinite, n)):
+            raise ValueError(f"watch needs seconds, or seconds X Y W H: {line}")
+        return verb, [max(1.0, min(10.0, n[0])), *map(round, n[1:])]
+    if verb not in COUNTS:
+        raise ValueError(f"unknown command: {line}")
+    args = shlex.split(rest)
+    low, high = COUNTS[verb]
+    if verb in ("done", "ignore"):
+        return verb, []
+    if not low <= len(args) <= high:
+        raise ValueError(f"wrong arguments: {line}")
+    if verb == "press":
+        chord(args[0])
+        return verb, args
+    numbers = 2 if verb == "click" else len(args)
+    if any(a not in ("left", "right", "middle", "x1", "x2", "x3") for a in args[numbers:]):
+        raise ValueError(f"wrong arguments: {line}")
+    return verb, [round(float(a)) for a in args[:numbers]] + args[numbers:]
+
+
+def from_grid(verb, args, size):
+    """0-1000 grid coordinates to pixels."""
+    if verb == "watch":
+        return args[:1] + [round(a * size[i % 2] / 1000) for i, a in enumerate(args[1:])]
+    pairs = {"click": 2, "move": 2, "scroll": 2, "drag": 4}.get(verb, 0)
+    return [round(a * size[i % 2] / 1000) for i, a in enumerate(args[:pairs])] + args[pairs:]
+
+
+def chord(spec):
+    """'ctrl+shift+t' -> evdev key codes."""
+    names = spec.lower().replace("++", "+plus").split("+")
+    try:
+        return [NAMED[n] if n in NAMED else KEYS[n] for n in names]
+    except KeyError as e:
+        raise ValueError(f"unknown key {e} in {spec}")
+
+
+def keystrokes(text):
+    """(code, shift) for each character, or None if a US keyboard cannot type it."""
+    out = []
+    for c in text:
+        base = SHIFTED.get(c, c.lower())
+        if base not in KEYS:
+            return None
+        out.append((KEYS[base], c in SHIFTED or (c.isascii() and c.isupper())))
+    return out
+
+
+def risky(verb, args):
+    return (verb == "type" and bool(RISKY.search(args[0] + " "))) or \
+           (verb == "press" and {42, 111} <= set(chord(args[0])))
+
+
+WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+INSTANT = [
+    (r"scroll (down|up)(?: a (?:bit|little))?", lambda m: [f"wheel {6 if m[1] == 'down' else -6}"]),
+    (r"page (down|up)", lambda m: [f"press page{m[1]}"]),
+    (r"(next|previous) tab", lambda m: ["press ctrl+tab" if m[1] == "next" else "press ctrl+shift+tab"]),
+    (r"new tab", lambda m: ["press ctrl+t"]),
+    (r"go back", lambda m: ["press alt+left"]),
+    (r"zoom (in|out)", lambda m: ["press ctrl+=" if m[1] == "in" else "press ctrl+-"]),
+    (r"(undo|redo|copy|paste|save)(?: (?:that|this|it))?", lambda m: [
+        "press ctrl+" + {"undo": "z", "redo": "shift+z", "copy": "c", "paste": "v", "save": "s"}[m[1]]]),
+    (r"press (enter|return|escape|tab|space|backspace)", lambda m: [f"press {m[1]}"]),
+]
+STOP = re.compile(r"(please )?(stop|cancel|never ?mind|stop it|halt|abort)( peregrine| that| now)?")
+AGREE = r"(?:yes|yeah|yep|yup|sure|sure thing|ok|okay|confirm|confirmed|approved|affirmative|do it|do that|go ahead|go for it|" \
+        r"please do|that'll work|that will work|that works|works for me|that'll do|sounds good|sounds great|" \
+        r"absolutely|definitely|of course|by all means|that's fine)"
+YES = re.compile(rf"(?:please )?{AGREE}(?: (?:and |then )?{AGREE})*(?: (?:please|thanks|thank you|peregrine))*")
+NO = re.compile(r"\b(no|nope|nah|not|never|don't|dont|do not|won't|can't|cannot|shouldn't|isn't|wait|hold|but|unless|until|"
+                r"except|instead|only|if|maybe|later|stop|cancel|wrong|actually|rather|first|\w+n't)\b")
+GRAVE = re.compile(r"\b(delet\w*|eras\w*|remov\w*|wip\w*|overwrit\w*|format\w*|uninstall\w*|empty\w*|trash\w*|discard\w*|reset\w*|"
+                   r"buy\w*|purchas\w*|pay\w*|order\w*|transfer\w*|trad\w*|sell\w*|subscri\w*|send\w*|email\w*|repl(?:y|ies)\w*|submit\w*|"
+                   r"post\w*|publish\w*|shar\w*|upload\w*|push\w*|merg\w*|passwords?|sudo|shut\w*|reboot\w*|restart\w*)\b|[$€£]", re.I)
+
+
+def plain(text):
+    return re.sub(r"[^\w\s']", "", text.replace("’", "'")).lower().strip()
+
+
+QUICK, NORMAL, UNFINISHED = 0.65, 1.1, 1.7      # seconds of silence after which a request is over
+HANGING = re.compile(r"\b(?:a|an|the|and|or|but|so|because|if|of|to|i|my|your|our|their|i'm|i'll|i'd|we're|we'll|let's|gonna|uh|um|er|erm|(?:tell|show|give) me|want|would like)$")
+
+
+def patience(text):
+    """How long to wait in silence before taking what was said as complete."""
+    said = plain(text)
+    if STOP.fullmatch(said) or YES.fullmatch(said) or said in ("no", "nope", "nah") or instant(text, lambda name: False):
+        return QUICK
+    return UNFINISHED if not re.search(r"(?<!\.)[.?!][\"')]*$", text.strip()) or HANGING.search(said) else NORMAL
+
+
+def instant(text, find_app):
+    """Command lines for a request simple enough to skip the model, else None."""
+    t = re.sub(r"^(please|hey peregrine|peregrine|ok|okay) ", "", plain(text))
+    for pattern, make in INSTANT:
+        m = re.fullmatch(pattern, t)
+        if m:
+            return make(m)
+    m = re.fullmatch(r"(?:open|launch|start|switch to|go to)(?: up)?(?: the| my)? (.+?)(?: app)?", t)
+    if m and find_app(m[1]):
+        return ["open " + json.dumps(m[1])]
+    m = re.match(r"\s*type[,:]?\s+(.+)", text, re.I | re.S)
+    if m and not re.search(r"\b(in|into|then|and press|and hit|to the)\b", m[1]):
+        return ["type " + json.dumps(m[1].rstrip(".") if len(m[1].split()) < 6 else m[1])]
+    return None

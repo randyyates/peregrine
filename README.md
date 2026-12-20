@@ -1,0 +1,149 @@
+<img src="assets/peregrine.svg" width="128" alt="">
+
+# Peregrine
+
+A voice assistant that uses your Linux desktop. Say what you want, and it looks at the screen, clicks, types, opens apps and
+tells you what it found. It answers aloud, with subtitles, and you can talk over it at any time.
+
+It is young, made for KDE Plasma on Wayland, and used so far on one kind of computer (see [Requirements](#requirements)).
+It is inspired by the publicly documented behaviour of OpenAI Skydive and by Freefall, and contains no code from either.
+
+## What it can do
+- **Use the computer:** open and switch between apps, click, type, scroll, drag and press shortcuts, one step after another.
+- **Answer questions** about what is on the screen, or anything else the model knows.
+- **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model.
+- **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
+  in, and then picks up at the word where it stopped.
+- **Watch movement:** asked to ("watch how he walks"), it records up to 10 seconds of the screen and describes what changed.
+- **Remember:** it looks up earlier conversations, keeps notes on how your apps work, and gets used to how you talk.
+- **Ask first** before it sends, buys, deletes or posts something.
+
+## Requirements
+- KDE Plasma 6 on Wayland, with PipeWire. It relies on KDE's own window manager and shortcuts, so other desktops will not work.
+- An NVIDIA GPU with about 4 GB of free memory. There is a slower fallback to the processor, little tested.
+- A microphone, English speech and a US keyboard layout.
+- [uv](https://docs.astral.sh/uv/), about 4 GB of disk space for the libraries and 2 GB for the speech models.
+- The [`claude` command](https://code.claude.com/docs), signed in. The installer checks for it, even if you then choose another model.
+
+Developed on Ubuntu 26.04 with Plasma 6.6. Other distributions need the same packages under their own names.
+
+## Installation
+1. Install the system packages (Ubuntu 26.04):
+
+       sudo apt install git curl python3-gi python3-pyside6.qtwidgets gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
+           gir1.2-secret-1 gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good pulseaudio-utils \
+           xdg-desktop-portal-kde
+
+2. Get Peregrine. It runs from this folder, so put it where it can stay:
+
+       git clone https://github.com/randyyates/peregrine.git
+       cd peregrine
+
+3. Install the speech libraries:
+
+       uv venv --python 3.13 .venv
+       uv pip install --python .venv/bin/python faster-whisper kokoro-onnx nvidia-cublas-cu12 nvidia-cudnn-cu12 \
+           nvidia-cuda-runtime-cu12 nvidia-cufft-cu12
+       uv pip uninstall --python .venv/bin/python onnxruntime
+       uv pip install --reinstall --python .venv/bin/python onnxruntime-gpu
+
+4. Download the voice:
+
+       mkdir -p ~/.local/share/peregrine/voices
+       cd ~/.local/share/peregrine/voices
+       curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
+       curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+       cd -
+
+5. Add the app menu entry, the icon and the `peregrine` command (no root; `./install.sh --remove` undoes it):
+
+       ./install.sh
+
+The first time you talk to it, it downloads the speech recognition model (about 1.6 GB), and KDE asks you to share a screen
+and allow control of the mouse and keyboard. Choose the monitor it should work on.
+
+## How to use it
+Open Peregrine from the app menu, press **Meta+Space** and talk. You can also type in its window, or use a terminal:
+
+    peregrine                   open the window
+    peregrine "request"         do one thing and wait for it
+    peregrine --listen          start or stop listening, like Meta+Space
+    peregrine --stop            stop the current task
+    peregrine --quit            shut it down
+    peregrine --help            everything else
+
+- **Stop it** by saying "stop", pressing Meta+Space or moving your mouse.
+- **When it asks for approval,** answer in your own words. Risky things, such as deleting, sending or paying, need a plain yes.
+- **To let it rest,** ask it in any words to stop listening, and later to come back. While it rests, a local model
+  ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening".
+- **While it records the screen,** the pill at the top is red.
+
+## Settings
+Change them in the window or with `peregrine --set NAME=VALUE`:
+
+| Name | Values | Normally |
+|---|---|---|
+| `voice` | `on`, `off`: speak aloud | `on` |
+| `subtitles` | `on`, `off` | `on` |
+| `wake` | `on`, `off`: wake on "Hey Peregrine"; keeps the microphone open | `off` |
+| `history` | `on`, `off`: save conversations and learn from them | `on` |
+| `voice_name` | a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
+| `voice_speed` | 0.5 to 2 | 1.25 |
+
+Change the shortcut in KDE's System Settings. Peregrine follows the default microphone.
+
+**Models** are named `vendor:model`. Pick one in the window or with `peregrine --use claude:opus`. It must accept images.
+
+- `claude:sonnet` (the default), `claude:opus`, `claude:haiku`: your Claude subscription, through the `claude` command
+- `anthropic:`, `openai:`, `gemini:`, `openrouter:`, `xai:`, `groq:`, `mistral:`, `deepseek:`: an API key, saved in the desktop
+  keyring with `peregrine --set-key VENDOR` or read from the vendor's usual environment variable
+- `ollama:`, `lmstudio:`: models on this computer
+- `custom:`: an OpenAI-compatible server at the address in `PEREGRINE_CUSTOM_URL`
+
+`peregrine --models VENDOR` lists what a vendor offers. Daily use so far has been with the `claude` command; the API vendors are
+tested mainly against a stand-in server.
+
+## Privacy
+- **Sound stays on your computer.** Speech is recognised and spoken there.
+- **Your words and your screen go to the model you chose** (Anthropic, unless you change it): each request sends its text and a
+  screenshot of the shared monitor, then one more per step, or 12 small pictures if you asked it to watch something. With a
+  model on your own computer they stay there.
+- **Saved conversations** go to that model only in part: the end of the latest session, what it looks up, your app notes, and the
+  new conversation when it updates its notes on how you talk.
+- **Recordings of the screen** are never written to disk.
+- **The microphone** closes after two minutes without speech, unless `wake` is on or it is resting. What it hears then, before you
+  call it, is neither saved nor sent.
+- **API keys** are kept in the desktop keyring, never in this folder.
+
+## The vault
+Conversations and notes are kept in `memory/`, a folder of plain text notes that you can open as a vault in
+[Obsidian](https://obsidian.md). It comes empty, and only you can read what is added.
+
+| In the vault | What it holds |
+|---|---|
+| `Sessions/` | one note per conversation |
+| `Apps/` | what Peregrine has learned about using your apps and sites |
+| `Personality.md` | how you talk and how it should talk with you |
+| `Ways of saying yes and no.md` | answers of yours that it has learned to understand |
+
+You may edit or delete any of it; keep the date and time at the start of the names in `Sessions`. "Clear history…" or
+`peregrine --clear-history` deletes everything except `Apps/`.
+
+Git ignores all that is added to the vault, so it is not committed by accident. `git clean -x` would delete it.
+
+The log of the current run, `~/.local/state/peregrine/peregrine.log`, also has your words, even with `history` off.
+Clearing the history empties it, and every start begins a new one.
+
+## Known limits
+- Asking before risky actions depends mostly on the model. Only typed text that looks like a dangerous shell command, and
+  Shift+Delete, are always held back.
+- It sees one monitor, in still pictures. Very fast flicker can escape it even when it watches.
+- It hears everyone: speech from a video or another person can be taken for yours.
+- Faint, noisy speakers can make it take its own voice for yours and stop. Some murmurs are misheard and stop it too.
+- A pause of more than about a second can be taken for the end of a request.
+
+## Development
+    /usr/bin/python3 -m unittest discover tests
+
+The app uses the system's Python; speech recognition and the voice run as separate programs in `.venv`. How long it waits before
+replying is set in `peregrine/actions.py` (`QUICK`, `NORMAL`, `UNFINISHED`).

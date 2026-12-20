@@ -1,0 +1,203 @@
+"""Text -> speech on this machine (Kokoro). Runs in the project's own venv.
+
+stdin:  JSON lines {"say": text, "voice": name, "speed": n}, {"stop": true} or {"wake": true} (it is about to speak)
+stdout: JSON lines {"ev": ready | start | done | error, "text": sentence}
+"start" also has "secs", its length, and "marks": [[second, position in the text], ...], when each word begins. A sentence that
+is the end of one played before, from one of its words on, is played from that very sound on: this is how it picks up again.
+"""
+import collections, difflib, json, os, queue, re, subprocess, sys, threading, time
+import numpy as np
+
+FILES = os.path.expanduser("~/.local/share/peregrine/voices/")
+jobs, player, lock, turn = queue.Queue(), None, threading.Lock(), 0
+WAIT, LEAD = 8, 0.6                     # seconds of hiss without a reply, and how much comes before the first word
+FOREVER = float("inf")
+SPOKEN = collections.deque(maxlen=12)   # (sentence, sound, marks) played lately
+hiss, awake, until, waking = None, 0.0, 0.0, threading.Lock()
+
+
+def wake(end=None):
+    """Wireless headsets fade in after a silence, which swallows the first word. A very quiet hiss (about -80 dB)
+    makes this happen before Peregrine speaks. It lasts until the speech ends, or WAIT seconds without any."""
+    global hiss, awake, until
+    with waking:
+        until = end or time.monotonic() + WAIT
+        if not hiss:
+            hiss, awake = play(), time.monotonic()
+            threading.Thread(target=feed, args=(hiss,), daemon=True).start()
+
+
+def feed(p):
+    noise = np.random.default_rng()
+    try:
+        while time.monotonic() < until:
+            p.stdin.write(noise.integers(-4, 5, 1200, np.int16).tobytes())      # blocks at playing speed
+            p.stdin.flush()
+    except (BrokenPipeError, ValueError):
+        pass
+    hush(p)
+    try:
+        p.stdin.close()
+    except OSError:
+        pass
+
+
+def hush(p=None):
+    """End the hiss: this one, or the one that was only waiting for the speech to end."""
+    global hiss
+    with waking:
+        if hiss and (p is hiss or (p is None and until == FOREVER)):
+            hiss.kill()
+            hiss.wait()
+            hiss = None
+
+
+def play():
+    return subprocess.Popen(["pacat", "--raw", "--rate=24000", "--channels=1", "--format=s16le",
+                             "--latency-msec=40", "--client-name=Peregrine"], stdin=subprocess.PIPE)
+
+
+def emit(ev, **kw):
+    print(json.dumps({"ev": ev, **kw}), flush=True)
+
+
+def stdin_loop():
+    global turn
+    for line in sys.stdin:
+        job = json.loads(line)
+        if "say" in job:
+            jobs.put((turn, job))
+        elif "wake" in job:
+            wake()
+        else:
+            with lock:
+                turn += 1
+                if player:
+                    player.kill()
+    os._exit(0)                         # the app went away
+
+
+def sentences(text):
+    return [s for s in re.split(r"(?<=[.!?;:])\s+|\n+", text.strip()) if re.search(r"\w", s)]
+
+
+def timed_session(path, providers):
+    """The voice model with one more output, the length of each sound. It is in there; this adds it to the model's list of
+    outputs. Two serialized protobuf messages one after the other are read as one, so a few bytes at the end do it."""
+    import onnxruntime as ort
+
+    def field(number, data):
+        size, n = bytearray(), len(data)
+        while n > 127:
+            size.append(n & 127 | 128)
+            n >>= 7
+        return bytes([number << 3 | 2, *size, n]) + data
+
+    node = field(1, b"/encoder/Clip_output_0") + field(2, b"duration") + field(4, b"Identity")
+    output = field(1, b"duration") + field(2, field(1, bytes([8, 1])))      # a tensor of floats
+    try:
+        with open(path, "rb") as f:
+            session = ort.InferenceSession(f.read() + field(7, field(1, node) + field(12, output)), providers=providers)
+        session._model_path = path      # kokoro_onnx looks for it
+        return session
+    except Exception as e:              # another version of the model: where a word begins is then estimated
+        print(f"no word times: {e}", file=sys.stderr, flush=True)
+        return ort.InferenceSession(path, providers=providers)
+
+
+def word_marks(text, timings, alone):
+    """When each word of the text begins, as [second, position]. alone: the sounds of each word by itself. Spoken together
+    they run into one another ("of the") or fall apart ("7:45"), so the two are matched sound by sound."""
+    spoken = [t for t in timings if t.phoneme not in " ˈˌ"]
+    words = list(re.finditer(r"\S+", text))
+    bare = [re.sub(r"[\sˈˌ]", "", a) for a in alone]
+    if not spoken or len(bare) != len(words):
+        return []
+    blocks = difflib.SequenceMatcher(None, "".join(bare), "".join(t.phoneme for t in spoken), False).get_matching_blocks()
+    out, at = [], 0
+    for word, sounds in zip(words, bare):
+        hit = next((m for m in blocks if m.a + m.size > at and m.size), None)
+        if sounds and hit and hit.a < at + len(sounds):     # else it is not heard as a word: left out
+            t = round(spoken[hit.b + max(0, at - hit.a)].start, 3)
+            if not out or t > out[-1][0]:
+                out.append([t, word.start()])
+        at += len(sounds)
+    if out:
+        out[0] = [0, 0]
+    return out
+
+
+def make(kokoro, text, voice, speed):
+    """(sound, marks) of a sentence."""
+    for before, pcm, marks in reversed(SPOKEN):
+        at = len(before) - len(text)
+        start = next((t for t, c in marks if c == at), None)
+        if start and before.endswith(text):
+            rest = pcm[max(0, int((start - 0.01) * 24000)):].copy()
+            rest[:120] = rest[:120] * np.linspace(0, 1, len(rest[:120]))    # no click
+            return rest, [[round(max(0, t - start), 3), c - at] for t, c in marks if c >= at]
+    lang = "en-gb" if voice[0] == "b" else "en-us"
+    audio, _, timings = kokoro.create_timed(text, voice=voice, speed=speed, lang=lang, sentence_pause=0, clause_pause=0)
+    marks = []
+    if timings:
+        try:
+            marks = word_marks(text, timings, [kokoro.tokenizer.phonemize(w, lang) for w in text.split()])
+        except Exception as e:          # speech matters more than where its words begin
+            print(f"no word times: {e}", file=sys.stderr, flush=True)
+    return (np.clip(audio, -1, 1) * 32767).astype(np.int16), marks
+
+
+def speak(kokoro, mine, job):
+    global player
+    parts = queue.Queue()
+
+    def synthesize():                   # the next sentence is made while this one plays
+        for s in sentences(job["say"]):
+            if mine != turn:
+                break
+            parts.put((s, *make(kokoro, s, job.get("voice", "bm_george"), job.get("speed", 1.25))))
+        parts.put(None)
+
+    threading.Thread(target=synthesize, daemon=True).start()
+    wake(FOREVER)
+    while (part := parts.get()) and mine == turn:
+        time.sleep(max(0, awake + LEAD - time.monotonic()))
+        with lock:
+            if mine != turn:
+                break
+            player = play()
+        SPOKEN.append(part)
+        emit("start", text=part[0], secs=len(part[1]) / 24000, marks=part[2])
+        try:
+            player.stdin.write(part[1].tobytes())
+            player.stdin.close()
+        except BrokenPipeError:
+            pass
+        player.wait()
+
+
+def main():
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro
+    ort.set_default_logger_severity(3)
+    ort.preload_dlls()                  # CUDA from the venv; without a GPU it runs on the CPU, ten times slower
+    session = timed_session(FILES + "kokoro-v1.0.onnx", ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    kokoro = Kokoro.from_session(session, FILES + "voices-v1.0.bin")
+    for text in ("Ready.", "Good evening. Everything is ready.", "Everything is in order, and I am at your service whenever you need me."):
+        kokoro.create(text, voice="bm_george", lang="en-gb")
+    threading.Thread(target=stdin_loop, daemon=True).start()
+    emit("ready")
+    while True:
+        mine, job = jobs.get()
+        try:
+            if mine == turn:
+                speak(kokoro, mine, job)
+        except Exception as e:
+            emit("error", text=f"Could not speak: {e}")
+        if jobs.empty():
+            hush()
+            emit("done")
+
+
+if __name__ == "__main__":
+    main()
