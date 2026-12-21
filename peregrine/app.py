@@ -16,6 +16,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
   peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
                                       history=on|off (save conversations),
                                       lock=on|off (whether the screen may lock while Peregrine runs),
+                                      wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
                                       voice_name=bm_george, voice_speed=1.25
 
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
@@ -40,8 +41,8 @@ COLORS = {"off": "#7d8597", "listening": "#3ddc84", "hearing": "#3ddc84", "think
 
 class Speech:
     """The speech worker. It starts on first use: it takes about 2 GB of GPU memory."""
-    def __init__(self, on_event):
-        self.on_event, self.p = on_event, None
+    def __init__(self, on_event, wait=None):
+        self.on_event, self.p, self.wait = on_event, None, wait      # wait: ms of silence that end a request
 
     def start(self):
         if self.p and self.p.poll() is None:
@@ -52,6 +53,8 @@ class Speech:
         self.p = subprocess.Popen([py, "-u", f"{ROOT}/peregrine/stt_worker.py"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True, env={**os.environ, "LD_LIBRARY_PATH": libs})
         threading.Thread(target=self._read, args=(self.p,), daemon=True).start()
+        if self.wait:
+            self.tell(f"wait {self.wait}")
 
     def _read(self, p):
         for line in p.stdout:
@@ -73,11 +76,15 @@ def parse_setting(text):
     name, _, value = text.partition("=")
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
-        raise ValueError("Settings: voice, subtitles, wake, history, lock, voice_name, voice_speed")
+        raise ValueError("Settings: voice, subtitles, wake, history, lock, wait, voice_name, voice_speed")
     if kind is bool:
         if value not in ("on", "off"):
             raise ValueError(f"{name} is on or off")
         return name, value == "on"
+    if kind is int:
+        if not value.isdigit() or not 300 <= int(value) <= 3000:
+            raise ValueError(f"{name} is in milliseconds, from 300 to 3000")
+        return name, int(value)
     if kind is float:
         if not 0.5 <= float(value) <= 2:
             raise ValueError(f"{name} is between 0.5 and 2")
@@ -259,6 +266,11 @@ def serve(a):
             print(f"history not saved: {e}", flush=True)
         if state in ("say", "acting", "confirm"):
             st["brief"] = False             # it was an answer: now this is a conversation
+            ended = st.pop("ended", None)
+            if ended and time.monotonic() - ended < 30:     # how long the user waited, all told
+                print(f"first reply {(time.monotonic() - ended) * 1000:.0f} ms after you stopped talking", flush=True)
+                if state == "say" and conf["voice"]:
+                    st["voiced"] = ended
         if state == "said":                 # the user's words: only the conversation shows them
             return bridge.said.emit(text)
         st["used"] = time.monotonic()
@@ -277,6 +289,8 @@ def serve(a):
                 voice.wake()
 
     def on_voice(e):
+        if e["ev"] == "start" and st.get("voiced"):
+            print(f"voice began {(time.monotonic() - st.pop('voiced')) * 1000:.0f} ms after you stopped talking", flush=True)
         if e["ev"] == "start" and conf["subtitles"]:
             bridge.subtitle.emit(e["text"], True)
         elif e["ev"] == "done":
@@ -326,6 +340,9 @@ def serve(a):
             speech.listen(value or st["paused"])
         if name == "lock":
             awake()
+        if name == "wait":
+            speech.wait = value
+            speech.tell(f"wait {value}")
         bridge.setting.emit(name, value)
 
     def clear_history():
@@ -513,6 +530,11 @@ def serve(a):
             return show("error", text)
         if kind == "mic":
             return print(f"microphone: {e['name']}", flush=True)
+        if kind == "wait":
+            return print(f"a request ends after {e['ms']} ms of silence", flush=True)
+        if kind == "final" and "waited" in e:
+            st["ended"] = e["ended"]
+            print(f"end of speech after {e['waited']} ms of silence", flush=True)
         if kind == "level":
             st["talking"] = time.monotonic()
             return
@@ -605,7 +627,7 @@ def serve(a):
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, watches_file)
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
-    speech, voice, ear = Speech(on_speech), Voice(on_voice), Interruption()
+    speech, voice, ear = Speech(on_speech, conf["wait"]), Voice(on_voice), Interruption()
     if conf["voice"]:
         voice.warm()
     if conf["wake"]:

@@ -1,4 +1,4 @@
-import time, unittest
+import os, time, unittest
 from peregrine.app import parse_setting
 from peregrine import actions
 from peregrine.voice import WAKE, Interruption, Voice, is_echo, murmur, phantom, stops, strip_echo, switch
@@ -124,6 +124,31 @@ class VoiceTest(unittest.TestCase):
             self.assertEqual(actions.patience(text), actions.NORMAL, text)
         for text in ("Where is the, uh...", "Then you have to walk to", "And the.", "It is nearly right, but.", "Scroll down and then go to the blue folder"):
             self.assertEqual(actions.patience(text), actions.UNFINISHED, text)
+
+    def test_the_wait_is_a_setting(self):
+        self.assertEqual(parse_setting("wait=800"), ("wait", 800))
+        for bad in ("wait=200", "wait=3500", "wait=fast", "wait=1.5"):
+            with self.assertRaisesRegex(ValueError, "milliseconds", msg=bad):
+                parse_setting(bad)
+        for normal in (0.3, 0.5, 1.1, 2.5):
+            self.assertAlmostEqual(actions.patience("Is the kettle on?", normal), normal)
+            self.assertAlmostEqual(actions.patience("Then you have to walk to", normal), normal + actions.LONGER)
+            self.assertAlmostEqual(actions.patience("Yes.", normal), min(actions.QUICK, normal))
+
+    def test_the_speech_worker_takes_the_wait(self):
+        import sys
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "peregrine"))
+        try:
+            import stt_worker
+        except ImportError as e:            # it needs the speech libraries of .venv only to run, not to be imported
+            self.skipTest(str(e))
+        out = []
+        stt_worker.emit = lambda ev, **kw: out.append((ev, kw))
+        for line, ms in (("wait 800\n", 800), ("wait 50", 300), ("wait 9000", 3000)):
+            stt_worker.command(line)
+            self.assertEqual((stt_worker.wait[0], out[-1]), (ms / 1000, ("wait", {"ms": ms})))
+        stt_worker.command("cut")
+        self.assertTrue(stt_worker.cut.is_set())
 
     def test_only_words_spoken_lately_can_be_its_own(self):
         v = self.voice()

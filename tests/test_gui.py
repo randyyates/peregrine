@@ -131,3 +131,15 @@ class ScheduleRowsTest(unittest.TestCase):
         w.scheduled([])
         self.assertEqual(w.schedules.count(), 0)
         self.assertTrue(w.options["lock"].isChecked())
+
+
+class WaitSettingTest(unittest.TestCase):
+    def test_the_wait_can_be_changed_in_the_window(self):
+        nothing, changed = (lambda *_: None), []
+        w = Window(COLORS, nothing, nothing, nothing, changed.append, dict(keys.DEFAULTS, wait=1500), nothing)
+        self.assertEqual((w.wait.value(), w.wait.suffix()), (1500, " ms"))
+        w.wait.setValue(700)
+        self.assertEqual(changed, ["wait=700"])
+        w.set_option("wait", 900)                   # changed with peregrine --set: shown, not saved again
+        self.assertEqual((w.wait.value(), changed), (900, ["wait=700"]))
+        self.assertEqual((w.wait.minimum(), w.wait.maximum()), (300, 3000))
