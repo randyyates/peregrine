@@ -1,6 +1,6 @@
 """Peregrine's spoken replies, and telling them apart from the user's own voice."""
 import difflib, json, os, re, subprocess, threading, time
-from . import actions
+from . import actions, paths
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HUSH = re.compile(r"(please )?((be )?quiet|hush|shush|shut up|that's enough|enough|stop talking)( please| peregrine| now)?")
@@ -197,7 +197,7 @@ class Voice:
 
     def _start(self):
         if not self.p or self.p.poll() is not None:
-            self.p = subprocess.Popen([f"{ROOT}/.venv/bin/python", "-u", f"{ROOT}/peregrine/tts_worker.py"],
+            self.p = subprocess.Popen([paths.PYTHON, "-u", f"{ROOT}/peregrine/tts_worker.py"],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
             threading.Thread(target=self._read, args=(self.p,), daemon=True).start()
 

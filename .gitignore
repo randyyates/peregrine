@@ -10,9 +10,8 @@ __pycache__/
 *.mp4
 *.webm
 
-# The vault: only its empty folders are shared, never what is in them
-/memory/**
-!/memory/Sessions/
-!/memory/Apps/
-!/memory/Sessions/.gitkeep
-!/memory/Apps/.gitkeep
+# The vault was kept here before 0.1.0; it is now in ~/.local/share/peregrine/vault. Never commit one.
+/memory/
+
+# Built packages
+/dist/

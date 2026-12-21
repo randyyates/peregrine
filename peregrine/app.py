@@ -6,6 +6,8 @@
   peregrine --stop       stop the current task
   peregrine --quit       shut Peregrine down
   peregrine --clear-history    delete every saved conversation
+  peregrine --setup      set up speech now, in this terminal (otherwise done on first start)
+  peregrine --version
 
 Models are named vendor:model, for example claude:sonnet (your Claude
 subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
@@ -24,7 +26,7 @@ task is scheduled, the computer does not sleep and the screen does not lock.
 """
 import argparse, getpass, json, os, signal, subprocess, sys, threading, time
 from gi.repository import Gio, GLib
-from . import actions, keys, local, planner, schedule
+from . import actions, keys, local, paths, planner, prepare, schedule
 from .desktop import BUS, OBJ, Desktop, register_shortcut
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .watcher import Reporter, Watcher
@@ -47,7 +49,7 @@ class Speech:
     def start(self):
         if self.p and self.p.poll() is None:
             return
-        py = f"{ROOT}/.venv/bin/python"
+        py = paths.PYTHON
         site = subprocess.check_output([py, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
         libs = ":".join(f"{site}/nvidia/{d}/lib" for d in ("cublas", "cudnn"))
         self.p = subprocess.Popen([py, "-u", f"{ROOT}/peregrine/stt_worker.py"], stdin=subprocess.PIPE,
@@ -159,12 +161,19 @@ def main():
     ap.add_argument("--quit", action="store_true")
     ap.add_argument("--clear-history", action="store_true")
     ap.add_argument("--serve", action="store_true", help="run in this terminal and show timings")
+    ap.add_argument("--setup", action="store_true", help="set up the speech libraries and the voice now")
+    ap.add_argument("--version", action="version", version=f"peregrine {paths.version()}")
     ap.add_argument("--window", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--use", metavar="VENDOR:MODEL")
     ap.add_argument("--set", metavar="NAME=VALUE")
     ap.add_argument("--models", metavar="VENDOR")
     ap.add_argument("--set-key", metavar="VENDOR")
     a = ap.parse_args()
+    if a.setup:
+        try:
+            return prepare.run()
+        except RuntimeError as e:
+            sys.exit(str(e))
     bus = session()
     up = running(bus)
     try:
@@ -277,7 +286,7 @@ def serve(a):
         desktop.status(state, text)
         bridge.status.emit(state, text)
         if state in ("say", "confirm"):
-            if conf["voice"]:
+            if conf["voice"] and st["speech"]:
                 if st["on"] and time.monotonic() - st["talking"] < 0.4:
                     voice.wait()            # never start while the user is talking
                 voice.say(text, conf["voice_name"], conf["voice_speed"])
@@ -285,7 +294,7 @@ def serve(a):
             elif conf["subtitles"]:
                 bridge.subtitle.emit(text, False)
         elif state == "thinking":
-            if conf["voice"]:
+            if conf["voice"] and st["speech"]:
                 voice.wake()
 
     def on_voice(e):
@@ -302,7 +311,7 @@ def serve(a):
 
     def carry_on():
         rest = voice.rest()
-        if rest and conf["voice"]:
+        if rest and conf["voice"] and st["speech"]:
             print(f"carrying on: {rest}", flush=True)
             voice.say(rest, conf["voice_name"], conf["voice_speed"])
             speech.tell("partials")
@@ -334,9 +343,9 @@ def serve(a):
         conf.update(keys.save(**{name: value}))
         if name == "history":
             history.on = value
-        if name == "voice":
+        if name == "voice" and st["speech"]:
             voice.warm() if value else voice.stop()
-        if name == "wake" and not st["on"]:
+        if name == "wake" and not st["on"] and st["speech"]:
             speech.listen(value or st["paused"])
         if name == "lock":
             awake()
@@ -492,6 +501,8 @@ def serve(a):
 
     def listen(on, brief=False):
         """brief: for an answer to a report. The screen is shared only if there is one."""
+        if on and not st["speech"]:
+            return show("error", "Speech is still being set up. Type your request meanwhile")
         st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
         speech.listen(on or conf["wake"])
         voice.release()
@@ -630,10 +641,25 @@ def serve(a):
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
     speech, voice, ear = Speech(on_speech, conf["wait"]), Voice(on_voice), Interruption()
-    if conf["voice"]:
-        voice.warm()
-    if conf["wake"]:
-        speech.listen(True)
+
+    def speak_and_hear():
+        if conf["voice"]:
+            voice.warm()
+        if conf["wake"]:
+            speech.listen(True)
+
+    def set_up():
+        """The first start: the speech libraries and the voice. Typed requests work meanwhile, with subtitles."""
+        try:
+            prepare.run(lambda text: show("idle", text))
+        except Exception as e:
+            return show("error", f"{e}. Then start Peregrine again, or run: peregrine --setup")
+        st["speech"] = True
+        speak_and_hear()
+
+    st["speech"] = prepare.ready()
+    if st["speech"]:
+        speak_and_hear()
     register_shortcut(desktop.bus, META_SPACE, "Start or stop listening", run(toggle))
 
     earlier = history.last(SHOWN)
@@ -657,6 +683,8 @@ def serve(a):
     watcher.start()
     reporter.start()
     scheduler.start()
+    if not st["speech"]:
+        run(set_up)()
     if a.window:
         window.bring_up()
 

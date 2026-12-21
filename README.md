@@ -29,44 +29,43 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - An NVIDIA GPU with about 4 GB of free memory. There is a slower fallback to the processor, little tested.
 - A microphone, English speech and a US keyboard layout.
 - [uv](https://docs.astral.sh/uv/), about 4 GB of disk space for the libraries and 2 GB for the speech models.
+- Ubuntu or Debian, for the package; elsewhere, run it from this folder (see [Installation](#installation)).
 - The [`claude` command](https://code.claude.com/docs), signed in. The installer checks for it, even if you then choose another model.
 
 Developed on Ubuntu 26.04 with Plasma 6.6. Other distributions need the same packages under their own names.
 
 ## Installation
-1. Install the system packages (Ubuntu 26.04):
+Peregrine comes as a Debian package. Build it from this folder, then install it:
 
-       sudo apt install git curl python3-gi python3-pyside6.qtwidgets gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
-           gir1.2-secret-1 gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good pulseaudio-utils \
-           xdg-desktop-portal-kde
+    git clone https://github.com/randyyates/peregrine.git
+    cd peregrine
+    packaging/build-deb.sh                     # prints the path: dist/peregrine_VERSION_all.deb
+    sudo apt install ./dist/peregrine_*_all.deb
 
-2. Get Peregrine. It runs from this folder, so put it where it can stay:
+apt installs the system packages it needs (PyGObject, PySide6, GStreamer with PipeWire, the KDE desktop portal). You need
+two commands of your own as well: [`claude`](https://code.claude.com/docs), signed in, and [uv](https://docs.astral.sh/uv/).
 
-       git clone https://github.com/randyyates/peregrine.git
-       cd peregrine
+Then open **Peregrine** from the app menu. The first time, it sets up speech for you: the speech libraries (about 4 GB,
+in `~/.local/share/peregrine/venv`) and the voice (about 350 MB). The window shows each step; typed requests work meanwhile.
+To do it in a terminal instead, run `peregrine --setup`. Then, the first time you talk to it, it downloads the speech
+recognition model (about 1.6 GB), and KDE asks you to share a screen and allow control of the mouse and keyboard. Choose the
+monitor it should work on.
 
-3. Install the speech libraries:
+To update, build and install the new package the same way; the speech setup is kept. `sudo apt remove peregrine` removes the
+program; what is yours stays in `~/.local/share/peregrine`.
 
-       uv venv --python 3.13 .venv
-       uv pip install --python .venv/bin/python faster-whisper kokoro-onnx nvidia-cublas-cu12 nvidia-cudnn-cu12 \
-           nvidia-cuda-runtime-cu12 nvidia-cufft-cu12
-       uv pip uninstall --python .venv/bin/python onnxruntime
-       uv pip install --reinstall --python .venv/bin/python onnxruntime-gpu
+**For development,** run it from this folder instead: set up `.venv` here (the checkout uses its own), and put it in the menu
+as "Peregrine (development)", with the command `peregrine-dev` (`./install.sh --remove` undoes it):
 
-4. Download the voice:
+    uv venv --python 3.13 --system-site-packages .venv
+    uv pip install --python .venv/bin/python faster-whisper kokoro-onnx nvidia-cublas-cu12 nvidia-cudnn-cu12 \
+        nvidia-cuda-runtime-cu12 nvidia-cufft-cu12
+    uv pip uninstall --python .venv/bin/python onnxruntime
+    uv pip install --reinstall --python .venv/bin/python onnxruntime-gpu
+    ./install.sh
 
-       mkdir -p ~/.local/share/peregrine/voices
-       cd ~/.local/share/peregrine/voices
-       curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
-       curl -LO https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
-       cd -
-
-5. Add the app menu entry, the icon and the `peregrine` command (no root; `./install.sh --remove` undoes it):
-
-       ./install.sh
-
-The first time you talk to it, it downloads the speech recognition model (about 1.6 GB), and KDE asks you to share a screen
-and allow control of the mouse and keyboard. Choose the monitor it should work on.
+The packaged and the development Peregrine share your settings, vault and tasks. Only one can run at a time: quit one
+(`peregrine --quit` or `peregrine-dev --quit`) before you start the other.
 
 ## How to use it
 Open Peregrine from the app menu, press **Meta+Space** and talk. You can also type in its window, or use a terminal:
@@ -76,6 +75,8 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
     peregrine --listen          start or stop listening, like Meta+Space
     peregrine --stop            stop the current task
     peregrine --quit            shut it down
+    peregrine --setup           set up speech now, in the terminal
+    peregrine --version
     peregrine --help            everything else
 
 - **Stop it** by saying "stop", pressing Meta+Space or moving your mouse.
@@ -171,8 +172,9 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
   prints goes to your model, to be put into a sentence.
 
 ## The vault
-Conversations and notes are kept in `memory/`, a folder of plain text notes that you can open as a vault in
-[Obsidian](https://obsidian.md). It comes empty, and only you can read what is added.
+Conversations and notes are kept in `~/.local/share/peregrine/vault`, a folder of plain text notes that you can open as a
+vault in [Obsidian](https://obsidian.md) ("Open folder as vault"; show hidden files to find it). Only you can read it. Set
+`PEREGRINE_VAULT` to keep it elsewhere. Before version 0.1.0 it was `memory/` in this folder: move that folder there.
 
 | In the vault | What it holds |
 |---|---|
@@ -184,8 +186,6 @@ Conversations and notes are kept in `memory/`, a folder of plain text notes that
 You may edit or delete any of it, and add notes of your own; keep the date and time at the start of the names in `Sessions`.
 "Clear history…" or `peregrine --clear-history` deletes the conversations, `Personality.md`, `Ways of saying yes and no.md` and
 the search index, and stops everything it keeps an eye on. It keeps `Apps/`, your own notes and the scheduled tasks.
-
-Git ignores all that is added to the vault, so it is not committed by accident. `git clean -x` would delete it.
 
 The log of the current run, `~/.local/state/peregrine/peregrine.log`, also has your words, even with `history` off.
 Clearing the history empties it, and every start begins a new one.
@@ -207,7 +207,8 @@ Clearing the history empties it, and every start begins a new one.
 ## Development
     /usr/bin/python3 -m unittest discover tests
 
-Background tasks and scripts are tested against a stand-in for the `claude` command. The app uses the system's Python; speech recognition and the voice run as separate programs in `.venv`. How long it waits before
+Background tasks and scripts are tested against a stand-in for the `claude` command. The app uses the system's Python; speech recognition and the voice run as separate programs in `.venv` (the package's in `~/.local/share/peregrine/venv`).
+`peregrine/paths.py` says where everything is. Bump `VERSION` for every change that is packaged. How long it waits before
 replying is the `wait` setting; `peregrine/actions.py` decides when it waits less or more (`QUICK`, `LONGER`). The log shows, for
 each request, the silence that ended it and how long after you stopped talking the reply came and the voice began.
 
