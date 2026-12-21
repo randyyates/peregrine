@@ -18,8 +18,9 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the
   microphone off, and speaks up by itself.
 - **Do things later, on its own:** "in an hour, …", "tomorrow at 9, …", "every weekday at 8, …". It carries the task out
-  without you there, then tells you how it went. A task that needs no screen (files, commands, the web) runs in the background
-  through Claude Code, even while the screen is locked. See [Scheduled tasks](#scheduled-tasks).
+  without you there, then tells you how it went. A task that needs no screen (files, commands, the web) becomes a script that runs
+  in the background, even while the screen is locked, and the computer stays awake while anything is scheduled. See
+  [Scheduled tasks](#scheduled-tasks).
 - **Remember:** it looks up earlier conversations, keeps notes on how your apps work, and gets used to how you talk.
 - **Ask first** before it sends, buys, deletes or posts something.
 
@@ -87,6 +88,10 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
   "keep an eye on Nova". It waits for a pause to report. If you must answer something, the microphone opens for 15 seconds. During a
   call, or with Do Not Disturb on, it sends a notification instead. The window lists what it watches, with a button to stop. A watch ends
   with its report, unless you ask to hear of it every time, and after a day at the latest.
+- **To have it do something later,** say when: "in twenty minutes, check whether the download has finished", "every weekday at
+  8, sum up the weather". Say that it may go ahead without asking if the task must send, buy or delete something; it asks you once
+  to confirm that. "What have you got planned?" lists the tasks, and you can cancel one by voice or in the window. See
+  [Scheduled tasks](#scheduled-tasks).
 - **While it records the screen,** the pill at the top is red.
 
 ## Settings
@@ -98,7 +103,7 @@ Change them in the window or with `peregrine --set NAME=VALUE`:
 | `subtitles` | `on`, `off` | `on` |
 | `wake` | `on`, `off`: wake on "Hey Peregrine"; keeps the microphone open | `off` |
 | `history` | `on`, `off`: save conversations and learn from them | `on` |
-| `lock` | `on`, `off`: let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |
+| `lock` | `on`, `off` ("Screen lock" in the window): let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |
 | `voice_name` | a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
 
@@ -119,13 +124,19 @@ tested mainly against a stand-in server.
 Ask for something to be done later and Peregrine schedules it, says when, and lists it in its window with a **Cancel** button. Ask
 "what have you got planned?" to hear the list, or tell it to cancel one.
 
-- **On the screen or in the background.** A task that needs no screen runs through Claude Code, in your home folder. Others use
-  the screen like any request: they wait until nobody is talking to Peregrine, and if you move the mouse or speak, the task gives
-  way and tries again 10 minutes later.
+- **When.** In a while ("in 20 minutes", "in 1 hour 30"), at a time ("at 18:30", "tomorrow at 9", "on Friday at 9", a date), or
+  again and again ("every 2 hours", "every day at 8", "every weekday at 8", "every Monday and Thursday at 18:30"), at most every
+  5 minutes. Times are this computer's local time. Up to 30 tasks.
+- **On the screen or in the background.** A task that needs no screen runs in the background, in your home folder: by its script,
+  or else through Claude Code. Others use the screen like any request: they wait until nobody is talking to Peregrine, and if you
+  move the mouse or speak, the task gives way and tries again 10 minutes later. A task cannot schedule further tasks.
 - **Scripts.** A background task becomes a script as soon as it is set: Claude Code writes one, or reuses one that fits, and tests
   it. Each run then just runs that command, and a model only puts what it printed into a sentence. The scripts are kept in
   `~/.local/share/peregrine/scripts/`, listed in its `INDEX.md`, and read keys from the desktop keyring, never from the script.
-  A task that needs judgement or the screen keeps its words instead. If a script fails, a task that changes nothing is done by
+  While writing one, Claude Code may only create and edit files in that folder and run scripts from it. A script for a task
+  without full approval leaves out anything that needs approval; one for a fully approved task has a `--dry-run` option, and is
+  tested only with it. A task that needs judgement or the screen keeps its words instead. The window marks tasks that run by a
+  script. If a script fails, a task that changes nothing is done by
   Claude Code that time, and the script is written anew; a fully approved task is not run a second time.
 - **Approval.** Unless you say so, a task does nothing that would need your approval (sending, buying, deleting, a risky
   command): it stops there and tells you what is waiting. If you say it may go ahead without asking, Peregrine asks you once to
@@ -135,8 +146,9 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
   again, even if Peregrine closes during it.
 - **Staying awake.** While any task is scheduled or running, the computer does not go to sleep or hibernate by itself, and the
   screen does not lock. Peregrine must be running for tasks to happen.
-- **Reports** are spoken when nobody is talking, like those of what it keeps an eye on. What a task says on the way is shown in
-  the window but not spoken.
+- **Reports** are spoken when nobody is talking, like those of what it keeps an eye on; during a call or with Do Not Disturb on,
+  they come as a notification. If something is waiting for your approval, the microphone opens for your answer. What a task says
+  on the way is shown in the window but not spoken. A background run may take up to 30 minutes, a script 10.
 - Tasks are kept in `~/.local/state/peregrine/schedule.json`. "Clear history…" leaves them in place.
 
 ## Privacy
@@ -153,8 +165,9 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
 - **The microphone** closes after two minutes without speech, unless `wake` is on or it is resting. What it hears then, before you
   call it, is neither saved nor sent.
 - **API keys** are kept in the desktop keyring, never in this folder.
-- **Scheduled tasks** send their text and screenshots to your model like any request; background tasks go to Claude, through the
-  `claude` command, with whatever they read.
+- **Scheduled tasks** send their text and screenshots to your model like any request. Background tasks, and the writing of their
+  scripts, go to Claude through the `claude` command, with whatever they read. A script runs on your computer, and only what it
+  prints goes to your model, to be put into a sentence.
 
 ## The vault
 Conversations and notes are kept in `memory/`, a folder of plain text notes that you can open as a vault in
@@ -167,8 +180,9 @@ Conversations and notes are kept in `memory/`, a folder of plain text notes that
 | `Personality.md` | how you talk and how it should talk with you |
 | `Ways of saying yes and no.md` | what your answers meant before, as a hint |
 
-You may edit or delete any of it; keep the date and time at the start of the names in `Sessions`. "Clear history…" or
-`peregrine --clear-history` deletes everything except `Apps/`.
+You may edit or delete any of it, and add notes of your own; keep the date and time at the start of the names in `Sessions`.
+"Clear history…" or `peregrine --clear-history` deletes the conversations, `Personality.md`, `Ways of saying yes and no.md` and
+the search index, and stops everything it keeps an eye on. It keeps `Apps/`, your own notes and the scheduled tasks.
 
 Git ignores all that is added to the vault, so it is not committed by accident. `git clean -x` would delete it.
 
@@ -184,11 +198,15 @@ Clearing the history empties it, and every start begins a new one.
 - It hears everyone: speech from a video or another person can be taken for yours.
 - Faint, noisy speakers can make it take its own voice for yours and stop. Some murmurs are misheard and stop it too.
 - A pause of more than about a second can be taken for the end of a request.
+- Scheduled tasks run only while Peregrine is running, and it does not start by itself when you log in. Tasks on the screen
+  cannot run while you have locked it; it never unlocks it.
+- A fully approved task does what it needs without asking, guided only by the model. Scripts for services that need an account,
+  such as a mail service, need its key or password in the desktop keyring first; until then Claude Code does the task each time.
 
 ## Development
     /usr/bin/python3 -m unittest discover tests
 
-The app uses the system's Python; speech recognition and the voice run as separate programs in `.venv`. How long it waits before
+Background tasks and scripts are tested against a stand-in for the `claude` command. The app uses the system's Python; speech recognition and the voice run as separate programs in `.venv`. How long it waits before
 replying is set in `peregrine/actions.py` (`QUICK`, `NORMAL`, `UNFINISHED`).
 
 ## Licence
