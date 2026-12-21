@@ -2,6 +2,7 @@
 import math, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import actions
+from .board import curve, samples, scale_for
 
 T = QtCore.Qt
 ICONS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icons")
@@ -85,21 +86,6 @@ class Subtitles(QtWidgets.QWidget):
         p.drawRoundedRect(self.rect(), 16, 16)
         p.setPen(QtGui.QColor("white"))
         p.drawText(self.rect().adjusted(28, 14, -28, -14), T.AlignCenter | T.TextWordWrap, self.text)
-
-
-def scale_for(geometries, origin, size):
-    """How many of Qt's pixels make one of the desktop portal's, for a stream at origin with size, or None if that fits
-    nothing here. The stream is one monitor or all of them together (the whole workspace), and Qt may count in device
-    pixels where the portal counts in logical ones: then everything is larger by one factor."""
-    if not (size[0] and size[1] and geometries):
-        return None
-    left, top = min(g[0] for g in geometries), min(g[1] for g in geometries)
-    union = (left, top, max(g[0] + g[2] for g in geometries) - left, max(g[1] + g[3] for g in geometries) - top)
-    for x, y, w, h in [*geometries, union]:
-        k = w / size[0]
-        if math.isclose(k, h / size[1], rel_tol=0.01) and abs(x - origin[0] * k) < 2 and abs(y - origin[1] * k) < 2:
-            return k
-    return None
 
 
 def on_desktop(mark, k):
@@ -188,6 +174,21 @@ def region_name(screens, region):
     return ", ".join(inside) or "the screen"
 
 
+class BoardPane(QtWidgets.QWidget):
+    """The board itself, on one monitor: a dark slate that hides what is below it. It takes the user's clicks, so that
+    nothing hidden is clicked by mistake, but never the keyboard. Peregrine puts it aside to use the apps below."""
+    SLATE = QtGui.QColor("#1b2226")
+
+    def __init__(self):
+        super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
+                         T.BypassWindowManagerHint | T.WindowDoesNotAcceptFocus)
+        self.setAttribute(T.WA_ShowWithoutActivating)
+        self.setToolTip("Peregrine's board. Say “put the board aside” or “close the board”")
+
+    def paintEvent(self, _):
+        QtGui.QPainter(self).fillRect(self.rect(), self.SLATE)
+
+
 class Overlay(QtCore.QObject):
     """Marks over the screen that point things out (see actions.DRAW), each in one of the INKS and BRUSHES, on whichever
     monitors the screenshots show: one, or all of them. Clicks and keys go through to the windows below. Each mark fades
@@ -203,14 +204,26 @@ class Overlay(QtCore.QObject):
         self.panes, self.region, self.screens = [], QtCore.QRectF(), []     # region: what the screenshots show
         self.font = QtGui.QFont("Noto Sans", 15, QtGui.QFont.Medium)
         self.badge, self.badge_at = None, (12.0, 48.0)     # below the top edge's menu bars, by default
+        self.board, self.slates = None, []  # the board: {"rect", "name", "glass", "aside"}; its panes
+        self.named = []                     # the monitors as (name, x, y, w, h), primary first: read from other threads
+        self.remember_screens()
         self.timer = QtCore.QTimer(interval=33)
         self.timer.timeout.connect(self.tick)
 
+    def remember_screens(self):
+        primary = self.app.primaryScreen()
+        ordered = sorted(self.app.screens(), key=lambda s: s is not primary)
+        self.named = [(s.name(), *s.geometry().getRect()) for s in ordered]
+
     def apply(self, mark):
-        """mark: {"kind": "clear"}, or a kind from actions.DRAW with its numbers in screenshot pixels, its label, its style,
-        and where the screenshots come from: origin, size and frame (see Desktop.place)."""
+        """mark: {"kind": "clear"}, a kind from actions.DRAW with its numbers in screenshot pixels, its label, its style,
+        and where the screenshots come from: origin, size and frame (see Desktop.place). Or the board: {"kind": "board",
+        "rect" in screenshot pixels, "name", "glass", and the same three}, or "board-off", "board-aside", "board-back"."""
         if mark["kind"] == "clear":
             return self.clear()
+        if mark["kind"] in ("board-off", "board-aside", "board-back"):
+            return self._board(mark["kind"])
+        self.remember_screens()
         named = [(s.name(), s.geometry()) for s in self.app.screens()]
         screens = [g for _, g in named]
         (ox, oy), (sw, sh), (fw, fh) = mark["origin"], mark["size"], mark["frame"]
@@ -219,15 +232,55 @@ class Overlay(QtCore.QObject):
         if self.marks and region != self.region:
             self.marks = []                 # what is shared changed: the old marks would land in the wrong place
         self.region, self.screens = region, [QtCore.QRectF(g) for g in screens]
-        style = {"ink": "amber", "brush": "solid", "width": "", **(mark.get("style") or {})}
-        self.marks.append({"kind": mark["kind"], "shape": on_desktop(mark, k),
-                           "label": mark["label"], "style": style, "at": time.monotonic()})
-        self.leaving = None
-        self._cover([g for g in screens if region.intersects(QtCore.QRectF(g))])
+        if mark["kind"] == "board":
+            x, y, w, h = on_desktop({**mark, "kind": "rect", "numbers": mark["rect"]}, k)
+            self.marks, self.leaving = [], None         # a new board is a clean one
+            self.board = {"rect": QtCore.QRectF(x, y, w, h), "name": mark["name"], "glass": mark["glass"], "aside": False}
+        else:
+            style = {"ink": "amber", "brush": "solid", "width": "", **(mark.get("style") or {})}
+            self.marks.append({"kind": mark["kind"], "shape": on_desktop(mark, k), "label": mark["label"], "style": style,
+                               "at": time.monotonic(), "keep": bool(self.board)})     # what is on the board stays
+            self.leaving = None
+        if self.board and self.board["aside"]:
+            self.board["aside"] = False     # drawing on it brings it back
+        self._show()
+
+    def _show(self):
+        screens = [QtCore.QRectF(g) for g in self.screens]
+        board = self.board
+        self._cover([g.toRect() for g in screens if self.region.intersects(g)] if not (board and board["aside"]) else [])
+        slates = [] if not board or board["glass"] or board["aside"] else \
+            [g.intersected(board["rect"]).toRect() for g in screens if g.intersects(board["rect"])]
+        while len(self.slates) < len(slates):
+            self.slates.append(BoardPane())
+        for slate, area in zip(self.slates, slates):
+            slate.setGeometry(area)
+            slate.show()
+        for slate in self.slates[len(slates):]:
+            slate.hide()
+        for pane in self.panes:             # the marks over the board
+            if pane.isVisible():
+                pane.raise_()
+        named = [(n, QtCore.QRect(x, y, w, h)) for n, x, y, w, h in self.named]
         self.badge = self.badge or Badge(self)
-        self.badge.place(f"Peregrine draws on {region_name(named, region)}", region)
+        if board:
+            text = f"Peregrine's board: {board['name']}" + (" (put aside)" if board["aside"] else "")
+            self.badge.place(text, board["rect"])
+        elif self.marks:
+            self.badge.place(f"Peregrine draws on {region_name(named, self.region)}", self.region)
         self.timer.start()
         self.update()
+
+    def _board(self, kind):
+        if not self.board:
+            return
+        if kind == "board-off":
+            self.board, self.marks, self.leaving = None, [], None
+        else:
+            self.board["aside"] = kind == "board-aside"
+        self._show()
+        if not self.board and not self.marks:
+            self._cover([])
 
     def _cover(self, areas):
         """A pane on each monitor the screenshots show, and none elsewhere."""
@@ -239,7 +292,7 @@ class Overlay(QtCore.QObject):
             pane.show()
         for pane in self.panes[len(areas):]:
             pane.hide()
-        if not areas and self.badge:
+        if not areas and self.badge and not self.board:
             self.badge.hide()
 
     def isVisible(self):
@@ -256,7 +309,8 @@ class Overlay(QtCore.QObject):
 
     def opacity(self, mark, now):
         age = now - mark["at"]
-        out = min(1.0, (now - self.leaving) / 0.3) if self.leaving else max(0.0, (age - self.LIFE + self.FADE) / self.FADE)
+        out = min(1.0, (now - self.leaving) / 0.3) if self.leaving else \
+            0.0 if mark.get("keep") else max(0.0, (age - self.LIFE + self.FADE) / self.FADE)
         return min(1.0, age / self.GROW) * (1 - out)
 
     def tick(self):
@@ -265,6 +319,8 @@ class Overlay(QtCore.QObject):
         if not self.marks:
             self.leaving = None
             self.timer.stop()
+            if self.board:
+                return self.update()        # an empty board stays up
             return self._cover([])
         if self.leaving or any(now - m["at"] < self.GROW or now - m["at"] > self.LIFE - self.FADE or
                                m["kind"] == "ping" and now - m["at"] < self.PING for m in self.marks):
@@ -285,16 +341,22 @@ class Overlay(QtCore.QObject):
                 dark = dark.subtracted(hole)
             p.setOpacity(max(self.opacity(m, now) for m in lit))
             p.fillPath(dark, QtGui.QColor(0, 0, 0, 150))
+        if self.board and not self.board["aside"]:      # its edge, so that it is clear where the board ends
+            p.setOpacity(1.0)
+            pen = QtGui.QPen(QtGui.QColor(self.INKS["amber"]), 2, T.DashLine if self.board["glass"] else T.SolidLine)
+            p.setPen(pen)
+            p.setBrush(T.NoBrush)
+            p.drawRoundedRect(self.board["rect"].adjusted(1, 1, -1, -1), 6, 6)
         for m in self.marks:
             alpha = self.opacity(m, now)
             if alpha <= 0:
                 continue
             p.setOpacity(alpha)
             self.ink = QtGui.QColor(self.INKS.get(m["style"]["ink"], self.INKS["amber"]))
-            self.style = m["style"]
+            self.style, self.text = m["style"], m["label"]
             grow = 1 + 0.35 * (1 - min(1.0, (now - m["at"]) / self.GROW)) ** 2      # comes in a little larger, then settles
             box = getattr(self, "_" + m["kind"])(p, m["shape"], grow, now - m["at"])
-            if m["label"]:
+            if m["label"] and m["kind"] not in ("write", "box", "plot"):     # those show their text themselves
                 self._tag(p, m["label"], box, m["kind"], m["shape"])
 
     def _bounds(self, point):
@@ -452,6 +514,111 @@ class Overlay(QtCore.QObject):
             p.drawEllipse(QtCore.QPointF(x, y), 10 + 50 * phase, 10 + 50 * phase)
         self._stroke(p, lambda: p.drawEllipse(QtCore.QPointF(x, y), 7, 7), self.ink, solid=True)
         return QtCore.QRectF(x - 14, y - 14, 28, 28)
+
+    # ---- for the board: text, labelled boxes and plots ----
+    SIZES = {"small": 13, "": 18, "large": 26, "title": 38}
+
+    def _font(self, size=None):
+        f = QtGui.QFont("Noto Sans", self.SIZES.get(self.style.get("size", "") if size is None else size, 18))
+        f.setWeight(QtGui.QFont.Bold if self.style.get("size") == "title" and size is None else QtGui.QFont.Medium)
+        return f
+
+    def _words(self, p, rect, text, flags, font, color=None):
+        """Text that can be read on any background: a dark edge round light letters."""
+        p.setFont(font)
+        path = QtGui.QPainterPath()
+        lines = QtGui.QFontMetricsF(font)
+        y = rect.top()
+        for line in self._wrap(text, font, rect.width()):
+            w = lines.horizontalAdvance(line)
+            x = rect.left() + (rect.width() - w) / 2 if flags & T.AlignHCenter else rect.left()
+            path.addText(QtCore.QPointF(x, y + lines.ascent()), font, line)
+            y += lines.lineSpacing()
+        if flags & T.AlignVCenter:
+            path.translate(0, (rect.height() - (y - rect.top())) / 2)
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 200), 4, T.SolidLine, T.RoundCap, T.RoundJoin))
+        p.setBrush(T.NoBrush)
+        p.drawPath(path)
+        p.setPen(T.NoPen)
+        p.setBrush(color or self.ink)
+        p.drawPath(path)
+        p.setFont(self.font)
+        return QtCore.QRectF(rect.left(), rect.top(), rect.width(), y - rect.top())
+
+    def _wrap(self, text, font, width):
+        metrics, out = QtGui.QFontMetricsF(font), []
+        for para in text.split("\n"):
+            line = ""
+            for word in para.split(" "):
+                trial = f"{line} {word}" if line else word
+                if line and metrics.horizontalAdvance(trial) > width:
+                    out.append(line)
+                    line = word
+                else:
+                    line = trial
+            out.append(line)
+        return out
+
+    def _room(self, x, y):
+        """How far text starting at x, y may run before it wraps: to the board's edge, or the monitor's."""
+        edge = self.board["rect"] if self.board and self.board["rect"].contains(QtCore.QPointF(x, y)) else \
+            self._bounds(QtCore.QPointF(x, y))
+        return max(80.0, edge.right() - x - 12)
+
+    def _write(self, p, shape, grow, age):
+        x, y = shape
+        return self._words(p, QtCore.QRectF(x, y, self._room(x, y), 10000), self.text, T.AlignLeft, self._font())
+
+    def _box(self, p, shape, grow, age):
+        rect = self._area(shape, 0)
+        self._stroke(p, lambda: p.drawRoundedRect(rect, 10, 10), QtGui.QColor(20, 24, 28, 200))
+        if self.text:
+            self._words(p, rect.adjusted(10, 6, -10, -6), self.text, T.AlignHCenter | T.AlignVCenter, self._font(""),
+                        QtGui.QColor("white"))
+        return rect
+
+    def _plot(self, p, shape, grow, age):
+        """Axes, the curve of the formula over its range of x, and the formula itself in the corner."""
+        rect = self._area(shape, 0)
+        low, high = self.style.get("range", (-10.0, 10.0))
+        points, (bottom, top) = samples(curve(self.text), low, high)
+        to = lambda x, y: QtCore.QPointF(rect.left() + (x - low) / (high - low) * rect.width(),
+                                         rect.bottom() - (y - bottom) / (top - bottom) * rect.height())
+        dim = QtGui.QColor(255, 255, 255, 110)
+        p.setPen(QtGui.QPen(dim, 1.5))
+        p.setBrush(T.NoBrush)
+        ax = to(0, 0)
+        x0 = min(max(ax.x(), rect.left()), rect.right())
+        y0 = min(max(ax.y(), rect.top()), rect.bottom())
+        p.drawLine(QtCore.QPointF(rect.left(), y0), QtCore.QPointF(rect.right(), y0))
+        p.drawLine(QtCore.QPointF(x0, rect.top()), QtCore.QPointF(x0, rect.bottom()))
+        small = self._font("small")
+        p.setFont(small)
+        p.setPen(dim)
+        n = lambda v: f"{v:.3g}"
+        p.drawText(QtCore.QRectF(rect.left(), y0 + 2, 80, 20), T.AlignLeft, n(low))
+        p.drawText(QtCore.QRectF(rect.right() - 80, y0 + 2, 80, 20), T.AlignRight, n(high))
+        p.drawText(QtCore.QRectF(x0 + 4, rect.top(), 80, 20), T.AlignLeft, n(top))
+        p.drawText(QtCore.QRectF(x0 + 4, rect.bottom() - 20, 80, 20), T.AlignLeft, n(bottom))
+        path, last = QtGui.QPainterPath(), None
+        reach = self._reach(grow)
+        for x, y in points[:max(2, round(len(points) * reach))]:
+            if y is None or not bottom - (top - bottom) <= y <= top + (top - bottom):
+                last = None                 # a gap, or far off: lift the pen
+                continue
+            q = to(x, min(max(y, bottom), top))
+            if last is None or abs(y - last) > (top - bottom) * 0.9:
+                path.moveTo(q)              # a jump across an asymptote is not part of the curve
+            else:
+                path.lineTo(q)
+            last = y
+        p.save()
+        p.setClipRect(rect.adjusted(-4, -4, 4, 4))
+        self._stroke(p, lambda: p.drawPath(path))
+        p.restore()
+        self._words(p, QtCore.QRectF(rect.left() + 6, rect.top() + 4, rect.width() - 12, 40), "y = " + self.text,
+                    T.AlignLeft, small, QtGui.QColor("white"))
+        return rect
 
     def _label(self, p, shape, grow, age):
         return QtCore.QRectF(shape[0], shape[1], 0, 0)

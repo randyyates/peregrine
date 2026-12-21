@@ -17,12 +17,16 @@ COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "pr
 # the screenshot, r across, n is a plain number; "+" repeats the pair, for 2 to 16 points), and whether a text follows.
 DRAW = {"circle": ("xyr", True), "arrow": ("xyxy", True), "highlight": ("xyxy", True), "rect": ("xyxy", True),
         "line": ("xyxy", True), "path": ("xy+", True), "cross": ("xyr", True), "check": ("xyr", True),
-        "number": ("xyn", True), "ping": ("xy", True), "spotlight": ("xyxy", True), "label": ("xy", None), "clear": ("", False)}
-# How a mark is drawn, as words after its numbers: one colour, one brush, and maybe thin or thick.
+        "number": ("xyn", True), "ping": ("xy", True), "spotlight": ("xyxy", True), "label": ("xy", None), "clear": ("", False),
+        "write": ("xy", None), "box": ("xyxy", True), "plot": ("xyxy", None)}
+# How a mark is drawn, as words after its numbers: one colour, one brush, maybe thin or thick, and a text size.
 INKS = ("amber", "red", "green", "blue", "purple", "white")
 BRUSHES = ("solid", "dashed", "dotted", "marker", "glow")
 WIDTHS = ("thin", "thick")
+SIZES = ("small", "large", "title")
 LABEL_MAX = 60                              # characters: a label is a few words, never a paragraph
+TEXT_MAX = 600                              # what write puts on the board at once
+BOARD = ("off", "aside", "back")            # board "where" opens it there; these close it, put it aside, bring it back
 RISKY = re.compile(r"\b(sudo|rm|mkfs\S*|dd|shred|shutdown|reboot|pkexec)\s|\bgit\s+push|\|\s*(ba|z)?sh\b|>\s*/dev/(?!(?:null|stdout|stderr|tty)\b)", re.I)
 
 
@@ -79,6 +83,17 @@ def parse(line):
         return verb, [max(1.0, min(10.0, n[0])), *map(round, n[1:])]
     if verb in DRAW:
         return verb, mark(verb, rest, line)
+    if verb == "board":
+        m = re.fullmatch(r'"([^"]*)"(\s+see-through)?|(\w+)', rest)
+        if not m or not (m[1] or m[3] or "").strip():
+            raise ValueError(f'board needs where in quotes, and maybe see-through: {line}')
+        where = (m[1] if m[1] is not None else m[3]).strip()
+        return verb, [where.lower() if where.lower() in BOARD else where, bool(m[2])]
+    if verb == "teach":
+        subject = rest.strip().strip('"').strip()
+        if not subject:
+            raise ValueError(f"teach needs a subject in quotes: {line}")
+        return verb, [subject]
     if verb not in COUNTS:
         raise ValueError(f"unknown command: {line}")
     args = shlex.split(rest)
@@ -109,11 +124,13 @@ def mark(verb, rest, line):
         what = "2 to 16 points" if many else f"{len(axes)} numbers"
         extra = "" if text is False else " and a label in quotes" if text is None else " and maybe a label, a colour and a brush"
         raise ValueError(f"{verb} needs {what}{extra}: {line}")
-    style, label = {"ink": INKS[0], "brush": BRUSHES[0], "width": ""}, []
+    style, label, spare = {"ink": INKS[0], "brush": BRUSHES[0], "width": ""}, [], []
     for word in words:
         w = word.lower()
-        key = "ink" if w in INKS else "brush" if w in BRUSHES else "width" if w in WIDTHS else None
-        if word.startswith('"'):            # quoted: always the label
+        key = "ink" if w in INKS else "brush" if w in BRUSHES else "width" if w in WIDTHS else "size" if w in SIZES else None
+        if verb == "plot" and label and re.fullmatch(r"-?\d+(?:\.\d+)?", word):
+            spare.append(float(word))      # the range of x, after the formula
+        elif word.startswith('"'):          # quoted: always the label
             try:
                 label.append(json.loads(word, strict=False))
             except ValueError:
@@ -122,14 +139,24 @@ def mark(verb, rest, line):
             style[key] = w
         else:
             label.append(word)
-    label = " ".join(" ".join(label).split())
+    label = " ".join(label) if verb == "write" else " ".join(" ".join(label).split())
+    label = "\n".join(" ".join(l.split()) for l in label.split("\n")).strip()      # write keeps its line breaks
     if text is False and words:
         raise ValueError(f"wrong arguments: {line}")
     if text is None and not label:
-        raise ValueError(f"label needs its text in quotes: {line}")
-    if len(label) > LABEL_MAX:
-        label = label[:LABEL_MAX - 1].rstrip() + "…"
-    if axes == "xyr" and numbers[2] <= 0 or verb in ("highlight", "rect", "spotlight") and (numbers[2] <= 0 or numbers[3] <= 0):
+        raise ValueError(f"{verb} needs its text in quotes: {line}")
+    most = TEXT_MAX if verb in ("write", "box", "plot") else LABEL_MAX
+    if len(label) > most:
+        label = label[:most - 1].rstrip() + "…"
+    if verb == "plot":
+        if len(spare) not in (0, 2) or spare and spare[0] >= spare[1]:
+            raise ValueError(f"plot takes the formula in quotes, then maybe the lowest and highest x: {line}")
+        from .board import curve
+        curve(label)                        # raises ValueError for anything that is not a formula in x
+        style["range"] = spare or [-10.0, 10.0]
+    elif spare:
+        raise ValueError(f"wrong arguments: {line}")
+    if axes == "xyr" and numbers[2] <= 0 or verb in ("highlight", "rect", "spotlight", "box", "plot") and (numbers[2] <= 0 or numbers[3] <= 0):
         raise ValueError(f"{verb} needs a size above 0: {line}")
     return [] if verb == "clear" else numbers + [label, style]
 
@@ -185,6 +212,11 @@ INSTANT = [
     (r"(?:clear|hide|remove|erase|get rid of|take away)(?: (?:all|the|your|those|these|that|this|of))* "
      r"(?:drawings?|marks?|markings?|circles?|arrows?|highlights?|labels?|annotations?|overlay|scribbles?|pointers?)"
      r"(?: (?:off|from|on|the|screen|please))*", lambda m: ["clear"]),
+    (r"(?:close|hide|take down|turn off|remove|get rid of|stop using) (?:the |your |that )?(?:white ?)?board", lambda m: ['board "off"']),
+    (r"(?:put|move|set) (?:the |your )?(?:white ?)?board (?:aside|away|out of the way)|(?:put|move) aside (?:the |your )?board",
+     lambda m: ['board "aside"']),
+    (r"(?:bring|put) (?:the |your )?(?:white ?)?board back|(?:show|give) me the (?:white ?)?board(?: again)?|board back",
+     lambda m: ['board "back"']),
 ]
 STOP = re.compile(r"(please )?(stop|cancel|never ?mind|stop it|halt|abort)( peregrine| that| now)?")
 AGREE = r"(?:yes|yeah|yep|yup|sure|sure thing|ok|okay|confirm|confirmed|approved|affirmative|do it|do that|go ahead|go for it|" \

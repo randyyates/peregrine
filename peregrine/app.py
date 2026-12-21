@@ -29,6 +29,7 @@ from gi.repository import Gio, GLib
 from . import actions, keys, local, paths, planner, prepare, schedule
 from .desktop import BUS, OBJ, Desktop, register_shortcut
 from .history import SHOWN, Apps, History, Personality, Phrases
+from .lessons import Lessons
 from .watcher import Reporter, Watcher
 from .voice import NAME, WAKE, Interruption, Voice, murmur, phantom, stops, switch, without_echo
 
@@ -258,7 +259,8 @@ def serve(a):
     conf = keys.settings()
     history = History(conf["history"])
     personality, apps = Personality(history), Apps(history)
-    planner.Planner.note = staticmethod(lambda: personality.note() + apps.note() + history.note())
+    lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
+    planner.Planner.note = staticmethod(lambda: personality.note() + apps.note() + lessons.note() + history.note())
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
 
     def show(state, text):
@@ -637,7 +639,8 @@ def serve(a):
         first = planner.make("claude:sonnet")
         st["problem"] = f"{e}. Using claude:sonnet"
     agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
-                  saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit)
+                  saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
+                  screens=lambda: overlay.named, lessons=lessons)
     reporter = Reporter(quiet, lambda prompt, text: planner.once(keys.settings()["model"], prompt, text), report)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, watches_file)
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),

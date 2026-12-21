@@ -13,8 +13,16 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - **Answer questions** about what is on the screen, or anything else the model knows.
 - **Point things out:** ask "where is…?" or "show me how…", and it draws on the screen to show you: rings, arrows, highlighted
   or spotlit areas, freehand strokes, ticks and crosses, numbered steps, rippling pings and short labels, in six colours and
-  five brushes (solid, dashed, dotted, marker, glow). Clicks and keys go straight through the marks to the windows below.
-  They fade away after 20 seconds; say "clear the marks" to take them away sooner.
+  five brushes (solid, dashed, dotted, marker, glow). It draws on every monitor you share with it, and a small sign (drag it
+  anywhere) says which. Clicks and keys go straight through the marks to the windows below. They fade away after 20
+  seconds; say "clear the marks" to take them away sooner.
+- **Teach:** "teach me derivatives on the right monitor". It puts up a board where you choose, as with sharing a screen in a
+  video call: both monitors, one of them, or a window ("use the Firefox window as the board"). On it, it writes, draws
+  diagrams of boxes and arrows, and plots formulas, while it talks you through the subject; it can also show things in the
+  apps on your computer, putting the board aside meanwhile. Say "put the board aside", "bring the board back" or "close
+  the board". For each subject it writes a teaching guide (how to teach it, in what order, the usual mistakes, how to check
+  you have it) into your Obsidian vault, under `Peregrine/Teaching`, and follows it from then on. Edit the guide, and it
+  teaches your way.
 - **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model.
 - **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
   in, and then picks up at the word where it stopped.
