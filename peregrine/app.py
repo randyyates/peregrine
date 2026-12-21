@@ -153,6 +153,7 @@ def ask(bus, request):
 
 
 def main():
+    paths.user_path()                       # before anything runs claude or uv, or a script that does
     ap = argparse.ArgumentParser(prog="peregrine", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("request", nargs="?")
