@@ -1,5 +1,5 @@
 """Turns speech into actions: instant commands, early planning, steering, stopping."""
-import json, queue, sys, threading, time
+import json, queue, re, sys, threading, time
 from . import actions
 
 MAX_TURNS = 25
@@ -23,10 +23,14 @@ class Job:
 
 
 class Agent:
-    def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None, watcher=None, aside=None, draw=lambda mark: None):
+    def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None, watcher=None, aside=None, draw=lambda mark: None,
+                 screens=lambda: [], lessons=None):
         self.desktop, self.planner, self.show, self.recall = desktop, planner, show, recall
         self.draw = draw                    # marks on the screen: see mark()
         self.marked = None                  # the job whose marks are on the screen now
+        self.screens = screens              # the monitors, as (name, x, y, w, h): see Overlay.named
+        self.board = None                   # the board, while it is open: {"name", "rect", "glass", "aside"}
+        self.lessons = lessons              # teaching guides: see lessons.py
         self.hints, self.remember = hints, remember     # lasting notes on apps
         self.watcher = watcher              # keeps an eye on things while this is idle
         self.scheduler = None               # tasks it has set itself for later
@@ -111,15 +115,56 @@ class Agent:
             self.jobs.put(self.job)
 
     def mark(self, verb, args, job=None):
-        """Draw on the screen, or clear it. The first mark of a new request takes away those of the one before."""
+        """Draw on the screen, or clear it. The first mark of a new request takes away those of the one before, except on
+        the board, where everything stays until it is cleared."""
         if verb == "clear":
             self.marked = None
             return self.draw({"kind": "clear"})
         place = self.desktop.place()
-        if job is not self.marked:
-            self.marked = job
+        if job is not self.marked and not self.board:
             self.draw({"kind": "clear"})
+        self.marked = job
+        if self.board:
+            self.board["aside"] = False     # drawing on it brings it back
         self.draw({"kind": verb, "numbers": args[:-2], "label": args[-2], "style": args[-1], **place})
+
+    def open_board(self, where, glass):
+        """Put up the board, or close it, put it aside or bring it back. Returns what the model should know, or None."""
+        if where in ("off", "aside", "back"):
+            if self.board:
+                if where == "off":
+                    self.board = None
+                else:
+                    self.board["aside"] = where == "aside"
+                self.draw({"kind": f"board-{where}"})
+            return None
+        from . import board
+        window = None
+        if re.search(r"\bwindow\b", where, re.I) or not re.search(
+                r"\b(?:monitor|screen|display|both|all|left|right|top|bottom|primary|main|first|second|third|whole|everything)\b|-\d",
+                where, re.I):
+            name = re.sub(r"\b(?:the|window|app)\b", " ", where, flags=re.I).strip()
+            window = name and self.desktop.window(name)
+            if not window:
+                raise ValueError(f"I can't find a window for “{name or where}” on the screen")
+        place = self.desktop.place()
+        rect, name = board.area(where, self.screens(), place, window)
+        self.board = {"name": name, "rect": rect, "glass": glass, "aside": False}
+        self.draw({"kind": "board", "rect": rect, "name": name, "glass": glass, **place})
+        return f"The board is up over {name}, at {rect[0]} {rect[1]} {rect[2]} {rect[3]} (X Y W H) in the screenshot" + \
+            (", see-through over what is there" if glass else "") + ". Write and draw inside it: what you put there stays " \
+            "until you clear it or close the board."
+
+    def _aside_for(self, verb):
+        """The board hides the apps below it: put it aside before using them. The model brings it back."""
+        if self.board and not self.board["glass"] and not self.board["aside"] and verb in self.HIDDEN_BY_BOARD:
+            self.board["aside"] = True
+            self.draw({"kind": "board-aside"})
+            time.sleep(0.2)                 # gone from the screen before anything is clicked
+            return True
+        return False
+
+    HIDDEN_BY_BOARD = ("click", "move", "drag", "scroll", "type", "press", "open")
 
     def _simple(self, text):
         return actions.STOP.fullmatch(actions.plain(text)) or actions.instant(text, self.desktop.find_app)
@@ -185,6 +230,9 @@ class Agent:
                 if verb in actions.DRAW:
                     self.mark(verb, args)
                     continue
+                if verb == "board":
+                    self.open_board(*args)
+                    continue
                 if actions.risky(verb, args):
                     break
                 self.desktop.run(verb, args, cancelled)
@@ -240,6 +288,13 @@ class Agent:
                     if verb in actions.DRAW:            # changes nothing on the screen below: no new screenshot needed
                         state["drew"] = True
                         return self.mark(verb, args, job)
+                    if verb == "board" and args[0] in ("off", "aside", "back"):
+                        self.open_board(*args)
+                        state["did"] += args[0] != "off"     # the screen changes: look again
+                        return None
+                    if verb in ("board", "teach"):
+                        state["end"] = (verb, args)
+                        return False
                     if verb == "lookout":
                         return self.show("acting", f"Keeping an eye on {self.watcher.add(*args)}")
                     if verb == "forget":
@@ -267,6 +322,8 @@ class Agent:
                         self.acting = True
                         self.desktop.watch_pointer(True)
                         print(f"first action after {time.monotonic() - job.start:.2f}s", flush=True)
+                    if self._aside_for(verb):
+                        state["aside"] = True
                     self.show("acting", line)
                     self.desktop.run(verb, args, cancelled)
                     state["did"] += 1
@@ -339,6 +396,31 @@ class Agent:
                         f"The user did not agree. They said: {self.answer or 'nothing'}\nGo by what they mean. Do not ask for the same thing " \
                         "again unless they bring it up."
                 continue
+            if end and end[0] == "board":
+                try:
+                    told = self.open_board(*end[1])
+                except ValueError as e:
+                    prompt = f"No board: {e}. Tell the user, or continue: {job.text}"
+                    continue
+                self.show("acting", f"Board on {self.board['name']}")
+                self.desktop.settle(cancelled)
+                prompt = f"[{told}]\nNew screenshot. Now continue: {job.text}"
+                continue
+            if end and end[0] == "teach":
+                if not self.lessons:
+                    prompt = f"There are no teaching guides here. Teach from what you know: {job.text}"
+                    continue
+                try:
+                    name, guide, new = self.lessons.guide(end[1][0], lambda text: self.show("idle", text))
+                except (ValueError, RuntimeError, OSError) as e:
+                    prompt = f"The teaching guide could not be loaded ({e}). Teach from what you know: {job.text}"
+                    continue
+                if cancelled():
+                    return
+                self.show("acting", f"{'Wrote' if new else 'Using'} the teaching guide for {name}")
+                prompt = f"[Your teaching guide for {name}, from the user's notes. Follow it; the user may have changed it.\n" \
+                    f"{guide}]\nNow teach: {job.text}"
+                continue
             if end and end[0] == "recall":
                 prompt = f"{self.recall(*end[1])}\nNow answer or continue: {job.text}"
                 continue
@@ -362,7 +444,11 @@ class Agent:
             if not state["did"] and not state["errors"] and (shown["say"] or state.get("drew")):
                 return                      # an answer, a question back, or something pointed out
             self.desktop.settle(cancelled)
-            prompt = "New screenshot. Continue the task, or write done." + \
+            if state.get("aside"):
+                prompt = "[The board is put aside while you use the apps. Write board \"back\" when you want it again.]\n"
+            else:
+                prompt = ""
+            prompt += "New screenshot. Continue the task, or write done." + \
                 "".join(f"\nThat failed, and later lines were skipped: {e}" for e in state["errors"])
         self.show("error", f"Gave up after {MAX_TURNS} steps")
 

@@ -33,6 +33,27 @@ class Server(BaseHTTPRequestHandler):
             self.chunk(b"[DONE]", end=True)
 
 
+class LinesTest(unittest.TestCase):
+    def lines(self, *deltas):
+        class Fake(planner.Planner):
+            def _open(self): pass
+            def _shut(self): pass
+            def _send(self, text, jpeg, ended): yield from deltas
+        got = []
+        Fake("x").ask("hi", None, got.append, lambda: False)
+        return got
+
+    def test_a_line_break_inside_quotes_stays_in_the_command(self):
+        self.assertEqual(self.lines('write 1 2 "A line\nand ', 'more" large\nsay "ok"\ndone'),
+                         ['write 1 2 "A line\\nand more" large', 'say "ok"', "done"])
+        self.assertEqual(actions.parse(self.lines('write 1 2 "A\nB" white\n')[0])[1][2], "A\nB")
+
+    def test_a_stray_quote_does_not_swallow_everything(self):
+        got = self.lines('say "oops\nclick 1 2\nclick 3 4\nclick 5 6\nclick 7 8\nclick 9 9\ndone\n')
+        self.assertIn("done", got)
+        self.assertIn("click 9 9", got)
+
+
 class PlannerTest(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Server)

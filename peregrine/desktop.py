@@ -333,6 +333,24 @@ class Desktop:
             threading.Timer(15, self._unload, (name_,)).start()
             app.launch([], None)
 
+    def window(self, name):
+        """The window best matching the name (its title or app), on top first, as (title, x, y, w, h) in desktop
+        pixels, or None."""
+        want = actions.plain(name)
+        found = self._kwin(f"const want={json.dumps(want)};" + """
+            const clean=s=>String(s||"").toLowerCase().replace(/[^\w\s']/g,"");
+            const ws=workspace.stackingOrder.filter(w=>w.normalWindow&&!w.minimized&&!w.skipTaskbar);
+            const score=w=>{const t=clean(w.caption),c=clean(w.resourceClass)+" "+clean(w.desktopFileName);
+              return (c.split(/\s+/).includes(want)?3:0)+(t.includes(want)?2:0)+(c.includes(want)?1:0)};
+            let best=null,top=0; for(const w of ws){const n=score(w); if(n>0&&n>=top){best=w;top=n}}
+            reply(best?JSON.stringify([best.caption,best.frameGeometry.x,best.frameGeometry.y,
+                                       best.frameGeometry.width,best.frameGeometry.height]):"");""")
+        if not found:
+            return None
+        title, *rect = json.loads(found)
+        short = title.rsplit(" — ", 1)[-1].rsplit(" - ", 1)[-1].strip() or name     # "page — Mozilla Firefox": the app
+        return (short, *rect)
+
     def _load(self, js):
         name = "peregrine-" + secrets.token_hex(4)
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:

@@ -392,7 +392,7 @@ class ActionsTest(unittest.TestCase):
                            ("spotlight", "spotlight 1 2 3 4"), ("rect", "rect 1 2 3 4 dotted"), ("line", "line 1 2 3 4 marker")):
             self.assertEqual(actions.parse(line)[0], verb)
         self.assertEqual(len(actions.parse("label 1 1 " + json_quote("x" * 200))[1][2]), actions.LABEL_MAX)
-        for bad in ("circle 1 2", "circle 1 2 0", "label 1 2", 'clear "x"', "clear red", "arrow 1 2 3", "highlight 1 2 -3 4",
+        for bad in ("circle 1 2", "circle 1 2 0", "label 1 2", "write 1 2", 'clear "x"', "clear red", "arrow 1 2 3", "highlight 1 2 -3 4",
                     "path 1 2", "path 1 2 3 4 5", "path " + " 1" * 34, "number 1 2"):
             with self.assertRaises(ValueError, msg=bad):
                 actions.parse(bad)
