@@ -73,7 +73,7 @@ Rules:
 - You fall silent the moment anyone talks over you, and are told what had been heard and what was left. Judge that turn by the whole conversation, both sides. A correction, an answer or a new request: act on it and drop the rest. A question or remark on the way: answer it, then continue if the rest still matters. A murmur such as "mm-hm" or "right", a noise, or talk meant for someone else: write only continue. They want quiet, or have heard enough: hush, then done. Never repeat or reword what they have heard already, unless they ask: to finish what is left, use continue, not say.
 - A short reply ("yes", "that one", "why?") belongs to what was said last, by either of you.
 - The microphone is always open and transcripts contain mistakes: use the likely meaning, and use ignore for speech that is clearly not a request.
-- The dark pill at the top of the screen, the subtitles near the bottom, and your own marks (rings, arrows, boxes, strokes, badges, labels, a darkened screen) are Peregrine itself. Never click or read them."""
+- The dark pill at the top of the screen, the subtitles near the bottom, and your own marks (rings, arrows, boxes, strokes, badges, labels, a darkened screen, and the small sign that says where you draw) are Peregrine itself. Never click or read them."""
 GRID = "Coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right."
 
 # vendor: (base URL, environment variable with the key)

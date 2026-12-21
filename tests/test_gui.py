@@ -2,7 +2,7 @@ import os, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtWidgets
 from peregrine import keys
-from peregrine.gui import Overlay, Window, screen_for
+from peregrine.gui import Overlay, Window, on_desktop, region_name, scale_for
 from tests.test_agent import AgentTest, until
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -142,41 +142,87 @@ class WaitSettingTest(unittest.TestCase):
 
 
 class OverlayTest(unittest.TestCase):
-    PLACE = {"origin": (0, 0), "size": (2560, 1440), "frame": (1536, 864)}
+    TWO = [(0, 0, 2560, 1440), (2560, 0, 2560, 1440)]
 
-    def test_the_marks_go_on_the_monitor_the_screenshots_come_from(self):
-        two = [(0, 0, 2560, 1440), (2560, 0, 2560, 1440)]
-        self.assertEqual(screen_for(two, (2560, 0), (2560, 1440)), 1)
-        self.assertEqual(screen_for(two, (0, 0), (2560, 1440)), 0)
-        self.assertEqual(screen_for([(0, 0, 3840, 2160), (3840, 0, 3840, 2160)], (2560, 0), (2560, 1440)), 1)   # scaled 1.5
-        self.assertIsNone(screen_for(two, (9999, 0), (2560, 1440)))
+    def setUp(self):
+        g = app.primaryScreen().geometry()
+        self.PLACE = {"origin": (g.x(), g.y()), "size": (g.width(), g.height()), "frame": (g.width() * 3 // 5, g.height() * 3 // 5)}
+
+    def test_the_drawing_space_is_what_the_screenshots_show(self):
+        self.assertEqual(scale_for(self.TWO, (2560, 0), (2560, 1440)), 1)           # the right monitor alone
+        self.assertEqual(scale_for(self.TWO, (0, 0), (5120, 1440)), 1)              # both: the whole workspace
+        self.assertEqual(scale_for([(0, 0, 3840, 2160), (3840, 0, 3840, 2160)], (2560, 0), (2560, 1440)), 1.5)
+        self.assertIsNone(scale_for(self.TWO, (9999, 0), (2560, 1440)))
+
+    def test_marks_across_both_monitors_land_where_asked(self):
+        # The bug in 0.2.0: both monitors shared (5120x1440, so 1536x432 screenshots), drawn as if on the left one alone.
+        both = {"origin": (0, 0), "size": (5120, 1440), "frame": (1536, 432)}
+        x, y, r = on_desktop({"kind": "circle", "numbers": [384, 208, 122], **both}, 1)
+        self.assertEqual((round(x), round(y), round(r)), (1280, 693, 407))
+        x, y, _ = on_desktop({"kind": "circle", "numbers": [1152, 216, 10], **both}, 1)
+        self.assertEqual((round(x), round(y)), (3840, 720))                         # the middle of the right monitor
+        right = {"origin": (2560, 0), "size": (2560, 1440), "frame": (1536, 864)}
+        self.assertEqual(on_desktop({"kind": "label", "numbers": [0, 0], **right}, 1), [2560, 0])
+        self.assertEqual(on_desktop({"kind": "number", "numbers": [768, 432, 3], **right}, 1), [3840, 720, 3])
+
+    def test_the_sign_names_the_monitors(self):
+        named = [("DP-2", QtCore.QRect(0, 0, 2560, 1440)), ("DP-3", QtCore.QRect(2560, 0, 2560, 1440))]
+        self.assertEqual(region_name(named, QtCore.QRectF(0, 0, 5120, 1440)), "both monitors")
+        self.assertEqual(region_name(named, QtCore.QRectF(2560, 0, 2560, 1440)), "the right monitor")
+        self.assertEqual(region_name(named, QtCore.QRectF(0, 0, 2560, 1440)), "the left monitor")
 
     def test_marks_show_fade_and_clear(self):
         o = Overlay(app)
         o.LIFE, o.FADE = 0.6, 0.2
-        o.apply({"kind": "circle", "numbers": [768, 432, 30], "label": "Save", **self.PLACE})
-        o.apply({"kind": "arrow", "numbers": [0, 0, 768, 432], "label": "", **self.PLACE})
+        fw, fh = self.PLACE["frame"]
+        o.apply({"kind": "circle", "numbers": [fw // 2, fh // 2, 30], "label": "Save", **self.PLACE})
+        o.apply({"kind": "arrow", "numbers": [0, 0, fw // 2, fh // 2], "label": "", **self.PLACE})
         o.apply({"kind": "highlight", "numbers": [10, 10, 100, 50], "label": "Menu", **self.PLACE})
-        o.apply({"kind": "label", "numbers": [1536, 864], "label": "corner", **self.PLACE})
-        for kind, numbers in (("rect", [5, 5, 50, 50]), ("spotlight", [100, 100, 200, 100]), ("line", [0, 800, 400, 800]),
+        o.apply({"kind": "label", "numbers": [fw, fh], "label": "corner", **self.PLACE})
+        for kind, numbers in (("rect", [5, 5, 50, 50]), ("spotlight", [100, 100, 200, 100]), ("line", [0, 300, 400, 300]),
                               ("path", [10, 10, 60, 90, 120, 20, 200, 80]), ("cross", [300, 300, 20]), ("check", [400, 300, 20]),
-                              ("number", [500, 300, 12]), ("ping", [600, 300])):
+                              ("number", [200, 200, 12]), ("ping", [250, 250])):
             for brush in ("solid", "dashed", "dotted", "marker", "glow"):
                 o.apply({"kind": kind, "numbers": numbers, "label": brush, "style": {"ink": "red", "brush": brush, "width": "thick"},
                          **self.PLACE})
         self.assertTrue(o.isVisible())
-        self.assertTrue(o.testAttribute(QtCore.Qt.WA_TransparentForMouseEvents) or
-                        o.windowFlags() & QtCore.Qt.WindowTransparentForInput)
+        pane = o.panes[0]
+        self.assertTrue(pane.windowFlags() & QtCore.Qt.WindowTransparentForInput)
+        self.assertEqual(pane.geometry(), app.primaryScreen().geometry())
+        self.assertTrue(o.badge.isVisible())
+        self.assertIn("Peregrine draws on", o.badge.text)
         circle = o.marks[0]["shape"]
-        self.assertAlmostEqual(circle[0], o.width() / 2, delta=2)        # the screenshot's middle is the screen's
-        picture = o.grab()                                               # every kind paints, label included
-        self.assertFalse(picture.isNull())
-        until_qt(lambda: not o.isVisible(), 3)                            # faded away by itself
+        self.assertAlmostEqual(circle[0], pane.geometry().center().x(), delta=3)     # the screenshot's middle is the screen's
+        self.assertFalse(pane.grab().isNull())                                       # every kind paints, label included
+        until_qt(lambda: not o.isVisible(), 3)                                       # faded away by itself
         self.assertEqual(o.marks, [])
+        self.assertFalse(o.badge.isVisible())
         o.LIFE = 60
         o.apply({"kind": "circle", "numbers": [10, 10, 5], "label": "", **self.PLACE})
         o.apply({"kind": "clear"})
         until_qt(lambda: not o.isVisible(), 2)
+
+
+class BadgeTest(unittest.TestCase):
+    def test_the_sign_can_be_dragged_and_stays_there(self):
+        from PySide6 import QtGui
+
+        def send(kind, x, y, buttons):
+            local = QtCore.QPointF(x, y)
+            app.sendEvent(b, QtGui.QMouseEvent(kind, local, local + QtCore.QPointF(b.pos()), QtCore.Qt.LeftButton, buttons,
+                                               QtCore.Qt.NoModifier))
+        o = Overlay(app)
+        g = app.primaryScreen().geometry()
+        place = {"origin": (g.x(), g.y()), "size": (g.width(), g.height()), "frame": (g.width(), g.height())}
+        o.apply({"kind": "ping", "numbers": [50, 50], "label": "", **place})
+        b = o.badge
+        self.assertEqual((b.x() - g.x(), b.y() - g.y()), (12, 48))                  # top-left, by default
+        send(QtCore.QEvent.MouseButtonPress, 5, 5, QtCore.Qt.LeftButton)
+        send(QtCore.QEvent.MouseMove, 105, 65, QtCore.Qt.LeftButton)
+        send(QtCore.QEvent.MouseButtonRelease, 5, 5, QtCore.Qt.NoButton)
+        self.assertEqual(o.badge_at, (112, 108))
+        o.apply({"kind": "ping", "numbers": [60, 60], "label": "", **place})
+        self.assertEqual((b.x() - g.x(), b.y() - g.y()), (112, 108))                # where the user put it
 
 
 def until_qt(check, seconds):
