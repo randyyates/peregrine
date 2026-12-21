@@ -18,6 +18,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
   peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
                                       history=on|off (save conversations),
                                       lock=on|off (whether the screen may lock while Peregrine runs),
+                                      sleep=on|off (stop listening after 2 minutes of quiet; off: keep listening),
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
                                       voice_name=bm_george, voice_speed=1.25
 
@@ -38,6 +39,7 @@ LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
 META_SPACE = 0x10000000 | 0x20
 SLEEP_AFTER = 120                           # seconds without speech until the microphone closes
 REPLY_WITHIN = 15                           # the same, when it opened by itself for an answer to a report
+WARN = 10                                   # seconds of warning on the pill before it stops listening
 COLORS = {"off": "#7d8597", "listening": "#3ddc84", "hearing": "#3ddc84", "thinking": "#ffb02e", "acting": "#4c9aff",
           "recording": "#ff2d2d", "say": "#c58bff", "confirm": "#ff5c5c", "held": "#ff5c5c", "error": "#ff5c5c", "idle": "#3ddc84"}
 
@@ -79,7 +81,7 @@ def parse_setting(text):
     name, _, value = text.partition("=")
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
-        raise ValueError("Settings: voice, subtitles, wake, history, lock, wait, voice_name, voice_speed")
+        raise ValueError("Settings: voice, subtitles, wake, history, lock, sleep, wait, voice_name, voice_speed")
     if kind is bool:
         if value not in ("on", "off"):
             raise ValueError(f"{name} is on or off")
@@ -227,7 +229,44 @@ def main():
 
 
 # ---- the desktop side ----
+def sleep_due(now, st, sleep, busy):
+    """Whether to stop listening now ("sleep"), to warn that it will ("warn"), or neither (None). st: on, brief, heard,
+    talking, warned. sleep: the user's setting; off keeps it listening. A short listen for a reply to a report always ends."""
+    if not st["on"] or busy or not (sleep or st["brief"]):
+        return None
+    wait = SLEEP_AFTER if not st["brief"] else 2 * REPLY_WITHIN if now - st["talking"] < 2 else REPLY_WITHIN
+    quiet = now - st["heard"]
+    if quiet > wait:
+        return "sleep"
+    if not st["brief"] and quiet >= wait - WARN and st.get("warned") != st["heard"]:
+        return "warn"
+    return None
+
+
+class Stamped:
+    """Puts the time at the start of every line written to the log, so that what happened when can be read from it."""
+    def __init__(self, out):
+        self.out, self.fresh, self.lock = out, True, threading.Lock()
+
+    def write(self, text):
+        with self.lock:
+            stamped = []
+            for piece in text.splitlines(keepends=True):
+                if self.fresh:
+                    stamped.append(time.strftime("%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d} ")
+                stamped.append(piece)
+                self.fresh = piece.endswith("\n")
+            return self.out.write("".join(stamped))
+
+    def flush(self):
+        self.out.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.out, name)
+
+
 def serve(a):
+    sys.stdout, sys.stderr = Stamped(sys.stdout), Stamped(sys.stderr)
     os.environ["QT_NO_GLIB"] = "1"          # GLib runs in its own thread below
     from PySide6 import QtCore, QtWidgets
     from .agent import Agent
@@ -353,6 +392,8 @@ def serve(a):
             speech.listen(value or st["paused"])
         if name == "lock":
             awake()
+        if name == "sleep":
+            st["heard"] = time.monotonic()  # either way, the two minutes start again from now
         if name == "wait":
             speech.wait = value
             speech.tell(f"wait {value}")
@@ -503,8 +544,8 @@ def serve(a):
         history._make()
         return os.path.join(history.hidden, "watches.json")
 
-    def listen(on, brief=False):
-        """brief: for an answer to a report. The screen is shared only if there is one."""
+    def listen(on, brief=False, why=""):
+        """brief: for an answer to a report. The screen is shared only if there is one. why: said on the pill when it stops."""
         if on and not st["speech"]:
             return show("error", "Speech is still being set up. Type your request meanwhile")
         st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
@@ -512,7 +553,7 @@ def serve(a):
         voice.release()
         if not on:
             agent.stop("")
-            show("off", "")
+            show("off", why)
             return desktop.close()          # no screen sharing while asleep
         show("listening", "Listening" if st["ready"] else "Loading speech recognition…")
         if not brief:
@@ -585,6 +626,7 @@ def serve(a):
                 if kind == "final":         # it talks on; the model learns of it with the next request
                     print(f"a murmur: {text}", flush=True)
                     if st["on"]:
+                        st["heard"] = time.monotonic()      # the user is there: the two minutes start again
                         show("said", text)
                         agent.missed.append(f"The user said, while you were talking: {text}")
                     if voice.hold:
@@ -640,7 +682,7 @@ def serve(a):
         st["problem"] = f"{e}. Using claude:sonnet"
     agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
-                  screens=lambda: overlay.named, lessons=lessons)
+                  screens=lambda: overlay.named, lessons=lessons, setting=setting)
     reporter = Reporter(quiet, lambda prompt, text: planner.once(keys.settings()["model"], prompt, text), report)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, watches_file)
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
@@ -711,9 +753,13 @@ def serve(a):
                 run(listen)(True, True)
         if st["brief"] and not st["ready"]:
             st["heard"] = now               # speech recognition is still loading
-        wait = SLEEP_AFTER if not st["brief"] else 2 * REPLY_WITHIN if now - st["talking"] < 2 else REPLY_WITHIN
-        if st["on"] and not voice.speaking and not agent.job and not agent.acting and now - st["heard"] > wait:
-            run(listen)(False)
+        due = sleep_due(now, st, conf["sleep"], bool(voice.speaking or agent.job or agent.acting))
+        if due == "warn":
+            st["warned"] = st["heard"]
+            pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")
+        if due == "sleep":
+            wake = "Say “Hey Peregrine” or press Meta+Space" if conf["wake"] else "Press Meta+Space"
+            run(listen)(False, False, "" if st["brief"] else f"Stopped listening after {SLEEP_AFTER // 60} quiet minutes. {wake}")
         elif not st["on"] and not agent.job and not agent.acting and not agent.question:
             if personality.due() and now - st["used"] > 20:
                 personality.new = 0

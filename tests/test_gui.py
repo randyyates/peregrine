@@ -173,6 +173,7 @@ class OverlayTest(unittest.TestCase):
 
     def test_marks_show_fade_and_clear(self):
         o = Overlay(app)
+        self.addCleanup(o.close)
         o.LIFE, o.FADE = 0.6, 0.2
         fw, fh = self.PLACE["frame"]
         o.apply({"kind": "circle", "numbers": [fw // 2, fh // 2, 30], "label": "Save", **self.PLACE})
@@ -203,6 +204,17 @@ class OverlayTest(unittest.TestCase):
         until_qt(lambda: not o.isVisible(), 2)
 
 
+class SleepSettingTest(unittest.TestCase):
+    def test_the_checkbox(self):
+        nothing, changed = (lambda *_: None), []
+        w = Window(COLORS, nothing, nothing, nothing, changed.append, dict(keys.DEFAULTS), nothing)
+        self.assertTrue(w.options["sleep"].isChecked())
+        w.options["sleep"].click()
+        self.assertEqual(changed, ["sleep=off"])
+        w.set_option("sleep", True)
+        self.assertTrue(w.options["sleep"].isChecked())
+
+
 class BadgeTest(unittest.TestCase):
     def test_the_sign_can_be_dragged_and_stays_there(self):
         from PySide6 import QtGui
@@ -212,6 +224,7 @@ class BadgeTest(unittest.TestCase):
             app.sendEvent(b, QtGui.QMouseEvent(kind, local, local + QtCore.QPointF(b.pos()), QtCore.Qt.LeftButton, buttons,
                                                QtCore.Qt.NoModifier))
         o = Overlay(app)
+        self.addCleanup(o.close)
         g = app.primaryScreen().geometry()
         place = {"origin": (g.x(), g.y()), "size": (g.width(), g.height()), "frame": (g.width(), g.height())}
         o.apply({"kind": "ping", "numbers": [50, 50], "label": "", **place})

@@ -117,6 +117,7 @@ Change them in the window or with `peregrine --set NAME=VALUE`:
 | `wake` | `on`, `off`: wake on "Hey Peregrine"; keeps the microphone open | `off` |
 | `history` | `on`, `off`: save conversations and learn from them | `on` |
 | `lock` | `on`, `off` ("Screen lock" in the window): let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |
+| `sleep` | `on`, `off` ("Stop listening after 2 quiet minutes" in the window): stop listening after two minutes without speech, with a warning 10 seconds before. `off` keeps it listening until you turn this on again. Say "keep listening" or "you can stop listening by yourself" to switch it | `on` |
 | `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
 | `voice_name` | a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
@@ -176,7 +177,7 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
 - **Saved conversations** go to that model only in part: the end of the latest session, what it looks up, your app notes, and the
   new conversation when it updates its notes on how you talk.
 - **Recordings of the screen** are never written to disk.
-- **The microphone** closes after two minutes without speech, unless `wake` is on or it is resting. What it hears then, before you
+- **The microphone** closes after two minutes without speech, unless `sleep` is off, `wake` is on or it is resting. What it hears then, before you
   call it, is neither saved nor sent.
 - **API keys** are kept in the desktop keyring, never in this folder.
 - **Scheduled tasks** send their text and screenshots to your model like any request. Background tasks, and the writing of their

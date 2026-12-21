@@ -28,8 +28,8 @@ class Pill(QtWidgets.QWidget):
     def change(self, state, text):
         if state == "finished":
             return
-        if state == "off":
-            return self.hide()
+        if state == "off" and not text:
+            return self.hide()          # with words, such as why it stopped listening, it says so first
         metrics = QtGui.QFontMetrics(self.font())
         self.state, self.text = state, metrics.elidedText(" ".join(text.split()), T.ElideRight, 1400)
         area = self.app.primaryScreen().geometry()
@@ -207,7 +207,7 @@ class Overlay(QtCore.QObject):
         self.board, self.slates = None, []  # the board: {"rect", "name", "glass", "aside"}; its panes
         self.named = []                     # the monitors as (name, x, y, w, h), primary first: read from other threads
         self.remember_screens()
-        self.timer = QtCore.QTimer(interval=33)
+        self.timer = QtCore.QTimer(self, interval=33)       # owned by the overlay: it can never outlive it
         self.timer.timeout.connect(self.tick)
 
     def remember_screens(self):
@@ -297,6 +297,14 @@ class Overlay(QtCore.QObject):
 
     def isVisible(self):
         return any(pane.isVisible() for pane in self.panes)
+
+    def close(self):
+        """Stop, and take every window of it away."""
+        self.timer.stop()
+        for window in [*self.panes, *self.slates, *([self.badge] if self.badge else [])]:
+            window.hide()
+            window.deleteLater()
+        self.panes, self.slates, self.badge, self.marks, self.board = [], [], None, [], None
 
     def update(self):
         for pane in self.panes:
@@ -791,6 +799,11 @@ class Window(QtWidgets.QWidget):
         pause.addWidget(QtWidgets.QLabel("Wait after you stop talking:"))
         pause.addWidget(self.wait)
         pause.addStretch(1)
+        sleep = self.options["sleep"] = QtWidgets.QCheckBox("Stop listening after 2 quiet minutes", checked=conf["sleep"])
+        sleep.setToolTip("Off: Peregrine keeps listening until you turn this on again, or say “you can stop listening by "
+                         "yourself”. Speech is recognised on this computer either way")
+        sleep.clicked.connect(lambda on: setting(f"sleep={'on' if on else 'off'}"))
+        pause.addWidget(sleep)
         layout.addLayout(pause)
         last = QtWidgets.QHBoxLayout()
         last.addWidget(self.model, 1)

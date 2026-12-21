@@ -189,3 +189,35 @@ class HistoryTest(unittest.TestCase):
 
     def test_setting(self):
         self.assertEqual(parse_setting("history=off"), ("history", False))
+
+
+class ListeningTest(unittest.TestCase):
+    def test_it_stops_after_two_quiet_minutes_unless_told_to_stay(self):
+        from peregrine.app import SLEEP_AFTER, WARN, sleep_due
+        st = {"on": True, "brief": False, "heard": 0.0, "talking": -99.0}
+        self.assertIsNone(sleep_due(SLEEP_AFTER - WARN - 1, st, True, False))
+        self.assertEqual(sleep_due(SLEEP_AFTER - WARN + 1, st, True, False), "warn")
+        st["warned"] = st["heard"]
+        self.assertIsNone(sleep_due(SLEEP_AFTER - 1, st, True, False))                 # warned once only
+        self.assertEqual(sleep_due(SLEEP_AFTER + 1, st, True, False), "sleep")
+        self.assertIsNone(sleep_due(SLEEP_AFTER + 1, st, True, True))                  # not in the middle of something
+        self.assertIsNone(sleep_due(10 * SLEEP_AFTER, st, False, False))               # the setting is off: it stays
+        brief = {"on": True, "brief": True, "heard": 0.0, "talking": -99.0}
+        self.assertEqual(sleep_due(16, brief, False, False), "sleep")                  # a listen for a reply still ends
+
+    def test_the_setting(self):
+        self.assertEqual(parse_setting("sleep=off"), ("sleep", False))
+        from peregrine import keys
+        self.assertTrue(keys.DEFAULTS["sleep"])
+
+    def test_the_log_has_times(self):
+        import io, re
+        from peregrine.app import Stamped
+        out = io.StringIO()
+        s = Stamped(out)
+        s.write("one\ntw")
+        s.write("o\nthree\n")
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all(re.match(r"\d\d:\d\d:\d\d\.\d{3} ", l) for l in lines), lines)
+        self.assertEqual([l[13:] for l in lines], ["one", "two", "three"])

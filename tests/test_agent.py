@@ -360,6 +360,25 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((p.asked, d.ran), ([], []))
 
 
+class StayTest(unittest.TestCase):
+    def test_staying_by_voice_without_the_model_and_by_the_model(self):
+        made = AgentTest()
+        a, d, p = made.make(['stay "on"', 'say "I will."'])
+        changed = []
+        a.setting = changed.append
+        a.final("Keep listening.")
+        until(lambda: changed)
+        a.final("You can stop listening by yourself again.")
+        until(lambda: len(changed) == 2)
+        self.assertEqual((changed, p.asked), (["sleep=off", "sleep=on"], []))
+        a.final("make sure you don't go off of listening mode, I am stepping away")
+        until(lambda: ("say", "I will.") in made.shown)
+        self.assertEqual(changed[-1], "sleep=off")
+        self.assertEqual(actions.parse('stay "off"'), ("stay", [False]))
+        with self.assertRaises(ValueError):
+            actions.parse("stay maybe")
+
+
 class ActionsTest(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(actions.parse("click 10 20 right x2"), ("click", [10, 20, "right", "x2"]))

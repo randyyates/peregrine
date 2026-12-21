@@ -160,6 +160,7 @@ class BoardOverlayTest(unittest.TestCase):
     def test_board_slate_marks_stay_and_aside(self):
         from peregrine.gui import Overlay
         o = Overlay(app)
+        self.addCleanup(o.close)
         g = app.primaryScreen().geometry()
         place = {"origin": (g.x(), g.y()), "size": (g.width(), g.height()), "frame": (g.width(), g.height())}
         o.LIFE, o.FADE = 0.3, 0.1
