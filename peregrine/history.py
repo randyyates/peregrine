@@ -5,8 +5,9 @@ The notes are the record, and may be edited in Obsidian. The index (SQLite, in a
 show) is made from them and can be rebuilt at any time. Screen actions are not saved.
 """
 import difflib, os, re, sqlite3, threading, time
+from .paths import VAULT
 
-DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "memory")
+DIR = VAULT
 KINDS = {"said": "You", "say": "Peregrine", "confirm": "Peregrine asked", "error": "Problem"}
 LINE = re.compile(r"- (\d\d):(\d\d):(\d\d) \*\*(" + "|".join(KINDS.values()) + r"):\*\* (.*)")
 NAME = re.compile(r"\d{4}-\d\d-\d\d \d{4}\b.*\.md")     # a title may be added after the time
