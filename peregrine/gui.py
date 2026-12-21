@@ -166,8 +166,9 @@ class Chat(QtWidgets.QScrollArea):
 
 
 class Window(QtWidgets.QWidget):
-    def __init__(self, colors, ask, toggle, use, setting, conf, clear):
+    def __init__(self, colors, ask, toggle, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None):
         super().__init__()
+        self.stop_watching, self.unschedule = forget, unschedule
         self.colors, self.ask, self.listening = colors, ask, False
         self.setWindowTitle("Peregrine")
         self.resize(460, 520)
@@ -187,7 +188,7 @@ class Window(QtWidgets.QWidget):
         self.model.textActivated.connect(use)
         self.options, row = {}, QtWidgets.QHBoxLayout()
         for option, label in (("voice", "Speak"), ("subtitles", "Subtitles"), ("wake", "Wake on “Hey Peregrine”"),
-                              ("history", "Save history")):
+                              ("history", "Save history"), ("lock", "Screen lock")):
             check = self.options[option] = QtWidgets.QCheckBox(label, checked=conf[option])
             check.clicked.connect(lambda on, n=option: setting(f"{n}={'on' if on else 'off'}"))
             row.addWidget(check)
@@ -195,6 +196,8 @@ class Window(QtWidgets.QWidget):
         self.forget = QtWidgets.QPushButton("Clear history…")
         self.forget.clicked.connect(lambda: self.sure() and clear())
         self.options["wake"].setToolTip("Keeps the microphone open. Audio stays on this computer")
+        self.options["lock"].setToolTip("Let the screen lock when idle. While a task is scheduled it never locks, so that "
+                                        "Peregrine can use the screen")
         top, words, bottom = QtWidgets.QHBoxLayout(), QtWidgets.QVBoxLayout(), QtWidgets.QHBoxLayout()
         words.addWidget(name)
         words.addWidget(self.status)
@@ -205,6 +208,9 @@ class Window(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(self.chat, 1)
+        self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
+        layout.addLayout(self.watches)
+        layout.addLayout(self.schedules)
         layout.addLayout(bottom)
         layout.addLayout(row)
         last = QtWidgets.QHBoxLayout()
@@ -253,6 +259,31 @@ class Window(QtWidgets.QWidget):
             if self.last and text.startswith(self.last + "  ·  "):
                 text = "Done" + text[len(self.last):]       # do not repeat the user's words as Peregrine's
             self.chat.note("→ " + text if state == "acting" else text)
+
+    def watching(self, labels):
+        """What it keeps an eye on, each with a way to end that."""
+        self._rows(self.watches, [(label, f"Keeping an eye on {label}") for label in labels], "Stop watching", self.stop_watching)
+
+    def scheduled(self, entries):
+        """Its scheduled tasks, as (id, label), each with a way to cancel it."""
+        self._rows(self.schedules, entries, "Cancel", self.unschedule)
+
+    def _rows(self, column, entries, verb, end):
+        while column.count():
+            old = column.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        for key, label in entries:
+            row = QtWidgets.QWidget()
+            line = QtWidgets.QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            text = QtWidgets.QLabel(label, textFormat=T.PlainText, wordWrap=True)
+            line.addWidget(text, 1)
+            if not label.startswith("Running now: "):
+                button = QtWidgets.QPushButton(verb)
+                button.clicked.connect(lambda _=False, key=key: end(key))
+                line.addWidget(button)
+            column.addWidget(row)
 
     def set_option(self, name, value):
         if name in self.options:

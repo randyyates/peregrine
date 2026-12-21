@@ -84,6 +84,17 @@ class ChatTest(unittest.TestCase):
         self.w.said("again")
         self.assertEqual([i.text() for i in self.w.chat.items], ["You", "again"])
 
+    def test_what_it_keeps_an_eye_on(self):
+        stopped, self.w.stop_watching = [], lambda name: stopped.append(name)
+        for labels in (["Claude in garden", "Nova Control"], ["Nova Control"]):
+            self.w.watching(labels)
+            self.settle()
+            self.assertEqual(self.w.watches.count(), len(labels))
+        self.w.watches.itemAt(0).widget().findChild(QtWidgets.QPushButton).click()
+        self.assertEqual(stopped, ["Nova Control"])
+        self.w.watching([])
+        self.assertEqual(self.w.watches.count(), 0)
+
     def test_old_messages_are_dropped(self):
         for i in range(400):
             self.w.said(str(i))
@@ -105,3 +116,18 @@ class SaidTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScheduleRowsTest(unittest.TestCase):
+    def test_tasks_can_be_cancelled_from_the_window(self):
+        nothing, cancelled = (lambda *_: None), []
+        w = Window(COLORS, nothing, nothing, nothing, nothing, dict(keys.DEFAULTS), nothing, nothing, cancelled.append)
+        w.scheduled([("a1", "At 18:30: check the oven"), ("b2", "Running now: back up the photos")])
+        rows = [w.schedules.itemAt(i).widget() for i in range(w.schedules.count())]
+        self.assertEqual([r.findChild(QtWidgets.QLabel).text() for r in rows], ["At 18:30: check the oven", "Running now: back up the photos"])
+        self.assertIsNone(rows[1].findChild(QtWidgets.QPushButton))      # a run cannot be cancelled from here
+        rows[0].findChild(QtWidgets.QPushButton).click()
+        self.assertEqual(cancelled, ["a1"])
+        w.scheduled([])
+        self.assertEqual(w.schedules.count(), 0)
+        self.assertTrue(w.options["lock"].isChecked())

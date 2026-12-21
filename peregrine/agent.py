@@ -7,22 +7,28 @@ MAX_TURNS = 25
 
 class Job:
     """One request being worked on. Planning may start before it is committed."""
-    def __init__(self, text, committed, raw=None):
+    def __init__(self, text, committed, raw=None, auto=None):
         self.raw, self.begun = raw or text, False       # what was just said; whether the user has noticed anything
+        self.auto = auto                    # a scheduled task, carried out with nobody there: see Agent.scheduled
+        self.why = ""                       # why it was cancelled
         self.text, self.cancelled, self.go = text, threading.Event(), threading.Event()
         self.start = time.monotonic()
         if committed:
             self.go.set()
 
-    def cancel(self):
+    def cancel(self, why=""):
+        self.why = self.why or why
         self.cancelled.set()
         self.go.set()
 
 
 class Agent:
-    def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None):
+    def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None, watcher=None, aside=None):
         self.desktop, self.planner, self.show, self.recall = desktop, planner, show, recall
         self.hints, self.remember = hints, remember     # lasting notes on apps
+        self.watcher = watcher              # keeps an eye on things while this is idle
+        self.scheduler = None               # tasks it has set itself for later
+        self.aside = aside or (lambda text: show("say", text))     # what a scheduled task says: for the window, not aloud
         self.speaking = speaking            # a note on a reply that is being read out, or that the user cut off
         self.open = None                    # (question, command, time, answer) of the last thing held back and not approved
         self.told, self.missed = "", []     # the last such note given; what was said on both sides without the model
@@ -37,6 +43,8 @@ class Agent:
     def maybe(self, text):
         """The speaker paused. Start planning, but do nothing yet."""
         with self.lock:
+            if self.job and self.job.auto:      # the user comes first
+                self._cancel("The user began to talk.")
             if text and not self.acting and not self.question and not self._simple(text):
                 whole = self._whole(text)
                 self._start(whole, committed=False, raw=text)
@@ -65,7 +73,7 @@ class Agent:
                 return self.question[0].set()
             if self.job and self.job.raw == text and not self.job.go.is_set():
                 return self.job.go.set()    # planned already: act now
-            if self.acting or self.job and self.job.begun:
+            if self.acting or self.job and (self.job.begun or self.job.auto):
                 self._cancel("The user spoke while you were working. If it was not for you, carry on with the task.")
             self._start(self._whole(text), committed=True, raw=text)
 
@@ -87,14 +95,25 @@ class Agent:
     def takeover(self):
         with self.lock:
             if self.acting and not self.question:
+                if self.job and self.job.auto:
+                    self.job.why = "took"       # tried again later
+                    return self.stop("You took over. I'll try the scheduled task again later")
                 self.stop("You took over. Say “continue” to carry on")
+
+    def scheduled(self, task, finish):
+        """Carry out a scheduled task, if nothing else is going on. Returns why not, else None. finish(outcome) follows."""
+        with self.lock:
+            if self.job or self.acting or self.question:
+                return "you were busy with me"
+            self.job = Job(task["text"], True, auto={"task": task, "finish": finish, "said": [], "held": None, "failed": None})
+            self.jobs.put(self.job)
 
     def _simple(self, text):
         return actions.STOP.fullmatch(actions.plain(text)) or actions.instant(text, self.desktop.find_app)
 
     def _cancel(self, note):
         if self.job:
-            self.job.cancel()
+            self.job.cancel(note)
             self.job, self.dropped = None, note
 
     def _start(self, text, committed, raw=None):
@@ -114,6 +133,8 @@ class Agent:
             except Exception as e:
                 print(f"error: {e!r}", file=sys.stderr, flush=True)
                 self.show("error", str(e))
+                if job.auto:
+                    job.auto["failed"] = str(e)
             finally:
                 with self.lock:
                     self.acting = False
@@ -121,8 +142,22 @@ class Agent:
                         self.job = None
                 self.desktop.watch_pointer(False)
                 self.show("finished", "")
+                if job.auto:
+                    self._report(job)
             if self.jobs.empty():
                 self.planner.recycle_if_long()
+
+    def _report(self, job):
+        a = job.auto
+        if job.cancelled.is_set():
+            stopped = job.why.startswith("The user stopped") and job.why != "took"
+            outcome = {"stopped": True} if stopped else {"retry": True}     # the user wanted the computer
+        else:
+            outcome = {"text": " ".join(a["said"]), "held": a["held"], "failed": a["failed"]}
+        try:
+            a["finish"](outcome)
+        except Exception as e:
+            print(f"schedule: {e!r}", file=sys.stderr, flush=True)
 
     def _work(self, job):
         cancelled = job.cancelled.is_set
@@ -143,7 +178,16 @@ class Agent:
         self._plan(job, cancelled)
 
     def _plan(self, job, cancelled):
-        prompt, allowed = f"{self.hints(job.text)}The user said: {job.text}", False
+        auto = job.auto
+        approved = bool(auto and auto["task"]["approved"])
+        prompt, allowed = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{self.hints(job.text)}The user said: {job.text}", False
+        if auto:
+            prompt = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{self.hints(job.text)}[A task you scheduled earlier is due now. " \
+                "The user is probably not here: never ask them anything, and never schedule anything. " + \
+                ("They approved in advance everything this task needs, sending, buying and deleting included: do it, without confirm. "
+                 if approved else "You may not do anything that needs their approval: when you come to it, write confirm for it, "
+                 "which ends the task and tells them what is waiting. ") + \
+                f"Finish with a short say on what you did or found; it is passed on to them.]\nThe task: {job.text}"
         answered = False                    # the user just replied to a question
         shown, clip = {"say": False}, None
         for turn in range(MAX_TURNS):
@@ -161,11 +205,27 @@ class Agent:
                     verb, args = actions.parse(line)
                     if getattr(self.planner, "grid", False):
                         args = actions.from_grid(verb, args, self.desktop.frame_size)
-                    if verb in ("done", "ignore", "confirm", "recall", "watch"):
+                    if verb in ("schedule", "unschedule") and auto:
+                        raise ValueError("a scheduled task cannot change the schedule")
+                    if verb == "schedule" and args[3]:
+                        state["end"] = (verb, args)         # the user must confirm a full approval
+                        return False
+                    if verb == "schedule":
+                        task = self.scheduler.add(*args)
+                        return self.show("acting", f"Scheduled {self.scheduler.describe(task)}: {task['text']}")
+                    if verb == "unschedule":
+                        n = self.scheduler.remove(*args)
+                        return self.show("acting", f"Cancelled {n} scheduled task{'s' if n != 1 else ''}")
+                    if verb in ("done", "ignore", "confirm", "recall", "watch", "lookouts", "schedules"):
                         state["end"] = (verb, args)
                         return False
                     if verb == "remember":
                         return self.remember(*args)
+                    if verb == "lookout":
+                        return self.show("acting", f"Keeping an eye on {self.watcher.add(*args)}")
+                    if verb == "forget":
+                        self.watcher.forget(*args)
+                        return self.show("acting", "No longer keeping an eye on " + (args[0] or "anything"))
                     if verb == "hush":
                         return self.show("hush", "")
                     if verb == "continue":
@@ -177,8 +237,11 @@ class Agent:
                         return False
                     if verb == "say":
                         shown["say"] = True
+                        if auto:
+                            auto["said"].append(args[0])
+                            return self.aside(args[0])
                         return self.show("say", args[0])
-                    if actions.risky(verb, args) and not allowed:
+                    if actions.risky(verb, args) and not allowed and not approved:
                         state["end"] = ("confirm", ["", line])
                         return False
                     if not self.acting:
@@ -208,6 +271,36 @@ class Agent:
                 return
             self.told, answered = note or self.told, False
             end = state["end"]
+            if end and end[0] == "confirm" and auto:
+                if approved:
+                    prompt = "Approved in advance: do it now, without asking."
+                    continue
+                auto["held"] = self._plainly(end[1][1], cancelled) if len(end[1]) > 1 and end[1][1] else end[1][0]
+                self.show("held", f"Waiting for your approval: {auto['held']}")
+                return
+            if end and end[0] == "schedule":
+                when, text = end[1][:2]
+                try:
+                    task = self.scheduler.make(when, text, end[1][2], False)    # checked first; added only on a yes
+                except ValueError as e:
+                    prompt = f"Nothing was scheduled: {e}. Continue: {job.text}"
+                    continue
+                said = self.scheduler.describe(task)
+                yes = self._confirm(f"Shall I {text}, {said}, all on my own? I won't ask you first, even before sending, buying "
+                                    "or deleting something.", cancelled=cancelled)
+                if cancelled():
+                    return
+                if yes:
+                    task = self.scheduler.add(when, text, end[1][2], True)
+                    self.show("acting", f"Scheduled {self.scheduler.describe(task)}, fully approved: {task['text']}")
+                    prompt = f"The user said yes; it is scheduled, fully approved. Their words: {self.answer}\nSay so briefly, then done."
+                else:
+                    prompt = f"The user did not approve it fully, so nothing was scheduled. They said: {self.answer or 'nothing'}\n" \
+                        "Go by what they mean: they may want it without approval, or not at all."
+                continue
+            if end and end[0] == "schedules":
+                prompt = f"[{self.scheduler.told()}]\nNow answer or continue: {job.text}"
+                continue
             if end and end[0] == "confirm":
                 allowed = self._confirm(*end[1], cancelled=cancelled)
                 if cancelled():
@@ -229,6 +322,9 @@ class Agent:
                 continue
             if end and end[0] == "recall":
                 prompt = f"{self.recall(*end[1])}\nNow answer or continue: {job.text}"
+                continue
+            if end and end[0] == "lookouts":
+                prompt = f"[{self.watcher.told()}]\nNow answer or continue: {job.text}"
                 continue
             if end and end[0] == "watch":
                 try:

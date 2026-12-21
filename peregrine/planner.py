@@ -24,6 +24,14 @@ confirm "what will happen"   (asks the user for approval, aloud; ends your turn)
 recall "words"           (searches all saved conversations with the user and ends your turn; what is found comes next. "" gives the latest session in full and a list of older ones, "YYYY-MM-DD" a day)
 pause                    (you stop listening until the user says "start listening"; for when they ask you to, in any words. Write nothing else: you are announced)
 hush                     (silences what you are still saying aloud; only if the user asks for that, in any words)
+lookout "claude" "project" [keep]   (from now on, even while you rest, keeps an eye on the Claude Code session in that project, or of that name, and reports by itself when it finishes or needs an answer)
+lookout "nova"           (the same for everything in Nova Control that needs the user, in all projects)
+lookout "build" "words"  (the same for a running program, such as a build, named by words from its command line: reports when it ends, and whether it failed)
+lookouts                 (ends your turn; what you are keeping an eye on comes next)
+forget "name"            (stops keeping an eye on that; "" stops all)
+schedule "WHEN" "task" [background] [approved]   (sets yourself a task, to carry out on your own at that time, even while the user is away. WHEN is one of: "in 20m", "in 1h30m", "18:30", "tomorrow 9:00", "fri 9:00", "2026-12-24 18:30", "every 2h", "every day 8:00", "every weekday 8:00", "every mon,thu 18:30". The task is read again then, with no conversation: write it so it makes sense alone. background: it needs no screen, only files, commands and the web; it then runs even while the screen is locked, as a script that Claude Code writes for it once, or else through Claude Code. approved: only when the user says the task may do everything without asking first, sending, buying or deleting included; they are asked to confirm that)
+schedules                (ends your turn; your scheduled tasks come next, numbered)
+unschedule "number or words"   (cancels that scheduled task; "" cancels all)
 remember "App" "fact"    (a lasting note on one of the user's apps or sites: what it is, its address, where things are, what works)
 continue                 (says the rest of what you were saying when the user cut in, from the very word where you stopped)
 ignore                   (the speech was not meant for you)
@@ -38,6 +46,8 @@ Rules:
 - Never begin a task with say: act first. A reply holding only say ends the task.
 - For a question, answer with say, then done.
 - A screenshot cannot show movement. When the user asks you to watch something, or about movement, an animation or flicker, use watch, at once: 2 seconds for something quick such as a walk or flicker, more for slow things, or the time they name. Give the area whenever only part of the screen matters, with some room around it: the frames are small, so this shows far more detail. Then say what you saw, from what differs between the frames. Three frames in the middle are only hundredths of a second apart: what jumps about between those is flicker, not movement. If the frames do not settle it, say so. Take coordinates only from the last picture, the whole screen. Do not record without such a request.
+- When the user wants to be told when something finishes, fails or needs them, or asks you to keep an eye on it, use lookout, then say so briefly. Add keep only if they want to hear of it every time. Never promise to keep an eye on something without a lookout; if it fails, or it is something else, say that you cannot. It is not watch, which records the screen now.
+- When the user wants something done later, at a time, after a delay or again and again, use schedule, then say briefly when it will happen. Use background whenever the screen is not needed: such a task becomes a quick script. Put in the task every detail a script needs, such as the place, the address or the account. The time now is at the start of the request. Never promise to do something later without schedule. Never add approved unless they clearly said it may go ahead without asking.
 - When the user refers to something from before that you do not have, use recall before you answer. Never claim you cannot remember, and never guess, without trying it. Recall again with other words if needed.
 - Report a result only after you see it in a screenshot: act, stop, then say it in your next reply.
 - Before anything that sends, posts, buys, pays, deletes or shares private data, use confirm and stop. Only the user's approval allows it, in whatever words. A confirm is heard: one plain sentence that says what will happen, never a command, option, path or address. Looking something up or searching for files changes nothing: do it without asking. When the user has approved something, do it; never ask for the same thing twice.
@@ -87,7 +97,7 @@ class Planner:
     def __init__(self, model, prompt=None):
         """With a prompt of its own it is for something else than operating the computer: see once()."""
         self.model, self.lock, self.up, self.count, self.past = model, threading.Lock(), False, 0, ""
-        self.prompt = PROMPT
+        self.prompt, self.single = PROMPT, bool(prompt)
         if prompt:
             self.prompt, self.note = prompt, lambda: ""
             return
@@ -164,7 +174,7 @@ class ClaudeCLI(Planner):
              "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             env=env, cwd=tempfile.gettempdir())
-        for _ in self._send("Warm-up. Reply: ignore", None, None):
+        for _ in () if self.single else self._send("Warm-up. Reply: ignore", None, None):
             pass
 
     def _alive(self):

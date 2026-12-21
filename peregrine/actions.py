@@ -12,7 +12,7 @@ NAMED = {"escape": 1, "esc": 1, "backspace": 14, "tab": 15, "return": 28, "enter
          **{f"f{i}": 58 + i for i in range(1, 11)}, "f11": 87, "f12": 88}
 TEXT = ("type", "open", "say", "confirm")
 COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
-          "done": (0, 0), "ignore": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0)}
+          "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0)}
 RISKY = re.compile(r"\b(sudo|rm|mkfs\S*|dd|shred|shutdown|reboot|pkexec)\s|\bgit\s+push|\|\s*(ba|z)?sh\b|>\s*/dev/(?!(?:null|stdout|stderr|tty)\b)", re.I)
 
 
@@ -37,6 +37,26 @@ def parse(line):
         if not (isinstance(name, str) and isinstance(fact, str) and name.strip() and fact.strip()):
             raise ValueError(f"remember needs two quoted texts: {line}")
         return verb, [name, fact]
+    if verb == "lookout":
+        m = re.fullmatch(r'"?(\w+)"?(?:\s+"([^"]*)")?(\s+keep)?', rest)
+        if not m:
+            raise ValueError(f'lookout needs what, a name in quotes and maybe keep: {line}')
+        return verb, [m[1].lower(), (m[2] or "").strip(), bool(m[3])]
+    if verb == "forget":
+        return verb, [rest.strip('" ')]
+    if verb == "schedule":
+        try:
+            when, end = json.JSONDecoder(strict=False).raw_decode(rest)
+            task, end2 = json.JSONDecoder(strict=False).raw_decode(rest[end:].lstrip())
+            flags = rest[end:].lstrip()[end2:].split()
+        except ValueError:
+            flags = None
+        if flags is None or not (isinstance(when, str) and isinstance(task, str) and when.strip() and task.strip()) or \
+                set(flags) - {"background", "approved"}:
+            raise ValueError(f'schedule needs when and the task in quotes, and maybe background and approved: {line}')
+        return verb, [when, task, "background" in flags, "approved" in flags]
+    if verb == "unschedule":
+        return verb, [rest.strip('" ')]
     if verb == "recall":
         return verb, [rest.strip('"')]
     if verb == "watch":
