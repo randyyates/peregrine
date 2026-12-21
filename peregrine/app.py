@@ -230,7 +230,7 @@ def serve(a):
     os.environ["QT_NO_GLIB"] = "1"          # GLib runs in its own thread below
     from PySide6 import QtCore, QtWidgets
     from .agent import Agent
-    from .gui import Pill, Subtitles, Tray, Window, icon
+    from .gui import Overlay, Pill, Subtitles, Tray, Window, icon
     # X11 (XWayland) lets the pill sit on top without ever taking the focus.
     app = QtWidgets.QApplication(["peregrine", "-platform", "xcb"])
     del os.environ["QT_NO_GLIB"]            # apps we launch must not inherit it
@@ -250,6 +250,7 @@ def serve(a):
         schedules = QtCore.Signal(list)
         setting = QtCore.Signal(str, object)
         cleared = QtCore.Signal()
+        draw = QtCore.Signal(object)        # a mark on the screen, or "clear": see Overlay
 
     bridge, st = Bridge(), {"on": False, "paused": False, "ready": False, "heard": time.monotonic(), "used": time.monotonic(),
                                 "talking": 0.0,         # when the microphone last picked up a voice
@@ -636,7 +637,7 @@ def serve(a):
         first = planner.make("claude:sonnet")
         st["problem"] = f"{e}. Using claude:sonnet"
     agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
-                  saying, apps.about, apps.learn, aside=aside)
+                  saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit)
     reporter = Reporter(quiet, lambda prompt, text: planner.once(keys.settings()["model"], prompt, text), report)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, watches_file)
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
@@ -666,6 +667,8 @@ def serve(a):
     earlier = history.last(SHOWN)
     pill, subtitles = Pill(app, COLORS), Subtitles(app)
     bridge.subtitle.connect(subtitles.change)
+    overlay = Overlay(app)
+    bridge.draw.connect(overlay.apply)
     window = Window(COLORS, run(request), run(toggle), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
                     run(scheduler.remove))
     window.restore(earlier)

@@ -13,6 +13,16 @@ NAMED = {"escape": 1, "esc": 1, "backspace": 14, "tab": 15, "return": 28, "enter
 TEXT = ("type", "open", "say", "confirm")
 COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
           "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0)}
+# Marks Peregrine draws on the screen to point things out. Each kind: what its numbers are (x and y count across and down
+# the screenshot, r across, n is a plain number; "+" repeats the pair, for 2 to 16 points), and whether a text follows.
+DRAW = {"circle": ("xyr", True), "arrow": ("xyxy", True), "highlight": ("xyxy", True), "rect": ("xyxy", True),
+        "line": ("xyxy", True), "path": ("xy+", True), "cross": ("xyr", True), "check": ("xyr", True),
+        "number": ("xyn", True), "ping": ("xy", True), "spotlight": ("xyxy", True), "label": ("xy", None), "clear": ("", False)}
+# How a mark is drawn, as words after its numbers: one colour, one brush, and maybe thin or thick.
+INKS = ("amber", "red", "green", "blue", "purple", "white")
+BRUSHES = ("solid", "dashed", "dotted", "marker", "glow")
+WIDTHS = ("thin", "thick")
+LABEL_MAX = 60                              # characters: a label is a few words, never a paragraph
 RISKY = re.compile(r"\b(sudo|rm|mkfs\S*|dd|shred|shutdown|reboot|pkexec)\s|\bgit\s+push|\|\s*(ba|z)?sh\b|>\s*/dev/(?!(?:null|stdout|stderr|tty)\b)", re.I)
 
 
@@ -67,6 +77,8 @@ def parse(line):
         if len(n) not in (1, 5) or not all(map(math.isfinite, n)):
             raise ValueError(f"watch needs seconds, or seconds X Y W H: {line}")
         return verb, [max(1.0, min(10.0, n[0])), *map(round, n[1:])]
+    if verb in DRAW:
+        return verb, mark(verb, rest, line)
     if verb not in COUNTS:
         raise ValueError(f"unknown command: {line}")
     args = shlex.split(rest)
@@ -84,8 +96,50 @@ def parse(line):
     return verb, [round(float(a)) for a in args[:numbers]] + args[numbers:]
 
 
+def mark(verb, rest, line):
+    """The arguments of a drawing: its numbers, then its label ("" if none), then its style {"ink", "brush", "width"}.
+    label needs its text and clear takes nothing; the others may have a label in quotes and style words, in any order."""
+    axes, text = DRAW[verb]
+    many = axes.endswith("+")
+    words = re.findall(r'"(?:[^"\\]|\\.)*"?|[^\s,]+', rest)
+    numbers = []
+    while words and re.fullmatch(r"-?\d+(?:\.\d+)?", words[0]) and (many or len(numbers) < len(axes)):
+        numbers.append(round(float(words.pop(0))))
+    if (not 4 <= len(numbers) <= 32 or len(numbers) % 2) if many else len(numbers) != len(axes):
+        what = "2 to 16 points" if many else f"{len(axes)} numbers"
+        extra = "" if text is False else " and a label in quotes" if text is None else " and maybe a label, a colour and a brush"
+        raise ValueError(f"{verb} needs {what}{extra}: {line}")
+    style, label = {"ink": INKS[0], "brush": BRUSHES[0], "width": ""}, []
+    for word in words:
+        w = word.lower()
+        key = "ink" if w in INKS else "brush" if w in BRUSHES else "width" if w in WIDTHS else None
+        if word.startswith('"'):            # quoted: always the label
+            try:
+                label.append(json.loads(word, strict=False))
+            except ValueError:
+                label.append(word.strip('"'))
+        elif key:
+            style[key] = w
+        else:
+            label.append(word)
+    label = " ".join(" ".join(label).split())
+    if text is False and words:
+        raise ValueError(f"wrong arguments: {line}")
+    if text is None and not label:
+        raise ValueError(f"label needs its text in quotes: {line}")
+    if len(label) > LABEL_MAX:
+        label = label[:LABEL_MAX - 1].rstrip() + "…"
+    if axes == "xyr" and numbers[2] <= 0 or verb in ("highlight", "rect", "spotlight") and (numbers[2] <= 0 or numbers[3] <= 0):
+        raise ValueError(f"{verb} needs a size above 0: {line}")
+    return [] if verb == "clear" else numbers + [label, style]
+
+
 def from_grid(verb, args, size):
     """0-1000 grid coordinates to pixels."""
+    if verb in DRAW and verb != "clear":
+        axes = DRAW[verb][0].rstrip("+") * 16
+        scale = {"x": size[0], "r": size[0], "y": size[1], "n": 1000}
+        return [round(a * scale[k] / 1000) for a, k in zip(args[:-2], axes)] + args[-2:]
     if verb == "watch":
         return args[:1] + [round(a * size[i % 2] / 1000) for i, a in enumerate(args[1:])]
     pairs = {"click": 2, "move": 2, "scroll": 2, "drag": 4}.get(verb, 0)
@@ -128,6 +182,9 @@ INSTANT = [
     (r"(undo|redo|copy|paste|save)(?: (?:that|this|it))?", lambda m: [
         "press ctrl+" + {"undo": "z", "redo": "shift+z", "copy": "c", "paste": "v", "save": "s"}[m[1]]]),
     (r"press (enter|return|escape|tab|space|backspace)", lambda m: [f"press {m[1]}"]),
+    (r"(?:clear|hide|remove|erase|get rid of|take away)(?: (?:all|the|your|those|these|that|this|of))* "
+     r"(?:drawings?|marks?|markings?|circles?|arrows?|highlights?|labels?|annotations?|overlay|scribbles?|pointers?)"
+     r"(?: (?:off|from|on|the|screen|please))*", lambda m: ["clear"]),
 ]
 STOP = re.compile(r"(please )?(stop|cancel|never ?mind|stop it|halt|abort)( peregrine| that| now)?")
 AGREE = r"(?:yes|yeah|yep|yup|sure|sure thing|ok|okay|confirm|confirmed|approved|affirmative|do it|do that|go ahead|go for it|" \

@@ -1,8 +1,8 @@
 import os, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 from peregrine import keys
-from peregrine.gui import Window
+from peregrine.gui import Overlay, Window, screen_for
 from tests.test_agent import AgentTest, until
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -114,10 +114,6 @@ class SaidTest(unittest.TestCase):
                          [("said", "say hello to me please"), ("say", "Hello")])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ScheduleRowsTest(unittest.TestCase):
     def test_tasks_can_be_cancelled_from_the_window(self):
         nothing, cancelled = (lambda *_: None), []
@@ -143,3 +139,55 @@ class WaitSettingTest(unittest.TestCase):
         w.set_option("wait", 900)                   # changed with peregrine --set: shown, not saved again
         self.assertEqual((w.wait.value(), changed), (900, ["wait=700"]))
         self.assertEqual((w.wait.minimum(), w.wait.maximum()), (300, 3000))
+
+
+class OverlayTest(unittest.TestCase):
+    PLACE = {"origin": (0, 0), "size": (2560, 1440), "frame": (1536, 864)}
+
+    def test_the_marks_go_on_the_monitor_the_screenshots_come_from(self):
+        two = [(0, 0, 2560, 1440), (2560, 0, 2560, 1440)]
+        self.assertEqual(screen_for(two, (2560, 0), (2560, 1440)), 1)
+        self.assertEqual(screen_for(two, (0, 0), (2560, 1440)), 0)
+        self.assertEqual(screen_for([(0, 0, 3840, 2160), (3840, 0, 3840, 2160)], (2560, 0), (2560, 1440)), 1)   # scaled 1.5
+        self.assertIsNone(screen_for(two, (9999, 0), (2560, 1440)))
+
+    def test_marks_show_fade_and_clear(self):
+        o = Overlay(app)
+        o.LIFE, o.FADE = 0.6, 0.2
+        o.apply({"kind": "circle", "numbers": [768, 432, 30], "label": "Save", **self.PLACE})
+        o.apply({"kind": "arrow", "numbers": [0, 0, 768, 432], "label": "", **self.PLACE})
+        o.apply({"kind": "highlight", "numbers": [10, 10, 100, 50], "label": "Menu", **self.PLACE})
+        o.apply({"kind": "label", "numbers": [1536, 864], "label": "corner", **self.PLACE})
+        for kind, numbers in (("rect", [5, 5, 50, 50]), ("spotlight", [100, 100, 200, 100]), ("line", [0, 800, 400, 800]),
+                              ("path", [10, 10, 60, 90, 120, 20, 200, 80]), ("cross", [300, 300, 20]), ("check", [400, 300, 20]),
+                              ("number", [500, 300, 12]), ("ping", [600, 300])):
+            for brush in ("solid", "dashed", "dotted", "marker", "glow"):
+                o.apply({"kind": kind, "numbers": numbers, "label": brush, "style": {"ink": "red", "brush": brush, "width": "thick"},
+                         **self.PLACE})
+        self.assertTrue(o.isVisible())
+        self.assertTrue(o.testAttribute(QtCore.Qt.WA_TransparentForMouseEvents) or
+                        o.windowFlags() & QtCore.Qt.WindowTransparentForInput)
+        circle = o.marks[0]["shape"]
+        self.assertAlmostEqual(circle[0], o.width() / 2, delta=2)        # the screenshot's middle is the screen's
+        picture = o.grab()                                               # every kind paints, label included
+        self.assertFalse(picture.isNull())
+        until_qt(lambda: not o.isVisible(), 3)                            # faded away by itself
+        self.assertEqual(o.marks, [])
+        o.LIFE = 60
+        o.apply({"kind": "circle", "numbers": [10, 10, 5], "label": "", **self.PLACE})
+        o.apply({"kind": "clear"})
+        until_qt(lambda: not o.isVisible(), 2)
+
+
+def until_qt(check, seconds):
+    import time
+    end = time.monotonic() + seconds
+    while not check():
+        if time.monotonic() > end:
+            raise AssertionError("timed out")
+        app.processEvents()
+        time.sleep(0.01)
+
+
+if __name__ == "__main__":
+    unittest.main()
