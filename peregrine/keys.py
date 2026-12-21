@@ -26,7 +26,7 @@ def set_key(vendor, key):
     Secret.password_store_sync(schema, {"vendor": vendor}, Secret.COLLECTION_DEFAULT, f"Peregrine: {vendor}", key, None)
 
 
-DEFAULTS = {"model": "claude:sonnet", "voice": True, "subtitles": True, "wake": False, "history": True,
+DEFAULTS = {"model": "claude:sonnet", "voice": True, "subtitles": True, "wake": False, "history": True, "lock": True,
             "voice_name": "bm_george", "voice_speed": 1.25}
 
 

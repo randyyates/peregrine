@@ -15,6 +15,11 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
   in, and then picks up at the word where it stopped.
 - **Watch movement:** asked to ("watch how he walks"), it records up to 10 seconds of the screen and describes what changed.
+- **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the
+  microphone off, and speaks up by itself.
+- **Do things later, on its own:** "in an hour, …", "tomorrow at 9, …", "every weekday at 8, …". It carries the task out
+  without you there, then tells you how it went. A task that needs no screen (files, commands, the web) runs in the background
+  through Claude Code, even while the screen is locked. See [Scheduled tasks](#scheduled-tasks).
 - **Remember:** it looks up earlier conversations, keeps notes on how your apps work, and gets used to how you talk.
 - **Ask first** before it sends, buys, deletes or posts something.
 
@@ -78,6 +83,10 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
   risky counts only once the question has begun.
 - **To let it rest,** ask it in any words to stop listening, and later to come back. While it rests, a local model
   ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening".
+- **To have it keep watch,** say for example "tell me when Claude is done in my project", "let me know when the cmake build ends" or
+  "keep an eye on Nova". It waits for a pause to report. If you must answer something, the microphone opens for 15 seconds. During a
+  call, or with Do Not Disturb on, it sends a notification instead. The window lists what it watches, with a button to stop. A watch ends
+  with its report, unless you ask to hear of it every time, and after a day at the latest.
 - **While it records the screen,** the pill at the top is red.
 
 ## Settings
@@ -89,6 +98,7 @@ Change them in the window or with `peregrine --set NAME=VALUE`:
 | `subtitles` | `on`, `off` | `on` |
 | `wake` | `on`, `off`: wake on "Hey Peregrine"; keeps the microphone open | `off` |
 | `history` | `on`, `off`: save conversations and learn from them | `on` |
+| `lock` | `on`, `off`: let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |
 | `voice_name` | a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
 
@@ -105,17 +115,46 @@ Change the shortcut in KDE's System Settings. Peregrine follows the default micr
 `peregrine --models VENDOR` lists what a vendor offers. Daily use so far has been with the `claude` command; the API vendors are
 tested mainly against a stand-in server.
 
+## Scheduled tasks
+Ask for something to be done later and Peregrine schedules it, says when, and lists it in its window with a **Cancel** button. Ask
+"what have you got planned?" to hear the list, or tell it to cancel one.
+
+- **On the screen or in the background.** A task that needs no screen runs through Claude Code, in your home folder. Others use
+  the screen like any request: they wait until nobody is talking to Peregrine, and if you move the mouse or speak, the task gives
+  way and tries again 10 minutes later.
+- **Scripts.** A background task becomes a script as soon as it is set: Claude Code writes one, or reuses one that fits, and tests
+  it. Each run then just runs that command, and a model only puts what it printed into a sentence. The scripts are kept in
+  `~/.local/share/peregrine/scripts/`, listed in its `INDEX.md`, and read keys from the desktop keyring, never from the script.
+  A task that needs judgement or the screen keeps its words instead. If a script fails, a task that changes nothing is done by
+  Claude Code that time, and the script is written anew; a fully approved task is not run a second time.
+- **Approval.** Unless you say so, a task does nothing that would need your approval (sending, buying, deleting, a risky
+  command): it stops there and tells you what is waiting. If you say it may go ahead without asking, Peregrine asks you once to
+  confirm that; then the task never waits, and a background task runs Claude Code with all permission checks off.
+- **Late runs.** A task that could not run on time (Peregrine was closed, the screen was locked, you were busy with it) runs as
+  soon as it can, up to 6 hours late. After that it is skipped, and Peregrine tells you. A run that has begun is never begun
+  again, even if Peregrine closes during it.
+- **Staying awake.** While any task is scheduled or running, the computer does not go to sleep or hibernate by itself, and the
+  screen does not lock. Peregrine must be running for tasks to happen.
+- **Reports** are spoken when nobody is talking, like those of what it keeps an eye on. What a task says on the way is shown in
+  the window but not spoken.
+- Tasks are kept in `~/.local/state/peregrine/schedule.json`. "Clear history…" leaves them in place.
+
 ## Privacy
 - **Sound stays on your computer.** Speech is recognised and spoken there.
 - **Your words and your screen go to the model you chose** (Anthropic, unless you change it): each request sends its text and a
   screenshot of the shared monitor, then one more per step, or 12 small pictures if you asked it to watch something. With a
   model on your own computer they stay there.
+- **What it keeps an eye on** is checked on your computer: the status files of Claude Code, Nova Control's local pages (set
+  `PEREGRINE_NOVA` if they are not at port 8790) and the list of your programs. Only when something has happened does the end of that
+  session's last message, Nova's text or the last lines of the build's log go to the model, to be put into a sentence.
 - **Saved conversations** go to that model only in part: the end of the latest session, what it looks up, your app notes, and the
   new conversation when it updates its notes on how you talk.
 - **Recordings of the screen** are never written to disk.
 - **The microphone** closes after two minutes without speech, unless `wake` is on or it is resting. What it hears then, before you
   call it, is neither saved nor sent.
 - **API keys** are kept in the desktop keyring, never in this folder.
+- **Scheduled tasks** send their text and screenshots to your model like any request; background tasks go to Claude, through the
+  `claude` command, with whatever they read.
 
 ## The vault
 Conversations and notes are kept in `memory/`, a folder of plain text notes that you can open as a vault in
@@ -139,6 +178,8 @@ Clearing the history empties it, and every start begins a new one.
 ## Known limits
 - Asking before risky actions depends mostly on the model. Only typed text that looks like a dangerous shell command, and
   Shift+Delete, are always held back.
+- It can tell that you are in a call only if another app uses the microphone. Keeping watch needs Peregrine running; how a build ended is
+  known from Linux 6.15 on, if Peregrine was running at the time.
 - It sees one monitor, in still pictures. Very fast flicker can escape it even when it watches.
 - It hears everyone: speech from a video or another person can be taken for yours.
 - Faint, noisy speakers can make it take its own voice for yours and stop. Some murmurs are misheard and stop it too.

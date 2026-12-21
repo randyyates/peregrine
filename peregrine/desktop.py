@@ -1,5 +1,5 @@
 """Screen frames and input through the desktop portal, windows through KWin."""
-import json, os, secrets, tempfile, threading, time
+import json, os, secrets, subprocess, tempfile, threading, time
 import gi
 gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
@@ -11,6 +11,10 @@ TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
 EDGE = 1536                                 # longest side of the frames Claude sees
 CLIP, CLIP_EDGE = 12, 768                   # pictures in a recording, and their longest side: about 5000 tokens in all
 BUS, OBJ = "io.github.peregrine.App", "/app"
+NOTES = "org.freedesktop.Notifications", "/org/freedesktop/Notifications"
+# What keeps the computer awake: idle sleep and hibernation, and the screen locking (and turning off).
+HOLDS = {"sleep": ("org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement/Inhibit", "org.freedesktop.PowerManagement.Inhibit"),
+         "lock": ("org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver")}
 SERVICE = f"""<node><interface name="{BUS}">
 <method name="Ask"><arg type="s" direction="in"/></method>
 <method name="Use"><arg type="s" direction="in"/></method><method name="Set"><arg type="s" direction="in"/></method><method name="Toggle"/><method name="Window"/><method name="ClearHistory"/><method name="Stop"/><method name="Quit"/>
@@ -22,6 +26,14 @@ BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
 V = GLib.Variant
 
 
+def parent(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rpartition(")")[2].split()[1])
+    except OSError:
+        return None
+
+
 class Desktop:
     def __init__(self, handlers):
         """handlers: {"Ask": fn(text), "Toggle": fn(), "Stop": fn(), "Quit": fn(), "takeover": fn()}"""
@@ -31,6 +43,7 @@ class Desktop:
         self.size = self.frame_size = (0, 0)
         self.origin, self.sink = (0, 0), None
         self.raw = None                     # while recording: the newest picture, at full size
+        self.holds, self.hold_lock = {}, threading.Lock()      # what: (cookie, why)
         info = Gio.DBusNodeInfo.new_for_xml(SERVICE).interfaces[0]
         self.bus.register_object(OBJ, info, self._method, None, None)
         got = self._call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
@@ -339,6 +352,51 @@ class Desktop:
         self.replies[key][0].wait(timeout)
         self._unload(name)
         return self.replies.pop(key)[1]
+
+    # ---- speaking up unasked ----
+    def engaged(self, own):
+        """Do Not Disturb is on, or another app uses a microphone, as in a call. own: the process that listens for us."""
+        try:
+            if self._call(*NOTES, "org.freedesktop.DBus.Properties", "Get", V("(ss)", (NOTES[0], "Inhibited")))[0]:
+                return True
+        except GLib.Error:
+            pass                            # not KDE's
+        try:
+            get = lambda what: json.loads(subprocess.check_output(["pactl", "-f", "json", "list", what], timeout=5))
+            mics = {s["index"] for s in get("sources") if not s.get("monitor_source")}
+            return any(s["source"] in mics and not s.get("corked") and
+                       (not own or parent(s.get("properties", {}).get("application.process.id")) != own) for s in get("source-outputs"))
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            return False
+
+    def notify(self, text):
+        self._call(*NOTES, NOTES[0], "Notify", V("(susssasa{sv}i)", (
+            "Peregrine", 0, "peregrine", "Peregrine", GLib.markup_escape_text(text), [], {"desktop-entry": V("s", "peregrine")}, 0)))
+
+    # ---- staying awake for scheduled tasks ----
+    def hold(self, what, why):
+        """Keep the computer from sleeping ("sleep") or the screen from locking ("lock") for this reason; none lets go.
+        KDE lets go by itself when Peregrine ends."""
+        dest, path, iface = HOLDS[what]
+        with self.hold_lock:
+            cookie, now = self.holds.get(what, (None, ""))
+            if now == why:
+                return
+            try:
+                if cookie is not None:
+                    self._call(dest, path, iface, "UnInhibit", V("(u)", (cookie,)))
+                self.holds.pop(what, None)
+                if why:
+                    self.holds[what] = self._call(dest, path, iface, "Inhibit", V("(ss)", ("Peregrine", why)))[0], why
+                print(f"{what}: " + (f"held off, {why}" if why else "allowed"), flush=True)
+            except GLib.Error as e:
+                print(f"could not {'hold off' if why else 'allow'} {what}: {e.message}", flush=True)
+
+    def locked(self):
+        try:
+            return self._call(*HOLDS["lock"], "GetActive")[0]
+        except GLib.Error:
+            return False
 
     # ---- the user's own mouse takes over ----
     def watch_pointer(self, on):

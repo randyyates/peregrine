@@ -238,7 +238,9 @@ class AgentTest(unittest.TestCase):
         kept, a.hints, a.remember = [], (lambda t: "[NOTE]\n"), (lambda *x: kept.append(x))
         a.final("look at the app please")
         until(lambda: d.ran)
-        self.assertTrue(p.asked[0].startswith("[NOTE]\nThe user said"))
+        now, rest = p.asked[0].split("\n", 1)
+        self.assertRegex(now, r"^\[Now: \w+day \d{4}-\d\d-\d\d \d\d:\d\d\]$")       # for "tomorrow at 9" and the like
+        self.assertTrue(rest.startswith("[NOTE]\nThe user said"))
         self.assertEqual(kept, [("Lunar Desk", "Press ? for shortcuts")])
         with self.assertRaises(ValueError):
             actions.parse('remember "only one"')
