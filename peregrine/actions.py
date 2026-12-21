@@ -89,6 +89,11 @@ def parse(line):
             raise ValueError(f'board needs where in quotes, and maybe see-through: {line}')
         where = (m[1] if m[1] is not None else m[3]).strip()
         return verb, [where.lower() if where.lower() in BOARD else where, bool(m[2])]
+    if verb == "stay":
+        word = rest.strip().strip('"').strip().lower()
+        if word not in ("on", "off"):
+            raise ValueError(f'stay needs "on" or "off": {line}')
+        return verb, [word == "on"]
     if verb == "teach":
         subject = rest.strip().strip('"').strip()
         if not subject:
@@ -212,6 +217,12 @@ INSTANT = [
     (r"(?:clear|hide|remove|erase|get rid of|take away)(?: (?:all|the|your|those|these|that|this|of))* "
      r"(?:drawings?|marks?|markings?|circles?|arrows?|highlights?|labels?|annotations?|overlay|scribbles?|pointers?)"
      r"(?: (?:off|from|on|the|screen|please))*", lambda m: ["clear"]),
+    (r"(?:(?:please |and )?(?:keep|stay|remain) (?:on |in )?listening(?: mode)?|(?:do not|don't|never) (?:stop|go off|turn off|quit) "
+     r"(?:listening|of listening mode)|(?:do not|don't) go to sleep)(?: (?:all the time|always|until i say so|until i tell you|from now on|please|for me))*",
+     lambda m: ['stay "on"']),
+    (r"(?:you can |go back to )?(?:stop listening|turn off|go to sleep|sleep) (?:by|on) (?:your own|yourself)(?: again)?(?: when it's quiet)?|"
+     r"(?:turn|switch) (?:the )?(?:auto(?:matic)? )?sleep (?:back )?on|you (?:don't|do not) have to (?:keep|stay) listening",
+     lambda m: ['stay "off"']),
     (r"(?:close|hide|take down|turn off|remove|get rid of|stop using) (?:the |your |that )?(?:white ?)?board", lambda m: ['board "off"']),
     (r"(?:put|move|set) (?:the |your )?(?:white ?)?board (?:aside|away|out of the way)|(?:put|move) aside (?:the |your )?board",
      lambda m: ['board "aside"']),

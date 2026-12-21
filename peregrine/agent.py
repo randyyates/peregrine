@@ -24,13 +24,14 @@ class Job:
 
 class Agent:
     def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None, watcher=None, aside=None, draw=lambda mark: None,
-                 screens=lambda: [], lessons=None):
+                 screens=lambda: [], lessons=None, setting=lambda text: None):
         self.desktop, self.planner, self.show, self.recall = desktop, planner, show, recall
         self.draw = draw                    # marks on the screen: see mark()
         self.marked = None                  # the job whose marks are on the screen now
         self.screens = screens              # the monitors, as (name, x, y, w, h): see Overlay.named
         self.board = None                   # the board, while it is open: {"name", "rect", "glass", "aside"}
         self.lessons = lessons              # teaching guides: see lessons.py
+        self.setting = setting              # changes one of the user's settings, as "name=value"
         self.hints, self.remember = hints, remember     # lasting notes on apps
         self.watcher = watcher              # keeps an eye on things while this is idle
         self.scheduler = None               # tasks it has set itself for later
@@ -127,6 +128,12 @@ class Agent:
         if self.board:
             self.board["aside"] = False     # drawing on it brings it back
         self.draw({"kind": verb, "numbers": args[:-2], "label": args[-2], "style": args[-1], **place})
+
+    def stay(self, on):
+        """Keep listening until told otherwise (on), or go back to stopping after two quiet minutes. A setting: it lasts."""
+        self.setting(f"sleep={'off' if on else 'on'}")
+        self.show("acting", "I'll keep listening until you say I can stop by myself" if on else
+                  "I'll stop listening by myself after two quiet minutes again")
 
     def open_board(self, where, glass):
         """Put up the board, or close it, put it aside or bring it back. Returns what the model should know, or None."""
@@ -233,6 +240,9 @@ class Agent:
                 if verb == "board":
                     self.open_board(*args)
                     continue
+                if verb == "stay":
+                    self.stay(*args)
+                    continue
                 if actions.risky(verb, args):
                     break
                 self.desktop.run(verb, args, cancelled)
@@ -288,6 +298,8 @@ class Agent:
                     if verb in actions.DRAW:            # changes nothing on the screen below: no new screenshot needed
                         state["drew"] = True
                         return self.mark(verb, args, job)
+                    if verb == "stay":
+                        return self.stay(*args)
                     if verb == "board" and args[0] in ("off", "aside", "back"):
                         self.open_board(*args)
                         state["did"] += args[0] != "off"     # the screen changes: look again
