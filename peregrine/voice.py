@@ -63,6 +63,12 @@ def same(word, own):
 def strip_echo(heard, spoken, silent=False):
     """What the user said, without the runs of Peregrine's own words that the microphone picked up. silent: it fell
     silent when the user began, so a few of its words after theirs are the user's: "tell me more about the lamp"."""
+    parts, echo = echo_flags(heard, spoken, silent)
+    return " ".join(p for p, own_word in zip(parts, echo) if not own_word)
+
+
+def echo_flags(heard, spoken, silent=False):
+    """The words of heard, and for each whether it is one of Peregrine's own: see strip_echo."""
     own = words(spoken)
     parts = [p for p in heard.split() if words(p)]
     said = [same(words(p)[0], own) for p in parts]
@@ -83,7 +89,31 @@ def strip_echo(heard, spoken, silent=False):
             if echo[i] and end - i <= 3:
                 echo[i:end] = [False] * (end - i)
             i = end
-    return " ".join(p for p, own_word in zip(parts, echo) if not own_word)
+    return parts, echo
+
+
+PREROLL = 0.5                               # seconds of sound from before the user was noticed, in what is heard
+TAIL = 0.3                                  # how long a room and its speakers carry its voice on after it stops
+
+
+def without_echo(heard, spoken, since, stopped, hold=False):
+    """What the user said. heard: the text of the sound from `since` on; spoken: what Peregrine said meanwhile (see
+    Voice.recent); stopped: when its voice had died away, or None while it is still talking; hold: the user cut in.
+    Once its voice has died away, its echo can only come first: words of its own after the user's are the user's,
+    as in an answer that repeats the question ("should it commit and push?" "Yes, commit and push")."""
+    if not spoken:
+        return heard
+    if stopped is None or hold:             # it was talking over them, or they over it: the echo may be anywhere
+        return "" if is_echo(heard, spoken, sure=hold) else strip_echo(heard, spoken, hold)
+    if stopped <= since:                    # silent before this sound began
+        return heard
+    parts, echo = echo_flags(heard, spoken)
+    lead = next((i for i, own in enumerate(echo) if not own), len(echo))
+    if stopped <= since + PREROLL:          # the sound that was noticed was not its voice: someone said all this
+        return heard if lead == len(parts) else " ".join(parts[lead:])
+    if lead == len(parts) or is_echo(heard, spoken, sure=False):
+        return ""
+    return " ".join(parts[lead:])
 
 
 def misheard(said, own):
@@ -275,6 +305,13 @@ class Voice:
         """The words of a sentence that have been spoken when this share of its time has passed."""
         n = round(max(0, min(1, share)) * len(sentence))
         return sentence if n >= len(sentence) else sentence[:n].rpartition(" ")[0]
+
+    def stopped(self):
+        """When its voice had died away, on the shared clock; None while it talks."""
+        with self.lock:
+            if self.speaking or not self.played:
+                return None if self.speaking else 0.0
+            return self.played[-1][1] + LAG + TAIL
 
     def recent(self, since):
         """Its own words that a microphone may have picked up since then. They are timed by their length, so this
