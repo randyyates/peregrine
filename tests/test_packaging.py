@@ -21,6 +21,18 @@ class PathsTest(unittest.TestCase):
             self.assertEqual(out, os.path.join(paths.DATA, "venv"))
 
 
+    def test_a_menu_launch_finds_the_users_own_commands(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".local", "bin"))
+            code = "import os; from peregrine import paths; print(paths.user_path())"
+            env = {"HOME": home, "PATH": "/usr/bin:/bin"}       # what the session gives an app started from the menu
+            out = subprocess.check_output(["/usr/bin/python3", "-c", code], cwd=HERE, env=env, text=True).strip()
+            self.assertEqual(out, f"/usr/bin:/bin:{home}/.local/bin")       # added once, after the system's
+            env["PATH"] = out
+            again = subprocess.check_output(["/usr/bin/python3", "-c", code], cwd=HERE, env=env, text=True).strip()
+            self.assertEqual(again, out)
+
+
 class PrepareTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

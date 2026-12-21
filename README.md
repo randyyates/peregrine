@@ -11,6 +11,10 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 ## What it can do
 - **Use the computer:** open and switch between apps, click, type, scroll, drag and press shortcuts, one step after another.
 - **Answer questions** about what is on the screen, or anything else the model knows.
+- **Point things out:** ask "where is…?" or "show me how…", and it draws on the screen to show you: rings, arrows, highlighted
+  or spotlit areas, freehand strokes, ticks and crosses, numbered steps, rippling pings and short labels, in six colours and
+  five brushes (solid, dashed, dotted, marker, glow). Clicks and keys go straight through the marks to the windows below.
+  They fade away after 20 seconds; say "clear the marks" to take them away sooner.
 - **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model.
 - **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
   in, and then picks up at the word where it stopped.

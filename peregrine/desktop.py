@@ -201,6 +201,10 @@ class Desktop:
         image.save(out, "JPG", 80)
         return out.data().data()
 
+    def place(self):
+        """Where the screenshots come from: the monitor's position and size on the desktop, and the screenshots' size."""
+        return {"origin": tuple(self.origin), "size": tuple(self.size), "frame": tuple(self.frame_size)}
+
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
         """Wait until the screen stops changing, but never long."""
         begin = time.monotonic()

@@ -23,8 +23,10 @@ class Job:
 
 
 class Agent:
-    def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None, watcher=None, aside=None):
+    def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None, watcher=None, aside=None, draw=lambda mark: None):
         self.desktop, self.planner, self.show, self.recall = desktop, planner, show, recall
+        self.draw = draw                    # marks on the screen: see mark()
+        self.marked = None                  # the job whose marks are on the screen now
         self.hints, self.remember = hints, remember     # lasting notes on apps
         self.watcher = watcher              # keeps an eye on things while this is idle
         self.scheduler = None               # tasks it has set itself for later
@@ -108,6 +110,17 @@ class Agent:
             self.job = Job(task["text"], True, auto={"task": task, "finish": finish, "said": [], "held": None, "failed": None})
             self.jobs.put(self.job)
 
+    def mark(self, verb, args, job=None):
+        """Draw on the screen, or clear it. The first mark of a new request takes away those of the one before."""
+        if verb == "clear":
+            self.marked = None
+            return self.draw({"kind": "clear"})
+        place = self.desktop.place()
+        if job is not self.marked:
+            self.marked = job
+            self.draw({"kind": "clear"})
+        self.draw({"kind": verb, "numbers": args[:-2], "label": args[-2], "style": args[-1], **place})
+
     def _simple(self, text):
         return actions.STOP.fullmatch(actions.plain(text)) or actions.instant(text, self.desktop.find_app)
 
@@ -169,6 +182,9 @@ class Agent:
                 return
             for line in lines:
                 verb, args = ("wheel", [int(line.split()[1])]) if line.startswith("wheel") else actions.parse(line)
+                if verb in actions.DRAW:
+                    self.mark(verb, args)
+                    continue
                 if actions.risky(verb, args):
                     break
                 self.desktop.run(verb, args, cancelled)
@@ -221,6 +237,9 @@ class Agent:
                         return False
                     if verb == "remember":
                         return self.remember(*args)
+                    if verb in actions.DRAW:            # changes nothing on the screen below: no new screenshot needed
+                        state["drew"] = True
+                        return self.mark(verb, args, job)
                     if verb == "lookout":
                         return self.show("acting", f"Keeping an eye on {self.watcher.add(*args)}")
                     if verb == "forget":
@@ -340,8 +359,8 @@ class Agent:
                 if not shown["say"]:
                     self.show("idle", "Not for me" if end[0] == "ignore" else "Done")
                 return
-            if not state["did"] and not state["errors"] and shown["say"]:
-                return                      # an answer or a question back
+            if not state["did"] and not state["errors"] and (shown["say"] or state.get("drew")):
+                return                      # an answer, a question back, or something pointed out
             self.desktop.settle(cancelled)
             prompt = "New screenshot. Continue the task, or write done." + \
                 "".join(f"\nThat failed, and later lines were skipped: {e}" for e in state["errors"])

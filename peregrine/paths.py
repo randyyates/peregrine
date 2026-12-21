@@ -12,6 +12,19 @@ VENV = os.environ.get("PEREGRINE_VENV") or (os.path.join(ROOT, ".venv") if os.pa
 PYTHON = os.path.join(VENV, "bin", "python")
 
 
+# Where a user's own commands live (claude, uv). A login shell adds these to PATH, but an app started from the menu
+# gets the session's PATH, which has none of them: then even the claude command is "not found".
+USER_BINS = ("~/.local/bin", "~/bin", "~/.cargo/bin")
+
+
+def user_path(env=os.environ):
+    """Put the user's own command folders on env's PATH, after what is there already. Returns the new PATH."""
+    have = env.get("PATH", os.defpath).split(os.pathsep)
+    extra = [d for d in map(os.path.expanduser, USER_BINS) if d not in have and os.path.isdir(d)]
+    env["PATH"] = os.pathsep.join(have + extra)
+    return env["PATH"]
+
+
 def version():
     try:
         with open(os.path.join(ROOT, "VERSION")) as f:

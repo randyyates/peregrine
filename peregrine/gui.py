@@ -1,6 +1,7 @@
-"""The pill at the top of the screen, the window and the tray icon."""
-import os, time
+"""The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
+import math, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
+from . import actions
 
 T = QtCore.Qt
 ICONS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icons")
@@ -84,6 +85,288 @@ class Subtitles(QtWidgets.QWidget):
         p.drawRoundedRect(self.rect(), 16, 16)
         p.setPen(QtGui.QColor("white"))
         p.drawText(self.rect().adjusted(28, 14, -28, -14), T.AlignCenter | T.TextWordWrap, self.text)
+
+
+def screen_for(geometries, origin, size):
+    """Which of the screens (x, y, w, h) is the monitor the screenshots come from, at origin with size as the desktop portal
+    gives them. Qt may count in device pixels where the portal counts in logical ones: then both are larger by one factor."""
+    for i, (x, y, w, h) in enumerate(geometries):
+        if size[0] and size[1] and math.isclose(w / size[0], h / size[1], rel_tol=0.01):
+            k = w / size[0]
+            if abs(x - origin[0] * k) < 2 and abs(y - origin[1] * k) < 2:
+                return i
+    return None
+
+
+class Overlay(QtWidgets.QWidget):
+    """Marks over the whole screen that point things out (see actions.DRAW), each in one of the INKS and BRUSHES. Clicks
+    and keys go through to the windows below. Each mark fades away by itself after LIFE seconds; clear() takes all away."""
+    LIFE, FADE, GROW, PING = 20.0, 1.5, 0.3, 2.4        # seconds
+    INKS = {"amber": "#ffb02e", "red": "#ff4d4d", "green": "#3ddc84", "blue": "#4c9aff", "purple": "#b57bff", "white": "#ffffff"}
+    WIDTHS = {"thin": 3, "": 5, "thick": 9}
+    HALO = QtGui.QColor(0, 0, 0, 150)
+
+    def __init__(self, app):
+        super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
+                         T.BypassWindowManagerHint | T.WindowTransparentForInput | T.WindowDoesNotAcceptFocus)
+        self.setAttribute(T.WA_TranslucentBackground)
+        self.setAttribute(T.WA_ShowWithoutActivating)
+        self.app, self.marks, self.leaving = app, [], None     # leaving: when clear() began to fade them all out
+        self.setFont(QtGui.QFont("Noto Sans", 15, QtGui.QFont.Medium))
+        self.timer = QtCore.QTimer(interval=33)
+        self.timer.timeout.connect(self.tick)
+
+    def apply(self, mark):
+        """mark: {"kind": "clear"}, or a kind from actions.DRAW with its numbers in screenshot pixels, its label, its style,
+        and where the screenshots come from: origin, size and frame (see Desktop.place)."""
+        if mark["kind"] == "clear":
+            return self.clear()
+        screens = self.app.screens()
+        i = screen_for([s.geometry().getRect() for s in screens], mark["origin"], mark["size"])
+        area = (screens[i] if i is not None else self.app.primaryScreen()).geometry()
+        if self.marks and area != self.geometry():
+            self.marks = []                 # the monitor changed: the old marks would land in the wrong place
+        k = {"x": area.width() / mark["frame"][0], "y": area.height() / mark["frame"][1], "n": 1}
+        k["r"] = k["x"]
+        axes = actions.DRAW[mark["kind"]][0].rstrip("+") * 16
+        style = {"ink": "amber", "brush": "solid", "width": "", **(mark.get("style") or {})}
+        self.marks.append({"kind": mark["kind"], "shape": [n * k[a] for n, a in zip(mark["numbers"], axes)],
+                           "label": mark["label"], "style": style, "at": time.monotonic()})
+        self.leaving = None
+        if self.geometry() != area:
+            self.setGeometry(area)
+        self.show()
+        self.timer.start()
+        self.update()
+
+    def clear(self):
+        if self.marks and not self.leaving:
+            self.leaving = time.monotonic()
+
+    def opacity(self, mark, now):
+        age = now - mark["at"]
+        out = min(1.0, (now - self.leaving) / 0.3) if self.leaving else max(0.0, (age - self.LIFE + self.FADE) / self.FADE)
+        return min(1.0, age / self.GROW) * (1 - out)
+
+    def tick(self):
+        now = time.monotonic()
+        self.marks = [m for m in self.marks if self.opacity(m, now) > 0 or now - m["at"] < self.GROW]
+        if not self.marks:
+            self.leaving = None
+            self.timer.stop()
+            return self.hide()
+        if self.leaving or any(now - m["at"] < self.GROW or now - m["at"] > self.LIFE - self.FADE or
+                               m["kind"] == "ping" and now - m["at"] < self.PING for m in self.marks):
+            self.update()                   # still only while something moves
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        now = time.monotonic()
+        self.placed = []                    # labels painted so far: the next one keeps clear of them
+        lit = [m for m in self.marks if m["kind"] == "spotlight"]
+        if lit:                             # one dark layer with a hole for each: spotlights never darken each other
+            dark = QtGui.QPainterPath()
+            dark.addRect(QtCore.QRectF(self.rect()))
+            for m in lit:
+                hole = QtGui.QPainterPath()
+                hole.addRoundedRect(self._area(m["shape"], 8), 12, 12)
+                dark = dark.subtracted(hole)
+            p.setOpacity(max(self.opacity(m, now) for m in lit))
+            p.fillPath(dark, QtGui.QColor(0, 0, 0, 150))
+        for m in self.marks:
+            alpha = self.opacity(m, now)
+            if alpha <= 0:
+                continue
+            p.setOpacity(alpha)
+            self.ink = QtGui.QColor(self.INKS.get(m["style"]["ink"], self.INKS["amber"]))
+            self.style = m["style"]
+            grow = 1 + 0.35 * (1 - min(1.0, (now - m["at"]) / self.GROW)) ** 2      # comes in a little larger, then settles
+            box = getattr(self, "_" + m["kind"])(p, m["shape"], grow, now - m["at"])
+            if m["label"]:
+                self._tag(p, m["label"], box, m["kind"], m["shape"])
+
+    # ---- brushes ----
+    def _pens(self, fill):
+        """The pens one stroke is drawn with, from the outside in, for the brush of the mark being painted."""
+        brush, w = self.style["brush"], self.WIDTHS.get(self.style["width"], 5)
+        ink = QtGui.QColor(self.ink)
+        if brush == "marker":               # a broad, see-through highlighter: no outline
+            ink.setAlpha(110)
+            return [QtGui.QPen(ink, w * 3.5, T.SolidLine, T.FlatCap if not fill else T.RoundCap, T.RoundJoin)]
+        if brush == "glow":
+            pens = []
+            for extra, a in ((16, 35), (10, 60), (5, 110)):
+                c = QtGui.QColor(self.ink)
+                c.setAlpha(a)
+                pens.append(QtGui.QPen(c, w + extra, T.SolidLine, T.RoundCap, T.RoundJoin))
+            return pens + [QtGui.QPen(ink, w, T.SolidLine, T.RoundCap, T.RoundJoin)]
+        pens = []
+        for color, width in ((self.HALO, w + 4), (ink, w)):
+            pen = QtGui.QPen(color, width, T.SolidLine, T.RoundCap, T.RoundJoin)
+            if brush == "dashed" and not fill:
+                pen.setDashPattern([3, 2.2])
+                pen.setCapStyle(T.FlatCap)
+            elif brush == "dotted" and not fill:
+                pen.setDashPattern([0.01, 2.0])
+            pens.append(pen)
+        return pens
+
+    def _stroke(self, p, draw, fill=None, solid=False):
+        """solid: the shape itself is filled (an arrowhead, a badge), so dashes would only break it up."""
+        for pen in self._pens(solid):
+            p.setPen(pen)
+            p.setBrush(T.NoBrush)
+            draw()
+        if fill:
+            p.setPen(T.NoPen)
+            p.setBrush(fill)
+            draw()
+
+    def _tint(self, alpha):
+        c = QtGui.QColor(self.ink)
+        c.setAlpha(alpha)
+        return c
+
+    # ---- shapes: each draws itself and returns the area its label goes by ----
+    def _circle(self, p, shape, grow, age):
+        x, y, r = shape
+        r = max(14.0, r) * grow
+        self._stroke(p, lambda: p.drawEllipse(QtCore.QPointF(x, y), r, r))
+        return QtCore.QRectF(x - r, y - r, 2 * r, 2 * r)
+
+    def _area(self, shape, pad):
+        x, y, w, h = shape
+        return QtCore.QRectF(x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+
+    def _highlight(self, p, shape, grow, age):
+        rect = self._area(shape, 4 + 10 * (grow - 1))
+        self._stroke(p, lambda: p.drawRoundedRect(rect, 8, 8), self._tint(55))
+        return rect
+
+    def _rect(self, p, shape, grow, age):
+        rect = self._area(shape, 4 + 10 * (grow - 1))
+        self._stroke(p, lambda: p.drawRoundedRect(rect, 6, 6))
+        return rect
+
+    def _spotlight(self, p, shape, grow, age):
+        rect = self._area(shape, 8)
+        self._stroke(p, lambda: p.drawRoundedRect(rect, 12, 12))
+        return rect
+
+    def _reach(self, grow):
+        return min(1.0, (2 - grow) ** 3) if grow > 1 else 1.0      # lines shoot out from their start
+
+    def _line(self, p, shape, grow, age):
+        x1, y1, x2, y2 = shape
+        f = self._reach(grow)
+        end = QtCore.QPointF(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f)
+        self._stroke(p, lambda: p.drawLine(QtCore.QPointF(x1, y1), end))
+        return QtCore.QRectF(QtCore.QPointF(min(x1, x2), min(y1, y2)), QtCore.QPointF(max(x1, x2), max(y1, y2)))
+
+    def _arrow(self, p, shape, grow, age):
+        x1, y1, x2, y2 = shape
+        length = math.hypot(x2 - x1, y2 - y1)
+        if length < 1:
+            return self._circle(p, [x2, y2, 14], grow, age)
+        ux, uy = (x2 - x1) / length, (y2 - y1) / length
+        reach = self._reach(grow)
+        tip = QtCore.QPointF(x2 - ux * 6, y2 - uy * 6)               # stops just short of what it points at
+        tip = QtCore.QPointF(x1 + (tip.x() - x1) * reach, y1 + (tip.y() - y1) * reach)
+        head = min(26.0, length * 0.4) * (1.3 if self.style["width"] == "thick" else 1)
+        wing = lambda side: QtCore.QPointF(tip.x() - ux * head - side * uy * head * 0.55, tip.y() - uy * head + side * ux * head * 0.55)
+        neck = QtCore.QPointF(tip.x() - ux * head * 0.8, tip.y() - uy * head * 0.8)
+        self._stroke(p, lambda: p.drawLine(QtCore.QPointF(x1, y1), neck))
+        triangle = QtGui.QPolygonF([tip, wing(1), wing(-1)])
+        self._stroke(p, lambda: p.drawPolygon(triangle), self.ink, solid=True)
+        return QtCore.QRectF(QtCore.QPointF(x1, y1), QtCore.QSizeF(0, 0))           # the label goes at the tail
+
+    def _path(self, p, shape, grow, age):
+        """A freehand stroke through the points, rounded off between them."""
+        points = [QtCore.QPointF(shape[i], shape[i + 1]) for i in range(0, len(shape) - 1, 2)]
+        path = QtGui.QPainterPath(points[0])
+        for a, b in zip(points[1:-1], points[2:]):
+            path.quadTo(a, (a + b) / 2)
+        path.lineTo(points[-1])
+        f = self._reach(grow)
+        if f < 1:
+            path = QtGui.QPainterPath(path)
+            cut = QtGui.QPainterPath(points[0])
+            for i in range(1, 41):
+                t = f * i / 40
+                cut.lineTo(path.pointAtPercent(t))
+            path = cut
+        self._stroke(p, lambda: p.drawPath(path))
+        return QtGui.QPolygonF(points).boundingRect()
+
+    def _cross(self, p, shape, grow, age):
+        x, y, r = shape
+        r = max(12.0, r) * grow
+        self._stroke(p, lambda: (p.drawLine(QtCore.QPointF(x - r, y - r), QtCore.QPointF(x + r, y + r)),
+                                 p.drawLine(QtCore.QPointF(x - r, y + r), QtCore.QPointF(x + r, y - r))))
+        return QtCore.QRectF(x - r, y - r, 2 * r, 2 * r)
+
+    def _check(self, p, shape, grow, age):
+        x, y, r = shape
+        r = max(12.0, r) * grow
+        tick = QtGui.QPolygonF([QtCore.QPointF(x - r, y), QtCore.QPointF(x - r * 0.3, y + r * 0.7), QtCore.QPointF(x + r, y - r * 0.8)])
+        self._stroke(p, lambda: p.drawPolyline(tick))
+        return QtCore.QRectF(x - r, y - r, 2 * r, 2 * r)
+
+    def _number(self, p, shape, grow, age):
+        """A numbered badge, for steps in order."""
+        x, y, n = shape
+        text = str(round(n))
+        r = max(17.0, QtGui.QFontMetricsF(self.font()).horizontalAdvance(text) / 2 + 9) * grow
+        self._stroke(p, lambda: p.drawEllipse(QtCore.QPointF(x, y), r, r), self.ink, solid=True)
+        p.setPen(QtGui.QColor("#14141a") if self.style["ink"] in ("amber", "green", "white") else QtGui.QColor("white"))
+        p.drawText(QtCore.QRectF(x - r, y - r, 2 * r, 2 * r), T.AlignCenter, text)
+        return QtCore.QRectF(x - r, y - r, 2 * r, 2 * r)
+
+    def _ping(self, p, shape, grow, age):
+        """Rings that spread out from a point, three times, then a dot that stays."""
+        x, y = shape
+        if age < self.PING:
+            phase = (age % 0.8) / 0.8
+            ring = self._tint(round(255 * (1 - phase)))
+            p.setPen(QtGui.QPen(ring, 4))
+            p.setBrush(T.NoBrush)
+            p.drawEllipse(QtCore.QPointF(x, y), 10 + 50 * phase, 10 + 50 * phase)
+        self._stroke(p, lambda: p.drawEllipse(QtCore.QPointF(x, y), 7, 7), self.ink, solid=True)
+        return QtCore.QRectF(x - 14, y - 14, 28, 28)
+
+    def _label(self, p, shape, grow, age):
+        return QtCore.QRectF(shape[0], shape[1], 0, 0)
+
+    def _tag(self, p, text, near, kind, shape):
+        """The label in a dark pill: on its point, behind the tail of an arrow, beside a number, or under (else over) the rest."""
+        size = QtGui.QFontMetricsF(self.font()).size(0, text) + QtCore.QSizeF(28, 14)
+        x, y = near.center().x() - size.width() / 2, near.center().y() - size.height() / 2
+        if kind == "arrow":                 # carry on the line backwards, so that the pill never covers it
+            x1, y1, x2, y2 = shape
+            length = math.hypot(x2 - x1, y2 - y1) or 1
+            ux, uy = (x2 - x1) / length, (y2 - y1) / length
+            reach = 6 + min(size.width() / 2 / max(abs(ux), 1e-6), size.height() / 2 / max(abs(uy), 1e-6))
+            x, y = x - ux * reach, y - uy * reach
+        elif kind == "number":
+            x = near.right() + 8
+        elif kind != "label":
+            y = near.bottom() + 10
+            if y + size.height() > self.height() - 4:
+                y = near.top() - 10 - size.height()
+        fit = lambda x, y: QtCore.QRectF(max(4.0, min(x, self.width() - size.width() - 4)),
+                                         max(4.0, min(y, self.height() - size.height() - 4)), size.width(), size.height())
+        rect, step = fit(x, y), size.height() + 6
+        for n in range(1, 9):               # labels side by side would cover each other: stack them, above first
+            if not any(rect.intersects(other) for other in self.placed):
+                break
+            rect = fit(x, y + (-1 if n % 2 else 1) * step * ((n + 1) // 2))
+        self.placed.append(rect)
+        p.setPen(QtGui.QPen(self.ink, 2))
+        p.setBrush(QtGui.QColor(10, 12, 18, 225))
+        p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
+        p.setPen(QtGui.QColor("white"))
+        p.drawText(rect, T.AlignCenter, text)
 
 
 class Chat(QtWidgets.QScrollArea):

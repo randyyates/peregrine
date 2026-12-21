@@ -1,6 +1,8 @@
-import threading, time, unittest
+import json, threading, time, unittest
 from peregrine import actions
 from peregrine.agent import Agent
+
+json_quote = json.dumps
 
 
 class FakeDesktop:
@@ -11,6 +13,7 @@ class FakeDesktop:
     def run(self, verb, args, cancelled): self.ran.append((verb, *args))
     def settle(self, cancelled): pass
     def watch_pointer(self, on): pass
+    def place(self): return {"origin": (0, 0), "size": (2560, 1440), "frame": (1536, 864)}
     def watch(self, seconds, area, cancelled):
         self.watched = seconds, *area
         while getattr(self, "slow", False) and not cancelled():
@@ -44,9 +47,9 @@ def until(check):
 
 class AgentTest(unittest.TestCase):
     def make(self, *replies):
-        self.shown = []
+        self.shown, self.drawn = [], []
         d, p = FakeDesktop(), FakePlanner(*replies)
-        return Agent(d, p, lambda *s: self.shown.append(s)), d, p
+        return Agent(d, p, lambda *s: self.shown.append(s), draw=self.drawn.append), d, p
 
     def test_runs_turns_until_done(self):
         a, d, p = self.make(["click 1 2"], ["press ctrl+s", "done", "click 9 9"])
@@ -330,6 +333,32 @@ class AgentTest(unittest.TestCase):
             self.assertEqual(d.ran, [want])
         self.assertEqual(p.asked, [])
 
+    def test_pointing_something_out_draws_and_ends_the_turn(self):
+        a, d, p = self.make(['circle 100 200 30 "Save"', 'say "That one."'])
+        a.final("where is the save button")
+        until(lambda: ("say", "That one.") in self.shown)
+        until(lambda: a.job is None)
+        self.assertEqual(len(p.asked), 1)            # no new screenshot needed: nothing changed below the marks
+        self.assertEqual(d.ran, [])
+        self.assertEqual([m["kind"] for m in self.drawn], ["clear", "circle"])
+        self.assertEqual((self.drawn[1]["numbers"], self.drawn[1]["label"], self.drawn[1]["frame"]), ([100, 200, 30], "Save", (1536, 864)))
+        self.assertEqual(self.drawn[1]["style"], {"ink": "amber", "brush": "solid", "width": ""})
+
+    def test_a_new_request_replaces_the_marks_and_a_reply_keeps_them(self):
+        a, d, p = self.make(["arrow 1 2 3 4", "done"], ["highlight 1 2 3 4", "click 5 5"], ["label 9 9 \"here\"", "done"])
+        a.final("show me the menu")
+        until(lambda: a.job is None and len(self.drawn) == 2)
+        a.final("and the other one")
+        until(lambda: a.job is None and len(p.asked) == 3)
+        self.assertEqual([m["kind"] for m in self.drawn], ["clear", "arrow", "clear", "highlight", "label"])
+
+    def test_the_marks_can_be_cleared_by_voice_without_the_model(self):
+        a, d, p = self.make()
+        a.final("Clear the drawings.")
+        until(lambda: self.drawn)
+        self.assertEqual(self.drawn, [{"kind": "clear"}])
+        self.assertEqual((p.asked, d.ran), ([], []))
+
 
 class ActionsTest(unittest.TestCase):
     def test_parse(self):
@@ -346,6 +375,35 @@ class ActionsTest(unittest.TestCase):
         for bad in ("watch", "watch nan", "watch 2 1 2", "watch me"):
             with self.assertRaises(ValueError):
                 actions.parse(bad)
+
+    def test_marks(self):
+        plain = {"ink": "amber", "brush": "solid", "width": ""}
+        self.assertEqual(actions.parse('circle 10 20 30 "Save button"'), ("circle", [10, 20, 30, "Save button", plain]))
+        self.assertEqual(actions.parse("arrow 1 2 3.4 4"), ("arrow", [1, 2, 3, 4, "", plain]))
+        self.assertEqual(actions.parse("highlight 1 2 3 4 Menu"), ("highlight", [1, 2, 3, 4, "Menu", plain]))
+        self.assertEqual(actions.parse('label 5 6 "red"'), ("label", [5, 6, "red", plain]))      # quoted: words, not a colour
+        self.assertEqual(actions.parse("clear"), ("clear", []))
+        self.assertEqual(actions.parse('circle 1 2 3 red dashed thick "Save"'),
+                         ("circle", [1, 2, 3, "Save", {"ink": "red", "brush": "dashed", "width": "thick"}]))
+        self.assertEqual(actions.parse('path 1 2, 3 4, 5 6 "route" blue marker')[1],
+                         [1, 2, 3, 4, 5, 6, "route", {"ink": "blue", "brush": "marker", "width": ""}])
+        self.assertEqual(actions.parse("number 10 20 3")[1][:3], [10, 20, 3])
+        for verb, line in (("ping", "ping 1 2 glow"), ("cross", "cross 1 2 3"), ("check", "check 1 2 3 green"),
+                           ("spotlight", "spotlight 1 2 3 4"), ("rect", "rect 1 2 3 4 dotted"), ("line", "line 1 2 3 4 marker")):
+            self.assertEqual(actions.parse(line)[0], verb)
+        self.assertEqual(len(actions.parse("label 1 1 " + json_quote("x" * 200))[1][2]), actions.LABEL_MAX)
+        for bad in ("circle 1 2", "circle 1 2 0", "label 1 2", 'clear "x"', "clear red", "arrow 1 2 3", "highlight 1 2 -3 4",
+                    "path 1 2", "path 1 2 3 4 5", "path " + " 1" * 34, "number 1 2"):
+            with self.assertRaises(ValueError, msg=bad):
+                actions.parse(bad)
+        self.assertEqual(actions.from_grid("circle", [500, 500, 50, "", plain], (1536, 864)), [768, 432, 77, "", plain])
+        self.assertEqual(actions.from_grid("highlight", [0, 500, 1000, 100, "x", plain], (1536, 864)), [0, 432, 1536, 86, "x", plain])
+        self.assertEqual(actions.from_grid("number", [1000, 1000, 3, "", plain], (1536, 864)), [1536, 864, 3, "", plain])
+        self.assertEqual(actions.from_grid("path", [0, 0, 500, 500, 1000, 1000, "", plain], (1536, 864))[:6], [0, 0, 768, 432, 1536, 864])
+        for said in ("clear the drawings", "Please remove those circles from the screen.", "hide the marks", "get rid of the arrows"):
+            self.assertEqual(actions.instant(said, lambda n: False), ["clear"], said)
+        for said in ("clear the screen", "clear that", "remove the file"):
+            self.assertIsNone(actions.instant(said, lambda n: False), said)
 
     def test_keys(self):
         self.assertEqual(actions.keystrokes("aA!"), [(30, False), (30, True), (2, True)])
