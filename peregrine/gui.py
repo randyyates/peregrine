@@ -193,6 +193,11 @@ class Window(QtWidgets.QWidget):
             check.clicked.connect(lambda on, n=option: setting(f"{n}={'on' if on else 'off'}"))
             row.addWidget(check)
         self.options["history"].setToolTip("Conversations are kept on this computer. What Peregrine recalls goes to the model you chose")
+        self.wait = QtWidgets.QSpinBox(minimum=300, maximum=3000, singleStep=100, suffix=" ms", value=conf["wait"],
+                                       keyboardTracking=False)
+        self.wait.setToolTip("How long a silence ends what you say. After half a sentence it waits 0.6 s longer, after "
+                             "“yes”, “no” or “stop” no more than 0.65 s")
+        self.wait.valueChanged.connect(lambda ms: setting(f"wait={ms}"))
         self.forget = QtWidgets.QPushButton("Clear history…")
         self.forget.clicked.connect(lambda: self.sure() and clear())
         self.options["wake"].setToolTip("Keeps the microphone open. Audio stays on this computer")
@@ -213,6 +218,11 @@ class Window(QtWidgets.QWidget):
         layout.addLayout(self.schedules)
         layout.addLayout(bottom)
         layout.addLayout(row)
+        pause = QtWidgets.QHBoxLayout()
+        pause.addWidget(QtWidgets.QLabel("Wait after you stop talking:"))
+        pause.addWidget(self.wait)
+        pause.addStretch(1)
+        layout.addLayout(pause)
         last = QtWidgets.QHBoxLayout()
         last.addWidget(self.model, 1)
         last.addWidget(self.forget)
@@ -288,6 +298,10 @@ class Window(QtWidgets.QWidget):
     def set_option(self, name, value):
         if name in self.options:
             self.options[name].setChecked(value)
+        if name == "wait" and self.wait.value() != value:
+            self.wait.blockSignals(True)    # set elsewhere: do not save it again
+            self.wait.setValue(value)
+            self.wait.blockSignals(False)
 
     def bring_up(self):
         self.showNormal()

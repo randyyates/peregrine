@@ -1,7 +1,7 @@
 """Microphone -> text, all on this machine. Runs in the project's own venv.
 
 stdin:  "on" / "off" (microphone), "partials" / "whole" (report speech while it goes on), "cut" (forget
-        all but the last seconds)
+        all but the last seconds), "wait MS" (silence after a whole sentence that ends a request)
 stdout: JSON lines: {"ev": ready | level | maybe | resume | final | partial | mic | error, ...}
 
 "maybe" goes out after a short pause so the planner can start early; "final"
@@ -18,6 +18,7 @@ MAYBE = 0.25                            # seconds of silence
 WINDOW = 25                             # steps of sound in a partial text
 MODEL = os.environ.get("PEREGRINE_STT", "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
 listening, partials, cut = threading.Event(), threading.Event(), threading.Event()
+wait = [actions.NORMAL]                             # seconds: see actions.patience
 lock, rec, mic = threading.Lock(), None, None       # the recorder and the microphone it was started on
 moved = threading.Event()                           # the default microphone is now another one
 
@@ -35,10 +36,17 @@ def source():
     return name, 1
 
 
+def command(line):
+    word, _, arg = line.strip().partition(" ")
+    if word == "wait":
+        wait[0] = max(0.3, min(3.0, int(arg) / 1000))
+        return emit("wait", ms=round(wait[0] * 1000))
+    {"on": listening.set, "off": listening.clear, "partials": partials.set, "whole": partials.clear, "cut": cut.set}[word]()
+
+
 def stdin_loop():
     for line in sys.stdin:
-        {"on": listening.set, "off": listening.clear, "partials": partials.set, "whole": partials.clear,
-         "cut": cut.set}[line.strip()]()
+        command(line)
     os._exit(0)                         # the app went away
 
 
@@ -163,8 +171,8 @@ def listen(pipe, ch, vad, transcribe):
             t = time.monotonic()
             guessed = transcribe(np.concatenate(speech))
             emit("maybe", text=guessed, since=since, ms=round((time.monotonic() - t) * 1000))
-        if guessed is not None and quiet >= actions.patience(guessed):
-            emit("final", text=guessed, since=since)
+        if guessed is not None and quiet >= actions.patience(guessed, wait[0]):
+            emit("final", text=guessed, since=since, waited=round(quiet * 1000), ended=at - quiet)
             speech = None
 
 

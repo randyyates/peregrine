@@ -104,6 +104,7 @@ Change them in the window or with `peregrine --set NAME=VALUE`:
 | `wake` | `on`, `off`: wake on "Hey Peregrine"; keeps the microphone open | `off` |
 | `history` | `on`, `off`: save conversations and learn from them | `on` |
 | `lock` | `on`, `off` ("Screen lock" in the window): let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |
+| `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
 | `voice_name` | a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
 
@@ -207,7 +208,8 @@ Clearing the history empties it, and every start begins a new one.
     /usr/bin/python3 -m unittest discover tests
 
 Background tasks and scripts are tested against a stand-in for the `claude` command. The app uses the system's Python; speech recognition and the voice run as separate programs in `.venv`. How long it waits before
-replying is set in `peregrine/actions.py` (`QUICK`, `NORMAL`, `UNFINISHED`).
+replying is the `wait` setting; `peregrine/actions.py` decides when it waits less or more (`QUICK`, `LONGER`). The log shows, for
+each request, the silence that ended it and how long after you stopped talking the reply came and the voice began.
 
 ## Licence
 [MIT](LICENSE). The speech models and libraries that the installation downloads have licences of their own.

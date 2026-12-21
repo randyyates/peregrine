@@ -152,16 +152,17 @@ def plain(text):
     return re.sub(r"[^\w\s']", "", text.replace("’", "'")).lower().strip()
 
 
-QUICK, NORMAL, UNFINISHED = 0.65, 1.1, 1.7      # seconds of silence after which a request is over
+QUICK, NORMAL, UNFINISHED = 0.65, 1.1, 1.7      # seconds of silence after which a request is over; NORMAL is the "wait" setting
+LONGER = UNFINISHED - NORMAL                    # how much longer it waits after half a sentence
 HANGING = re.compile(r"\b(?:a|an|the|and|or|but|so|because|if|of|to|i|my|your|our|their|i'm|i'll|i'd|we're|we'll|let's|gonna|uh|um|er|erm|(?:tell|show|give) me|want|would like)$")
 
 
-def patience(text):
-    """How long to wait in silence before taking what was said as complete."""
+def patience(text, normal=NORMAL):
+    """How long to wait in silence before taking what was said as complete. normal: after a whole sentence, in seconds."""
     said = plain(text)
     if STOP.fullmatch(said) or YES.fullmatch(said) or said in ("no", "nope", "nah") or instant(text, lambda name: False):
-        return QUICK
-    return UNFINISHED if not re.search(r"(?<!\.)[.?!][\"')]*$", text.strip()) or HANGING.search(said) else NORMAL
+        return min(QUICK, normal)
+    return normal + LONGER if not re.search(r"(?<!\.)[.?!][\"')]*$", text.strip()) or HANGING.search(said) else normal
 
 
 def instant(text, find_app):
