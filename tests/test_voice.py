@@ -1,7 +1,7 @@
 import os, time, unittest
 from peregrine.app import parse_setting
 from peregrine import actions
-from peregrine.voice import WAKE, Interruption, Voice, is_echo, murmur, phantom, stops, strip_echo, switch
+from peregrine.voice import LAG, PREROLL, TAIL, WAKE, Interruption, Voice, is_echo, murmur, phantom, stops, strip_echo, switch, without_echo
 
 SAID = "Firefox is open on the results page for peregrine falcons."
 
@@ -11,6 +11,41 @@ class VoiceTest(unittest.TestCase):
         self.assertTrue(is_echo("Firefox is open on the results page", SAID))
         self.assertTrue(is_echo("firefox is opened on the results", SAID))     # a mishearing
         self.assertFalse(is_echo("now search for golden eagles", SAID))
+
+    def test_an_answer_may_repeat_the_question(self):
+        """21 December, 13:09: twice the user's "commit and push" was taken for Peregrine's own last words."""
+        for heard, said in (("Yeah, commit and push. This is working well.", "It wants to know whether it should commit and push."),
+                            ("I did. It's just it didn't pick it up. I said commit and push. This is working well.",
+                             "Say the word and I'll tell it to commit and push.")):
+            self.assertNotIn("commit and push", strip_echo(heard, said))         # what went wrong
+            for stopped in (0.2, 0.8):      # its voice ended before they were noticed, or just after
+                self.assertEqual(without_echo(heard, said, 0.0, stopped), heard, (heard, stopped))
+        self.assertEqual(without_echo("Commit and push.", "should it commit and push?", 0.0, 0.3), "Commit and push.")
+
+    def test_once_it_stops_its_echo_can_only_come_first(self):
+        said = "should it commit and push?"
+        self.assertEqual(without_echo("commit and push.", said, 0.0, 1.0), "")             # its voice set it off
+        self.assertEqual(without_echo("and push. Yes, do it.", said, 0.0, 0.8), "Yes, do it.")
+        self.assertEqual(without_echo("and push. Yes, do it.", said, 0.0, 0.3), "Yes, do it.")
+        self.assertEqual(without_echo("Firefox is opened on the results", SAID, 0.0, 1.5), "")     # misheard, all of it
+        self.assertEqual(without_echo("Commit and push.", said, 2.0, 1.5), "Commit and push.")       # silent by then
+        self.assertEqual(without_echo("Commit and push.", "", 0.0, None), "Commit and push.")
+
+    def test_while_it_talks_the_echo_may_be_anywhere(self):
+        self.assertEqual(without_echo("Open Kate. Firefox is open on the", SAID, 0.0, None), "Open Kate.")
+        self.assertEqual(without_echo("Firefox is open on the results page", SAID, 0.0, None), "")
+        for heard in ("The lamp turns. Tell me more about the lamp, please", "The lamp turns slowly."):     # they cut in: as before
+            old = "" if is_echo(heard, "The lamp turns slowly.", sure=True) else strip_echo(heard, "The lamp turns slowly.", True)
+            self.assertEqual(without_echo(heard, "The lamp turns slowly.", 0.0, 5.0, hold=True), old, heard)
+
+    def test_when_its_voice_died_away(self):
+        v = Voice(lambda e: None)
+        self.assertEqual(v.stopped(), 0.0)                  # it has said nothing
+        v.speaking = True
+        self.assertIsNone(v.stopped())
+        v.speaking, v.played = False, [(10.0, 12.5, "Done.")]
+        self.assertAlmostEqual(v.stopped(), 12.5 + LAG + TAIL)
+        self.assertEqual(PREROLL, 0.5)                      # as stt_worker keeps from before the voice is noticed
 
     def test_stop_is_told_from_other_requests(self):
         for heard in ("Stop.", "results page for stop", "Peregrine falcons. Be quiet, please"):

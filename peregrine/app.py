@@ -28,7 +28,7 @@ from . import actions, keys, local, planner, schedule
 from .desktop import BUS, OBJ, Desktop, register_shortcut
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .watcher import Reporter, Watcher
-from .voice import NAME, WAKE, Interruption, Voice, is_echo, murmur, phantom, stops, strip_echo, switch
+from .voice import NAME, WAKE, Interruption, Voice, murmur, phantom, stops, switch, without_echo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -554,7 +554,9 @@ def serve(a):
             early = not voice.answering(e["since"] + 0.5, True)
         if kind in ("maybe", "final"):
             quiet = stops(text, own) and (voice.speaking or voice.hold)
-            text = "" if own and is_echo(text, own, sure=voice.hold) else strip_echo(text, own, voice.hold) if own else text
+            heard, text = text, without_echo(text, own, e.get("since", 0), voice.stopped(), voice.hold)
+            if kind == "final" and text != heard:   # what was taken for its own voice, to check later
+                print(f"taken for its own voice: {heard!r} -> {text!r} (it said: {own!r})", flush=True)
             if quiet and not actions.STOP.fullmatch(actions.plain(text)):
                 if voice.speaking:
                     cut_in(text) if st["on"] else voice.stop()
