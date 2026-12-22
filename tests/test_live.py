@@ -5,6 +5,7 @@ app and shows a notification, so it runs only when asked:
 
 Quit Peregrine first: only one may run. PEREGRINE_LIVE_APP names the app it opens (otherwise that test is skipped)."""
 import os, subprocess, sys, time, unittest
+from concurrent.futures import ThreadPoolExecutor
 from peregrine import backends
 from peregrine.backends import contract
 from tests.test_contract import LinkChecks
@@ -32,6 +33,14 @@ class LiveTest(LinkChecks, unittest.TestCase):
             self.app.processEvents()
             time.sleep(0.01)
         return until()
+
+    def drive(self, verb, *args):
+        """Input from another thread, as the agent sends it, while our own window keeps responding: some text is
+        pasted, and the clipboard is put back soon after."""
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.desktop.run, verb, list(args), lambda: False)
+            self.assertTrue(self.spin(5, job.done))
+            job.result()                    # raises what run() raised
 
     def test_a_picture_of_the_size_it_says(self):
         from PySide6 import QtGui
@@ -66,11 +75,11 @@ class LiveTest(LinkChecks, unittest.TestCase):
             self.skipTest("the test's own window did not get the focus")
         for text in ("Peregrine types", "wörld ✓"):
             field.clear()
-            self.desktop.run("type", [text], lambda: False)
+            self.drive("type", text)
             self.spin(2, lambda: field.text() == text)
             self.assertEqual(field.text(), text)
-        self.desktop.run("press", ["ctrl+a" if backends.detect() != "mac" else "meta+a"], lambda: False)
-        self.desktop.run("press", ["backspace"], lambda: False)
+        self.drive("press", "ctrl+a" if backends.detect() != "mac" else "meta+a")
+        self.drive("press", "backspace")
         self.assertTrue(self.spin(2, lambda: field.text() == ""))
 
     def test_opening_an_app_and_finding_its_window(self):
