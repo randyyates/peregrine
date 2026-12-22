@@ -7,7 +7,8 @@ KEY_NAMES = frozenset(
     "escape backspace tab return ctrl shift alt space capslock home up pageup left right end down pagedown insert "
     "delete meta plus minus print".split() + [f"f{i}" for i in range(1, 13)] + list("1234567890-=qwertyuiop[]asdfghjkl;'`\\zxcvbnm,./"))
 # Other spellings. "meta" is the system's own key: Super on Linux, Command on a Mac, the Windows key.
-ALIASES = {"esc": "escape", "enter": "return", "control": "ctrl", "del": "delete", "super": "meta", "win": "meta", "cmd": "meta"}
+ALIASES = {"esc": "escape", "enter": "return", "control": "ctrl", "del": "delete", "super": "meta", "win": "meta", "cmd": "meta",
+           " ": "space", "\n": "return", "\t": "tab"}
 # Shortcuts the user can ask for by what they do; a backend's SHORTCUTS gives the keys for each.
 MEANINGS = ("new_tab", "next_tab", "previous_tab", "back", "zoom_in", "zoom_out", "undo", "redo", "copy", "paste", "save")
 # What the peregrine command can ask of the running Peregrine. The first three take one text.

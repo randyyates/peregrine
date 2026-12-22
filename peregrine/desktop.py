@@ -5,6 +5,7 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import Gio, GLib, Gst, GstVideo
 from . import actions
+from .backends.linux import keys
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
@@ -255,7 +256,7 @@ class Desktop:
 
     def run(self, verb, args, cancelled):
         if verb == "press":
-            self._chord(actions.chord(args[0]))
+            self._chord(keys.codes(actions.chord(args[0])))
         elif verb == "type":
             self._type(args[0], cancelled)
         elif verb == "open":
@@ -289,7 +290,7 @@ class Desktop:
                 self._button(BUTTONS["left"], False)
 
     def _type(self, text, cancelled):
-        strokes = actions.keystrokes(text)
+        strokes = keys.keystrokes(text)
         if strokes is None:                 # accents, emoji: paste through Klipper
             klipper = ("org.kde.klipper", "/klipper", "org.kde.klipper.klipper")
             old = self._call(*klipper, "getClipboardContents")[0]

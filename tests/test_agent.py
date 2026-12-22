@@ -408,9 +408,15 @@ class ActionsTest(unittest.TestCase):
             self.assertIsNone(actions.instant(said, lambda n: False), said)
 
     def test_keys(self):
-        self.assertEqual(actions.keystrokes("aA!"), [(30, False), (30, True), (2, True)])
-        self.assertIsNone(actions.keystrokes("é"))
-        self.assertEqual(actions.chord("ctrl++"), [29, 13])
+        self.assertEqual(actions.chord("ctrl++"), ["ctrl", "plus"])
+        self.assertEqual(actions.chord("Control+T"), ["ctrl", "t"])
+        self.assertEqual(actions.chord("cmd+space"), ["meta", "space"])
+        self.assertEqual(actions.chord("ctrl+ "), ["ctrl", "space"])
+        with self.assertRaisesRegex(ValueError, "unknown key 'nope' in ctrl\\+nope"):
+            actions.chord("ctrl+nope")
+        self.assertTrue(actions.risky("press", ["shift+del"]))
+        self.assertTrue(actions.risky("press", ["Shift+Delete"]))
+        self.assertFalse(actions.risky("press", ["shift+d"]))
 
     def test_compound_requests_go_to_the_model(self):
         app = lambda n: n == "firefox"
