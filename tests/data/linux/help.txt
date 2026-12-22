@@ -1,0 +1,26 @@
+Peregrine: talk, and it uses the computer.
+
+  peregrine              open the window (starts Peregrine if needed)
+  peregrine "request"    do one thing from the terminal, and wait for it
+  peregrine --listen     start or stop listening, like Meta+Space
+  peregrine --stop       stop the current task
+  peregrine --quit       shut Peregrine down
+  peregrine --clear-history    delete every saved conversation
+  peregrine --setup      set up speech now, in this terminal (otherwise done on first start)
+  peregrine --version
+
+Models are named vendor:model, for example claude:sonnet (your Claude
+subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
+  peregrine --models openai           list what a vendor offers
+  peregrine --set-key openai          save its API key in the desktop keyring
+  peregrine --use openai:ID           switch, now and from now on
+
+  peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
+                                      history=on|off (save conversations),
+                                      lock=on|off (whether the screen may lock while Peregrine runs),
+                                      sleep=on|off (stop listening after 2 minutes of quiet; off: keep listening),
+                                      wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
+                                      voice_name=bm_george, voice_speed=1.25
+
+Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
+task is scheduled, the computer does not sleep and the screen does not lock.

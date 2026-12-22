@@ -2,7 +2,7 @@
 
   peregrine              open the window (starts Peregrine if needed)
   peregrine "request"    do one thing from the terminal, and wait for it
-  peregrine --listen     start or stop listening, like Meta+Space
+  peregrine --listen     start or stop listening, like [[shortcut]]
   peregrine --stop       stop the current task
   peregrine --quit       shut Peregrine down
   peregrine --clear-history    delete every saved conversation
@@ -12,7 +12,7 @@
 Models are named vendor:model, for example claude:sonnet (your Claude
 subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
   peregrine --models openai           list what a vendor offers
-  peregrine --set-key openai          save its API key in the desktop keyring
+  peregrine --set-key openai          save its API key in [[keyring]]
   peregrine --use openai:ID           switch, now and from now on
 
   peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
@@ -26,9 +26,8 @@ Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and 
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
 import argparse, getpass, json, os, signal, subprocess, sys, threading, time
-from gi.repository import Gio, GLib
-from . import actions, keys, local, paths, planner, prepare, schedule
-from .desktop import BUS, OBJ, Desktop, register_shortcut
+from . import actions, backends, keys, local, paths, planner, prepare, schedule
+from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
 from .watcher import Reporter, Watcher
@@ -36,7 +35,6 @@ from .voice import NAME, WAKE, Interruption, Voice, murmur, phantom, stops, swit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
-META_SPACE = 0x10000000 | 0x20
 SLEEP_AFTER = 120                           # seconds without speech until the microphone closes
 REPLY_WITHIN = 15                           # the same, when it opened by itself for an answer to a report
 WARN = 10                                   # seconds of warning on the pill before it stops listening
@@ -53,10 +51,8 @@ class Speech:
         if self.p and self.p.poll() is None:
             return
         py = paths.PYTHON
-        site = subprocess.check_output([py, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
-        libs = ":".join(f"{site}/nvidia/{d}/lib" for d in ("cublas", "cudnn"))
-        self.p = subprocess.Popen([py, "-u", f"{ROOT}/peregrine/stt_worker.py"], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, text=True, env={**os.environ, "LD_LIBRARY_PATH": libs})
+        self.p = subprocess.Popen([py, "-u", f"{ROOT}/peregrine/stt_worker.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, env={**os.environ, **backends.load("audio").worker_env(py)})
         threading.Thread(target=self._read, args=(self.p,), daemon=True).start()
         if self.wait:
             self.tell(f"wait {self.wait}")
@@ -98,21 +94,7 @@ def parse_setting(text):
 
 
 # ---- the terminal side ----
-def session():
-    return Gio.bus_get_sync(Gio.BusType.SESSION)
-
-
-def running(bus):
-    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
-                         GLib.Variant("(s)", (BUS,)), None, 0, 3000, None).unpack()[0]
-
-
-def send(bus, method, *args):
-    bus.call_sync(BUS, OBJ, BUS, method, GLib.Variant("(s)", args) if args else None, None,
-                  Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
-
-
-def start_in_background(bus, *flags):
+def start_in_background(link, *flags):
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     if os.path.exists(LOG):
         os.unlink(LOG)                      # apps it launched earlier may still write to the old one
@@ -120,44 +102,46 @@ def start_in_background(bus, *flags):
         subprocess.Popen([f"{ROOT}/run-peregrine", "--serve", *flags], stdout=log, stderr=log,
                          stdin=subprocess.DEVNULL, start_new_session=True)
     end = time.monotonic() + 15
-    while not running(bus):
+    while not link.running():
         if time.monotonic() > end:
             sys.exit(f"Peregrine did not start. See {LOG}")
         time.sleep(0.1)
 
 
-def ask(bus, request):
+def ask(link, request):
     """Send a request and follow it on the terminal. Exit code 1 if it failed."""
-    loop, result = GLib.MainLoop(), {"code": 0}
+    result = {"code": 0}
 
-    def status(*a):
-        state, text = a[5].unpack()
+    def status(state, text):
         if state == "finished":
-            return loop.quit()
+            return True
         if state == "error":
             result["code"] = 1
         print({"thinking": "…", "acting": "→", "recording": "●", "error": "error:"}.get(state, " "), text, flush=True)
         if state == "confirm":
             answer = input("  yes/no: ") if sys.stdin.isatty() else "no"
-            send(bus, "Ask", answer.strip() or "no")
-        elif state == "idle":
-            loop.quit()
+            link.send("Ask", answer.strip() or "no")
+        return state == "idle"
 
-    bus.signal_subscribe(BUS, BUS, "Status", OBJ, None, 0, status)
-    bus.watch_name = Gio.bus_watch_name_on_connection(
-        bus, BUS, 0, None, lambda *_: (result.update(code=1), print("Peregrine quit"), loop.quit()))
-    send(bus, "Ask", request)
     try:
-        loop.run()
+        link.follow(status, lambda: (result.update(code=1), print("Peregrine quit")), lambda: link.send("Ask", request))
     except KeyboardInterrupt:
-        send(bus, "Stop")
+        link.send("Stop")
         result["code"] = 130
     return result["code"]
 
 
+def words():
+    """What this system calls things, for the help. A system without a backend still gets its help."""
+    try:
+        return backends.load("system").FACTS
+    except backends.Missing:
+        return {**dict.fromkeys(contract.FACT_KEYS, ""), "shortcut": "the shortcut", "keyring": "the keyring"}
+
+
 def main():
     paths.user_path()                       # before anything runs claude or uv, or a script that does
-    ap = argparse.ArgumentParser(prog="peregrine", description=__doc__,
+    ap = argparse.ArgumentParser(prog="peregrine", description=contract.fill(__doc__, words()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("request", nargs="?")
     ap.add_argument("--listen", action="store_true")
@@ -178,8 +162,12 @@ def main():
             return prepare.run()
         except RuntimeError as e:
             sys.exit(str(e))
-    bus = session()
-    up = running(bus)
+    try:
+        desk = backends.load("desktop")
+    except backends.Missing as e:
+        sys.exit(str(e))
+    link = desk.Link()
+    up = link.running()
     try:
         if a.models:
             return print("\n".join(planner.list_models(a.models)))
@@ -191,7 +179,7 @@ def main():
         if a.set:
             name, value = parse_setting(a.set)
             if up:
-                send(bus, "Set", a.set)
+                link.send("Set", a.set)
             else:
                 keys.save(**{name: value})
             return print(f"{name} is now {a.set.partition('=')[2]}")
@@ -201,13 +189,13 @@ def main():
                 planner.endpoint(vendor)
             keys.save(model=a.use)
             if up:
-                send(bus, "Use", a.use)
+                link.send("Use", a.use)
             return print(f"Using {a.use}")
-    except (ValueError, RuntimeError, OSError, GLib.Error) as e:
+    except (ValueError, RuntimeError, OSError, *desk.ERRORS) as e:
         sys.exit(str(e))
     if a.clear_history:
         if up:
-            send(bus, "ClearHistory")
+            link.send("ClearHistory")
         else:
             History().clear()
             if os.path.exists(LOG):
@@ -216,16 +204,16 @@ def main():
     if a.serve:
         return sys.exit("Peregrine is already running") if up else serve(a)
     if a.stop or a.quit:
-        return send(bus, "Stop" if a.stop else "Quit") if up else print("Peregrine is not running")
+        return link.send("Stop" if a.stop else "Quit") if up else print("Peregrine is not running")
     if not up:
         if a.request is None and not a.listen:
-            return start_in_background(bus, "--window")
-        start_in_background(bus)
+            return start_in_background(link, "--window")
+        start_in_background(link)
     if a.request is not None:
         if not a.request.strip():
             sys.exit("the request is empty")
-        return sys.exit(ask(bus, a.request))
-    send(bus, "Toggle" if a.listen else "Window")
+        return sys.exit(ask(link, a.request))
+    link.send("Toggle" if a.listen else "Window")
 
 
 # ---- the desktop side ----
@@ -267,16 +255,13 @@ class Stamped:
 
 def serve(a):
     sys.stdout, sys.stderr = Stamped(sys.stdout), Stamped(sys.stderr)
-    os.environ["QT_NO_GLIB"] = "1"          # GLib runs in its own thread below
+    desk = backends.load("desktop")
+    app = desk.application()                # before Qt is loaded here: a backend may have to prepare for that
     from PySide6 import QtCore, QtWidgets
     from .agent import Agent
     from .gui import Overlay, Pill, Subtitles, Tray, Window, icon
-    # X11 (XWayland) lets the pill sit on top without ever taking the focus.
-    app = QtWidgets.QApplication(["peregrine", "-platform", "xcb"])
-    del os.environ["QT_NO_GLIB"]            # apps we launch must not inherit it
     app.setApplicationName("peregrine")
     app.setApplicationDisplayName("Peregrine")
-    app.setDesktopFileName("peregrine")
     app.setWindowIcon(icon())
     app.setQuitOnLastWindowClosed(False)
 
@@ -670,9 +655,8 @@ def serve(a):
         elif kind == "final":
             request(text, early=early)
 
-    loop = GLib.MainLoop()
-    threading.Thread(target=loop.run, daemon=True).start()
-    desktop = Desktop({"Ask": run(request), "Toggle": run(toggle), "Use": run(use), "Set": run(setting),
+    desk.start()
+    desktop = desk.Desktop({"Ask": run(request), "Toggle": run(toggle), "Use": run(use), "Set": run(setting),
                        "Stop": run(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": run(clear_history),
                        "Quit": lambda: st.update(quit=True), "takeover": run(lambda: agent.takeover())})
     try:
@@ -707,7 +691,7 @@ def serve(a):
     st["speech"] = prepare.ready()
     if st["speech"]:
         speak_and_hear()
-    register_shortcut(desktop.bus, META_SPACE, "Start or stop listening", run(toggle))
+    desk.register_shortcut(desktop, "Start or stop listening", run(toggle))
 
     earlier = history.last(SHOWN)
     pill, subtitles = Pill(app, COLORS), Subtitles(app)
@@ -766,7 +750,7 @@ def serve(a):
                 run(grow)()
             if pill.isVisible() and now - st["used"] > 8:
                 pill.hide()
-            if desktop.session and now - st["used"] > 60:
+            if desktop.connected and now - st["used"] > 60:
                 desktop.close()             # typed requests must not leave the screen shared
 
     timer = QtCore.QTimer()

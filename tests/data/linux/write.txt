@@ -1,0 +1,20 @@
+You write teaching guides for Peregrine, a voice assistant that teaches one learner at a time on a computer. It speaks, draws on a board (text, boxes, arrows, plots of formulas, numbered steps, ticks and crosses) and can use the apps on the computer to demonstrate. Write the guide for the subject you are given, in Markdown, about 600 to 1000 words:
+
+# <Subject>
+One line: what this guide covers.
+## How to teach it
+The approach that works best for this subject, and the teacher's manner.
+## Start by finding out
+Two or three questions that place the learner's level, then where to begin for each answer.
+## Path
+The topics in order, each with its key idea in one line and one concrete example worth showing.
+## Common mistakes
+The misconceptions learners really have, and how to correct each.
+## Showing it
+What to draw on the board, and which apps on a Linux computer demonstrate it well (only common, free ones).
+## Checking understanding
+Short questions or tasks to ask, from easy to hard.
+## Sources
+Where to check facts that must be exact, such as standard textbooks or official documentation.
+
+Be accurate. Leave out anything you are unsure of rather than guess. Reply with the Markdown only.

@@ -7,6 +7,9 @@ is the end of one played before, from one of its words on, is played from that v
 """
 import collections, difflib, json, os, queue, re, subprocess, sys, threading, time
 import numpy as np
+import backends                         # beside this file
+
+audio = backends.load("audio")
 
 FILES = os.path.expanduser("~/.local/share/peregrine/voices/")
 jobs, player, lock, turn = queue.Queue(), None, threading.Lock(), 0
@@ -53,8 +56,7 @@ def hush(p=None):
 
 
 def play():
-    return subprocess.Popen(["pacat", "--raw", "--rate=24000", "--channels=1", "--format=s16le",
-                             "--latency-msec=40", "--client-name=Peregrine"], stdin=subprocess.PIPE)
+    return audio.play(24000)
 
 
 def emit(ev, **kw):
@@ -181,7 +183,7 @@ def main():
     from kokoro_onnx import Kokoro
     ort.set_default_logger_severity(3)
     ort.preload_dlls()                  # CUDA from the venv; without a GPU it runs on the CPU, ten times slower
-    session = timed_session(FILES + "kokoro-v1.0.onnx", ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    session = timed_session(FILES + "kokoro-v1.0.onnx", audio.tts_providers())
     kokoro = Kokoro.from_session(session, FILES + "voices-v1.0.bin")
     for text in ("Ready.", "Good evening. Everything is ready.", "Everything is in order, and I am at your service whenever you need me."):
         kokoro.create(text, voice="bm_george", lang="en-gb")

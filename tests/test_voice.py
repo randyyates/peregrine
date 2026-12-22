@@ -1,4 +1,5 @@
-import os, time, unittest
+import os, subprocess, sys, time, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine.app import parse_setting
 from peregrine import actions
 from peregrine.voice import LAG, PREROLL, TAIL, WAKE, Interruption, Voice, is_echo, murmur, phantom, stops, strip_echo, switch, without_echo
@@ -169,6 +170,18 @@ class VoiceTest(unittest.TestCase):
             self.assertAlmostEqual(actions.patience("Is the kettle on?", normal), normal)
             self.assertAlmostEqual(actions.patience("Then you have to walk to", normal), normal + actions.LONGER)
             self.assertAlmostEqual(actions.patience("Yes.", normal), min(actions.QUICK, normal))
+
+    def test_the_workers_start_as_scripts(self):
+        """As the app starts them: from inside peregrine/, where they must find the backend and Python's own modules."""
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "peregrine")
+        for worker, call in (("stt_worker", "print(w.audio.microphone())"), ("tts_worker", "print(w.audio.tts_providers())")):
+            code = (f"import sys; sys.path.insert(0, {folder!r}); "       # where Python puts a script's own folder
+                    f"import {worker} as w, platform; platform.system(); " + call)
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd="/", env={**os.environ, "PEREGRINE_BACKEND": "fake"})
+            if "No module named 'numpy'" in out.stderr:
+                self.skipTest("this Python has no numpy; the workers' own Python does")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("fake" if worker == "stt_worker" else "CPUExecutionProvider", out.stdout)
 
     def test_the_speech_worker_takes_the_wait(self):
         import sys

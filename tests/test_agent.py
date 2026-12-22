@@ -1,26 +1,13 @@
+import os
 import json, threading, time, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions
 from peregrine.agent import Agent
+from peregrine.backends.fake.desktop import Desktop
+
+FakeDesktop = lambda: Desktop({})
 
 json_quote = json.dumps
-
-
-class FakeDesktop:
-    jpeg = b"x"
-    def __init__(self): self.ran = []
-    def connect(self): pass
-    def find_app(self, n): return n in ("firefox", "kate")
-    def run(self, verb, args, cancelled): self.ran.append((verb, *args))
-    def settle(self, cancelled): pass
-    def watch_pointer(self, on): pass
-    def place(self): return {"origin": (0, 0), "size": (2560, 1440), "frame": (1536, 864)}
-    def watch(self, seconds, area, cancelled):
-        self.watched = seconds, *area
-        while getattr(self, "slow", False) and not cancelled():
-            time.sleep(0.005)
-        if area == (9, 9, 9, 9):
-            raise ValueError("not a part of the screen")
-        return [] if cancelled() else [(0.0, b"a"), (0.5, None), (1.0, b"b")]
 
 
 class FakePlanner:
@@ -425,9 +412,32 @@ class ActionsTest(unittest.TestCase):
             self.assertIsNone(actions.instant(said, lambda n: False), said)
 
     def test_keys(self):
-        self.assertEqual(actions.keystrokes("aA!"), [(30, False), (30, True), (2, True)])
-        self.assertIsNone(actions.keystrokes("é"))
-        self.assertEqual(actions.chord("ctrl++"), [29, 13])
+        self.assertEqual(actions.chord("ctrl++"), ["ctrl", "plus"])
+        self.assertEqual(actions.chord("Control+T"), ["ctrl", "t"])
+        self.assertEqual(actions.chord("cmd+space"), ["meta", "space"])
+        self.assertEqual(actions.chord("ctrl+ "), ["ctrl", "space"])
+        with self.assertRaisesRegex(ValueError, "unknown key 'nope' in ctrl\\+nope"):
+            actions.chord("ctrl+nope")
+        self.assertTrue(actions.risky("press", ["shift+del"]))
+        self.assertTrue(actions.risky("press", ["Shift+Delete"]))
+        self.assertFalse(actions.risky("press", ["shift+d"]))
+
+    def test_shortcuts_by_meaning(self):
+        no, keys = lambda n: False, {"new_tab": "meta+t", "back": "meta+[", "redo": "meta+shift+z", "zoom_in": "meta+="}
+        self.assertEqual(actions.instant("new tab", no, keys), ["press meta+t"])
+        self.assertEqual(actions.instant("go back", no, keys), ["press meta+["])
+        self.assertEqual(actions.instant("redo that", no, keys), ["press meta+shift+z"])
+        self.assertEqual(actions.instant("zoom in", no, keys), ["press meta+="])
+        self.assertEqual(actions.instant("new tab", no), ["press ?"])       # only whether it is one matters
+        self.assertEqual(actions.patience("new tab"), actions.QUICK)
+
+    def test_the_agent_uses_the_desktops_shortcuts(self):
+        d, p = FakeDesktop(), FakePlanner()
+        a = Agent(d, p, lambda *s: None)
+        a.final("New tab.")
+        until(lambda: d.ran)
+        self.assertEqual(d.ran, [("press", d.shortcuts["new_tab"])])
+        self.assertEqual(p.asked, [])
 
     def test_compound_requests_go_to_the_model(self):
         app = lambda n: n == "firefox"

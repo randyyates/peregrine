@@ -1,4 +1,5 @@
 import os, stat, tempfile, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import planner
 from peregrine.app import parse_setting
 from peregrine.agent import Agent

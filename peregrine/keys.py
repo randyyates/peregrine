@@ -1,29 +1,18 @@
-"""API keys in the desktop keyring (KWallet or GNOME Keyring), settings in a file."""
+"""API keys in the system's keyring, settings in a file."""
 import json, os
+from . import backends
 
 CONFIG = os.path.expanduser("~/.config/peregrine/config.json")
-
-
-def _secret():
-    import gi
-    gi.require_version("Secret", "1")
-    from gi.repository import Secret
-    return Secret, Secret.Schema.new("io.github.peregrine", Secret.SchemaFlags.NONE,
-                                     {"vendor": Secret.SchemaAttributeType.STRING})
 
 
 def get_key(vendor, env):
     if os.environ.get(env):
         return os.environ[env]
-    Secret, schema = _secret()
-    return Secret.password_lookup_sync(schema, {"vendor": vendor}, None)
+    return backends.load("system").secret_get(vendor)
 
 
 def set_key(vendor, key):
-    Secret, schema = _secret()
-    if not key:
-        return Secret.password_clear_sync(schema, {"vendor": vendor}, None)
-    Secret.password_store_sync(schema, {"vendor": vendor}, Secret.COLLECTION_DEFAULT, f"Peregrine: {vendor}", key, None)
+    backends.load("system").secret_set(vendor, key)
 
 
 DEFAULTS = {"model": "claude:sonnet", "voice": True, "subtitles": True, "wake": False, "history": True, "lock": True, "sleep": True, "wait": 1100,

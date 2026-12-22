@@ -11,12 +11,12 @@ the sound in a text began, on the clock that all programs share (time.monotonic)
 """
 import json, os, subprocess, sys, threading, time
 import numpy as np
-import actions                          # beside this file
+import actions, backends                # beside this file
 
 RATE, HOP = 16000, 1600                 # 100 ms steps
 MAYBE = 0.25                            # seconds of silence
 WINDOW = 25                             # steps of sound in a partial text
-MODEL = os.environ.get("PEREGRINE_STT", "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
+audio = backends.load("audio")
 listening, partials, cut = threading.Event(), threading.Event(), threading.Event()
 wait = [actions.NORMAL]                             # seconds: see actions.patience
 lock, rec, mic = threading.Lock(), None, None       # the recorder and the microphone it was started on
@@ -25,15 +25,6 @@ moved = threading.Event()                           # the default microphone is 
 
 def emit(ev, **kw):
     print(json.dumps({"ev": ev, **kw}), flush=True)
-
-
-def source():
-    name = os.environ.get("PEREGRINE_MIC") or subprocess.check_output(["pactl", "get-default-source"], text=True).strip()
-    for line in subprocess.check_output(["pactl", "list", "short", "sources"], text=True).splitlines():
-        f = line.split("\t")
-        if f[1] == name:
-            return name, int(f[3].split()[1].rstrip("ch"))
-    return name, 1
 
 
 def command(line):
@@ -50,26 +41,14 @@ def stdin_loop():
     os._exit(0)                         # the app went away
 
 
-def follow():
-    """Notice when another microphone becomes the default, or the current one is unplugged."""
-    while True:
-        sub = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True,
-                               env={**os.environ, "LC_ALL": "C"})
-        for line in sub.stdout:
-            if "on server" in line or "on source #" in line:    # others include our own pactl calls
-                check()
-        sub.wait()
-        time.sleep(1)                   # the sound server restarted
-
-
 def check():
     with lock:
         if not rec:
             return
         try:
-            if source() == mic:
+            if audio.microphone() == mic:
                 return moved.clear()    # changed back before we switched
-            names = subprocess.check_output(["pactl", "list", "short", "sources"], text=True)
+            names = audio.microphones()
         except (subprocess.CalledProcessError, IndexError, ValueError):
             return
         moved.set()                     # listen() switches once the sentence is over
@@ -81,11 +60,15 @@ def main():
     global rec, mic
     from faster_whisper import WhisperModel
     from faster_whisper.vad import get_vad_model
-    try:
-        model = WhisperModel(MODEL, device="cuda", compute_type="float16")
-    except Exception as e:
-        emit("error", text=f"GPU speech failed ({e}); using the CPU")
-        model = WhisperModel("Systran/faster-whisper-small.en", device="cpu", compute_type="int8")
+    choices = audio.stt_models()
+    for name, device, kind in choices:
+        try:
+            model = WhisperModel(name, device=device, compute_type=kind)
+            break
+        except Exception as e:
+            if (name, device, kind) == choices[-1]:
+                raise
+            emit("error", text=f"GPU speech failed ({e}); using the CPU")
     vad = get_vad_model()
 
     def transcribe(audio):
@@ -95,21 +78,21 @@ def main():
 
     transcribe(np.zeros(RATE, np.float32))
     threading.Thread(target=stdin_loop, daemon=True).start()
-    threading.Thread(target=follow, daemon=True).start()
+    threading.Thread(target=audio.follow, args=(check,), daemon=True).start()
     emit("ready")
     while True:
         listening.wait()
         with lock:
             moved.clear()
             try:
-                new = source()
+                new = audio.microphone()
             except (subprocess.CalledProcessError, IndexError, ValueError):
                 new = None              # the sound server is restarting
             if new:
                 if mic and new != mic:
                     emit("mic", name=new[0])
                 mic, (name, ch) = new, new
-                rec = record(name, ch)
+                rec = audio.record(name, ch, RATE)
         if not new:
             time.sleep(1)
             continue
@@ -120,12 +103,6 @@ def main():
                 rec.kill()
                 rec.wait()
                 rec = None
-
-
-def record(name, ch):
-    return subprocess.Popen(["parec", "-d", name, "--raw", f"--rate={RATE}", f"--channels={ch}",
-                             "--format=s16le", "--latency-msec=30", "--no-remix", "--no-remap"],
-                            stdout=subprocess.PIPE)
 
 
 def listen(pipe, ch, vad, transcribe):

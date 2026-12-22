@@ -1,5 +1,6 @@
 import json, os, stat, subprocess, sys, tempfile, time, unittest
-from peregrine import actions
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
+from peregrine import actions, backends, keys
 from peregrine.watcher import EVERY, LIFE, MOST, NOVA_EVERY, PROMPT, Build, Claude, Nova, Reporter, Watcher, event
 from tests import test_agent
 from tests.test_agent import until
@@ -166,7 +167,15 @@ class NovaTest(Base):
             self.w.add("nova", "")
 
 
+@unittest.skipUnless(os.path.isdir(os.path.join(os.path.dirname(backends.__file__), backends.detect())),
+                     f"Peregrine does not run on {backends.detect()} yet")
 class BuildTest(Base):
+    """Against real programs, through this system's own backend."""
+    def build(self):
+        b = Build(backends.load("system", backends.detect()))
+        self.addCleanup(lambda: [b.holds.let_go(key) for key in list(b.held)])
+        return b
+
     def program(self, code, mark):
         log = open(f"{self.home}/{mark}.log", "w")
         self.addCleanup(log.close)
@@ -179,7 +188,7 @@ class BuildTest(Base):
     def test_how_it_ended(self):
         for code, how in (("", "has finished without errors"), ("sys.exit(3)", "has failed"), ("import os; os.kill(os.getpid(), 9)", "has failed")):
             p = self.program(code, "buildmark")
-            w = self.watcher(build=Build())
+            w = self.watcher(build=self.build())
             w.add("build", "buildmark")
             self.assertEqual(self.look(w, 3), [])
             p.stdin.close()
@@ -189,17 +198,16 @@ class BuildTest(Base):
 
     def test_after_a_restart_it_may_not_know(self):
         p = self.program("", "againmark")
-        self.watcher(build=Build()).add("build", "againmark")
+        self.watcher(build=self.build()).add("build", "againmark")
         p.stdin.close()
         p.wait()
-        w = self.watcher(build=Build())
+        w = self.watcher(build=self.build())
         self.assertEqual(self.look(w), [("Againmark has ended, but I can't tell whether it worked.", False)])
 
     def test_which_program(self):
         self.program("", "twinmark one")
         self.program("", "twinmark two")
-        b = Build()
-        self.addCleanup(lambda: [os.close(fd) for fd in b.held.values()])
+        b = self.build()
         with self.assertRaisesRegex(ValueError, "several"):
             b.find("twinmark", False)
         with self.assertRaisesRegex(ValueError, "no running"):
@@ -211,13 +219,89 @@ class BuildTest(Base):
     def test_the_outermost_of_several_that_fit(self):
         p = subprocess.Popen(["sh", "-c", "sleep 61.25; exit 4"])
         until(lambda: subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True).stdout)
-        b = Build()
+        b = self.build()
         found = b.find("sleep 61.25", False)
         self.assertEqual(found["id"].split()[0], str(p.pid))
         subprocess.run(["pkill", "-P", str(p.pid)])
         p.wait()
-        self.assertEqual(b._state(found["id"]), "ended 4")
+        self.assertEqual(b.holds.state(found["id"]), "ended 4")
         b.let_go(found)
+
+
+class FakeBuildTest(Base):
+    """The same watching, with a list of programs the test makes up: runs on any system."""
+    def setUp(self):
+        super().setUp()
+        self.system = backends.load("system", "fake")
+        self.system.reset()
+        self.addCleanup(self.system.reset)
+
+    def program(self, pid, line, parent=1):
+        self.system.TABLE[pid] = (parent, f"s{pid}", line.split())
+
+    def end(self, pid, how):
+        del self.system.TABLE[pid]
+        self.system.ENDED[f"{pid} s{pid}"] = how
+
+    def test_how_it_ended(self):
+        for how, said in (("ended 0", "has finished without errors"), ("ended 2", "has failed"),
+                          ("ended", "has ended, but I can't tell whether it worked")):
+            self.program(70, "make garden")
+            with open(self.home + "/build.log", "w") as f:
+                f.write("\x1b[31mlast words\x1b[0m\n")
+            self.system.LOGS[70] = f.name
+            w = self.watcher(build=Build(self.system))
+            self.assertEqual(w.add("build", "make garden"), "make garden")
+            self.assertEqual(self.look(w, 3), [])
+            self.end(70, how)
+            self.assertEqual(self.look(w), [(f"Make garden {said}.", False)])
+            self.assertEqual((self.events[0]["detail"], w.labels(), w.sources["build"].held), ("last words", [], set()))
+            self.system.reset()
+
+    def test_which_program(self):
+        self.program(71, "cmake --build one")
+        self.program(72, "cmake --build two")
+        b = Build(self.system)
+        with self.assertRaisesRegex(ValueError, "several programs fit; use more of the words of one: cmake --build (one; cmake --build two|two; cmake --build one)$"):
+            b.find("cmake", False)
+        with self.assertRaisesRegex(ValueError, "no running program has those words in its command line"):
+            b.find("ninja", False)
+        self.assertEqual(b.find("build two", False), {"label": "build two", "id": "72 s72", "state": "running", "log": ""})
+        with self.assertRaisesRegex(ValueError, "name the program by words from its command line"):
+            b.find("", False)
+
+    def test_the_outermost_of_several_that_fit(self):
+        self.program(80, "sh -c make all")
+        self.program(81, "make all", parent=80)
+        self.program(82, "make all -C sub", parent=81)
+        self.system.LOGS[82] = "/tmp/sub.log"
+        self.assertEqual(Build(self.system).find("make all", False)["id"], "80 s80")
+
+    def test_its_own_and_claudes_programs_are_not_builds(self):
+        self.program(os.getpid(), "python -m unittest watchword")
+        self.program(90, "/usr/local/bin/claude --resume watchword")
+        self.program(91, "python3 -c from peregrine.app import main; main() watchword")
+        with self.assertRaisesRegex(ValueError, "no running program"):
+            Build(self.system).find("watchword", False)
+
+
+class KeyringTest(unittest.TestCase):
+    def setUp(self):
+        self.system = backends.load("system")
+        self.system.reset()
+        self.addCleanup(self.system.reset)
+
+    def test_keys_are_kept_by_the_backend(self):
+        keys.set_key("acme", "k-1")
+        self.assertEqual((self.system.SECRETS, keys.get_key("acme", "PEREGRINE_NO_SUCH_VARIABLE")), ({"acme": "k-1"}, "k-1"))
+        keys.set_key("acme", "")
+        self.assertIsNone(keys.get_key("acme", "PEREGRINE_NO_SUCH_VARIABLE"))
+
+    def test_the_environment_comes_first(self):
+        keys.set_key("acme", "k-1")
+        os.environ["PEREGRINE_TEST_KEY"] = "from-env"
+        self.addCleanup(os.environ.pop, "PEREGRINE_TEST_KEY")
+        self.assertEqual(keys.get_key("acme", "PEREGRINE_TEST_KEY"), "from-env")
 
 
 class Fake:

@@ -1,11 +1,9 @@
 """Sets up what Peregrine needs beside its own code, the first time it starts: the speech libraries (about 4 GB,
 with CUDA, in paths.VENV) and the voice (about 350 MB, in paths.VOICES). Run again, it does only what is missing."""
 import os, shutil, subprocess, urllib.request
-from . import paths
+from . import backends, paths
 
 PYTHON_VERSION = "3.13"                     # the speech libraries have no builds for the system's newer Python yet
-PACKAGES = ["faster-whisper", "kokoro-onnx", "nvidia-cublas-cu12", "nvidia-cudnn-cu12", "nvidia-cuda-runtime-cu12",
-            "nvidia-cufft-cu12"]
 VOICE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 VOICE_FILES = ["kokoro-v1.0.onnx", "voices-v1.0.bin"]
 MARK = ".peregrine-ready"                   # written when the libraries are complete
@@ -37,18 +35,17 @@ def uv():
                        "curl -LsSf https://astral.sh/uv/install.sh | sh")
 
 
-def run(say=print, venv=None, folder=None, command=None):
-    """Set up what is missing. say(text) reports each step. Raises RuntimeError, in words for the user."""
+def run(say=print, venv=None, folder=None, command=None, audio=None):
+    """Set up what is missing. say(text) reports each step. Raises RuntimeError, in words for the user.
+    audio: the backend's audio part, which knows what this system's speech needs."""
     venv, folder = venv or paths.VENV, folder or paths.VOICES
     if not libraries_ready(venv):
         u = command or uv()
         python = os.path.join(venv, "bin", "python")
         steps = [(f"Setting up speech (1 of 4): Python {PYTHON_VERSION}", [u, "venv", "--clear", "--python", PYTHON_VERSION,
                                                                          "--system-site-packages", venv]),
-                 ("Setting up speech (2 of 4): downloading the libraries, about 4 GB. This takes a while",
-                  [u, "pip", "install", "--python", python, *PACKAGES]),
-                 ("Setting up speech (3 of 4): the GPU build of ONNX Runtime", [u, "pip", "uninstall", "--python", python, "onnxruntime"]),
-                 (None, [u, "pip", "install", "--reinstall", "--python", python, "onnxruntime-gpu"])]
+                 *((text, [u, "pip", *(python if word == "{python}" else word for word in words)])
+                   for words, text in (audio or backends.load("audio")).speech_packages())]
         for text, argv in steps:
             if text:
                 say(text)

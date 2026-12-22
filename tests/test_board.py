@@ -1,6 +1,7 @@
 import math, os, tempfile, time, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtWidgets
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions, board
 from peregrine.lessons import Lessons, title
 from tests import test_agent

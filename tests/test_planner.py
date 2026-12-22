@@ -1,5 +1,7 @@
+import os
 import json, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions, planner
 
 
