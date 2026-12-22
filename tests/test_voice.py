@@ -1,4 +1,5 @@
 import os, time, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine.app import parse_setting
 from peregrine import actions
 from peregrine.voice import LAG, PREROLL, TAIL, WAKE, Interruption, Voice, is_echo, murmur, phantom, stops, strip_echo, switch, without_echo

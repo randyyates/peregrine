@@ -1,11 +1,11 @@
-"""Screen frames and input through the desktop portal, windows through KWin."""
+"""Screen frames and input through the desktop portal, windows through KWin, the peregrine command over D-Bus."""
 import json, os, secrets, subprocess, tempfile, threading, time
 import gi
 gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import Gio, GLib, Gst, GstVideo
-from . import actions
-from .backends.linux import keys
+from ... import actions
+from . import keys, system
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
@@ -24,7 +24,9 @@ SERVICE = f"""<node><interface name="{BUS}">
 <signal name="Status"><arg type="s"/><arg type="s"/></signal>
 </interface></node>"""
 BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
+META_SPACE = 0x10000000 | 0x20
 V = GLib.Variant
+ERRORS = (GLib.Error,)
 
 
 def parent(pid):
@@ -36,6 +38,8 @@ def parent(pid):
 
 
 class Desktop:
+    shortcuts = system.SHORTCUTS
+
     def __init__(self, handlers):
         """handlers: {"Ask": fn(text), "Toggle": fn(), "Stop": fn(), "Quit": fn(), "takeover": fn()}"""
         self.bus, self.handlers = Gio.bus_get_sync(Gio.BusType.SESSION), handlers
@@ -69,6 +73,10 @@ class Desktop:
 
     def status(self, state, text):
         self.bus.emit_signal(None, OBJ, BUS, "Status", V("(ss)", (state, text)))
+
+    @property
+    def connected(self):
+        return bool(self.session)
 
     # ---- portal session: one approval covers the screen, mouse and keyboard ----
     def _request(self, iface, method, sig, args, options, timeout=300):
@@ -442,8 +450,9 @@ class Desktop:
             self.handlers["takeover"]()
 
 
-def register_shortcut(bus, keys, label, on_press):
-    """A global shortcut through KDE's own service; change it in System Settings."""
+def register_shortcut(desktop, label, on_press):
+    """A global shortcut (Meta+Space) through KDE's own service; change it in System Settings."""
+    bus, keys = desktop.bus, META_SPACE
     action = ["peregrine", "toggle", "Peregrine", label]
     args = ("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel")
     call = lambda m, v: bus.call_sync(*args, m, v, None, 0, 5000, None).unpack()
@@ -452,3 +461,44 @@ def register_shortcut(bus, keys, label, on_press):
     path = call("getComponent", V("(s)", ("peregrine",)))[0]
     bus.signal_subscribe("org.kde.kglobalaccel", "org.kde.kglobalaccel.Component", "globalShortcutPressed", path,
                          None, 0, lambda *a: on_press())
+
+
+class Link:
+    """The peregrine command's side of the D-Bus service that Desktop offers."""
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def running(self):
+        return self.bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                                  V("(s)", (BUS,)), None, 0, 3000, None).unpack()[0]
+
+    def send(self, method, *args):
+        self.bus.call_sync(BUS, OBJ, BUS, method, V("(s)", args) if args else None, None,
+                           Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
+
+    def follow(self, on_status, on_gone, begin):
+        loop = GLib.MainLoop()
+        self.bus.signal_subscribe(BUS, BUS, "Status", OBJ, None, 0,
+                                  lambda *a: loop.quit() if on_status(*a[5].unpack()) else None)
+        self.watch_name = Gio.bus_watch_name_on_connection(self.bus, BUS, 0, None, lambda *_: (on_gone(), loop.quit()))
+        begin()
+        loop.run()
+
+
+def start():
+    """GLib's loop, which D-Bus and GStreamer need, in a thread of its own beside Qt's."""
+    threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+
+
+def application():
+    from PySide6 import QtWidgets
+    os.environ["QT_NO_GLIB"] = "1"          # GLib runs in its own thread: see start()
+    # X11 (XWayland) lets the pill sit on top without ever taking the focus.
+    app = QtWidgets.QApplication(["peregrine", "-platform", "xcb"])
+    del os.environ["QT_NO_GLIB"]            # apps we launch must not inherit it
+    app.setDesktopFileName("peregrine")
+    return app
+
+
+def prepare_window(widget, kind):
+    pass                                    # Qt's flags are enough on X11

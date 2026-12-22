@@ -1,7 +1,7 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
 import math, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
-from . import actions
+from . import actions, backends
 from .board import curve, samples, scale_for
 
 T = QtCore.Qt
@@ -19,6 +19,7 @@ class Pill(QtWidgets.QWidget):
     def __init__(self, app, colors):
         super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
                          T.BypassWindowManagerHint | T.WindowTransparentForInput | T.WindowDoesNotAcceptFocus)
+        backends.load("desktop").prepare_window(self, "pill")
         self.setAttribute(T.WA_TranslucentBackground)
         self.setAttribute(T.WA_ShowWithoutActivating)
         self.app, self.colors, self.state, self.text = app, colors, "off", ""
@@ -57,6 +58,7 @@ class Subtitles(QtWidgets.QWidget):
     def __init__(self, app):
         super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
                          T.BypassWindowManagerHint | T.WindowTransparentForInput | T.WindowDoesNotAcceptFocus)
+        backends.load("desktop").prepare_window(self, "subtitles")
         self.setAttribute(T.WA_TranslucentBackground)
         self.setAttribute(T.WA_ShowWithoutActivating)
         self.app, self.text = app, ""
@@ -103,6 +105,7 @@ class Pane(QtWidgets.QWidget):
     def __init__(self, overlay):
         super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
                          T.BypassWindowManagerHint | T.WindowTransparentForInput | T.WindowDoesNotAcceptFocus)
+        backends.load("desktop").prepare_window(self, "overlay")
         self.setAttribute(T.WA_TranslucentBackground)
         self.setAttribute(T.WA_ShowWithoutActivating)
         self.overlay = overlay
@@ -119,6 +122,7 @@ class Badge(QtWidgets.QWidget):
     def __init__(self, overlay):
         super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
                          T.BypassWindowManagerHint | T.WindowDoesNotAcceptFocus)
+        backends.load("desktop").prepare_window(self, "sign")
         self.setAttribute(T.WA_TranslucentBackground)
         self.setAttribute(T.WA_ShowWithoutActivating)
         self.overlay, self.text, self.grab_at = overlay, "", None
@@ -182,6 +186,7 @@ class BoardPane(QtWidgets.QWidget):
     def __init__(self):
         super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
                          T.BypassWindowManagerHint | T.WindowDoesNotAcceptFocus)
+        backends.load("desktop").prepare_window(self, "board")
         self.setAttribute(T.WA_ShowWithoutActivating)
         self.setToolTip("Peregrine's board. Say “put the board aside” or “close the board”")
 

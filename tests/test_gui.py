@@ -1,6 +1,7 @@
 import os, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtWidgets
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import keys
 from peregrine.gui import Overlay, Window, on_desktop, region_name, scale_for
 from tests.test_agent import AgentTest, until

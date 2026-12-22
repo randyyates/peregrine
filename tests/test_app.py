@@ -1,0 +1,117 @@
+"""The peregrine command, against a backend that keeps everything in memory."""
+import contextlib, io, os, subprocess, sys, threading, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
+from peregrine import app, backends
+from peregrine.backends import contract
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def command(*args, backend="fake"):
+    """Run the command in a process of its own: (exit code, what it printed, what it complained of)."""
+    out = subprocess.run([sys.executable, "-c", "from peregrine.app import main; main()", *args], cwd=ROOT,
+                         capture_output=True, text=True, stdin=subprocess.DEVNULL, env={**os.environ, "PEREGRINE_BACKEND": backend})
+    return out.returncode, out.stdout, out.stderr
+
+
+class NoBackendTest(unittest.TestCase):
+    def test_version_and_help_need_no_backend(self):
+        code, out, _ = command("--version", backend="nosuch")
+        self.assertEqual((code, out.startswith("peregrine ")), (0, True))
+        code, out, _ = command("--help", backend="nosuch")
+        self.assertEqual(code, 0)
+        self.assertNotIn("[[", out)
+
+    def test_anything_else_says_why_not(self):
+        code, _, err = command("--quit", backend="nosuch")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(err.strip(), "Peregrine does not run on nosuch yet")
+
+    def test_help_is_in_the_backends_words(self):
+        _, out, _ = command("--help")
+        self.assertIn("like F12", out)
+        self.assertIn("in the test keyring", out)
+
+
+class SourceTest(unittest.TestCase):
+    def test_shared_code_does_not_talk_to_one_desktop(self):
+        for name in ("app", "gui", "agent", "actions", "planner", "schedule", "lessons", "keys", "watcher"):
+            with open(os.path.join(ROOT, "peregrine", name + ".py")) as f:
+                source = f.read()
+            for word in ("gi.repository", "GLib", "Gio.", "sys.platform", "org.kde", "org.freedesktop"):
+                self.assertNotIn(word, source, name)
+
+
+class TerminalTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = backends.load("desktop", "fake")
+        self.fake.reset()
+        self.addCleanup(self.fake.reset)
+        self.heard = []
+
+    def start(self, **handlers):
+        make = lambda name: lambda *args: self.heard.append((name, *args))
+        return self.fake.Desktop({**{m: make(m) for m in (*contract.LINK_METHODS, "takeover")}, **handlers})
+
+    def main(self, *args):
+        out, code = io.StringIO(), 0
+        old = sys.argv
+        sys.argv = ["peregrine", *args]
+        try:
+            with contextlib.redirect_stdout(out):
+                app.main()
+        except SystemExit as e:
+            code = e.code
+        finally:
+            sys.argv = old
+        return code, out.getvalue()
+
+    def test_quit_when_not_running(self):
+        self.assertEqual(self.main("--quit"), (0, "Peregrine is not running\n"))
+
+    def test_stop_and_quit_reach_it(self):
+        self.start()
+        self.main("--stop")
+        self.main("--quit")
+        self.assertEqual(self.heard, [("Stop",), ("Quit",)])
+
+    def test_listen_toggles(self):
+        self.start()
+        self.main("--listen")
+        self.assertEqual(self.heard, [("Toggle",)])
+
+    def test_a_setting_goes_to_the_running_one(self):
+        self.start()
+        code, out = self.main("--set", "voice=off")
+        self.assertEqual((self.heard, out), ([("Set", "voice=off")], "voice is now off\n"))
+
+    def test_a_request_is_followed_to_its_end(self):
+        def ask(text):
+            self.heard.append(("Ask", text))
+            threading.Timer(0.05, lambda: (desktop.status("thinking", "Looking"), desktop.status("idle", ""))).start()
+        desktop = self.start(Ask=ask)
+        code, out = self.main("open the garden notes")
+        self.assertEqual((code, self.heard), (0, [("Ask", "open the garden notes")]))
+        self.assertIn("… Looking", out)
+
+    def test_a_failed_request_exits_with_1(self):
+        def ask(text):
+            threading.Timer(0.05, lambda: (desktop.status("error", "No"), desktop.status("idle", ""))).start()
+        desktop = self.start(Ask=ask)
+        code, out = self.main("do the impossible")
+        self.assertEqual(code, 1)
+        self.assertIn("error: No", out)
+
+    def test_it_says_so_if_peregrine_quits_meanwhile(self):
+        desktop = self.start(Ask=lambda text: threading.Timer(0.05, self.fake.reset).start())
+        code, out = self.main("anything")
+        self.assertEqual((code, out), (1, "Peregrine quit\n"))
+
+    def test_an_empty_request_is_refused(self):
+        self.start()
+        code, _ = self.main("  ")
+        self.assertEqual(code, "the request is empty")
+
+
+if __name__ == "__main__":
+    unittest.main()

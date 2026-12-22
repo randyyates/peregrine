@@ -1,4 +1,5 @@
 import json, os, stat, subprocess, sys, tempfile, time, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions
 from peregrine.watcher import EVERY, LIFE, MOST, NOVA_EVERY, PROMPT, Build, Claude, Nova, Reporter, Watcher, event
 from tests import test_agent

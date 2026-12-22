@@ -92,11 +92,14 @@ class Link:
             raise ConnectionError("Peregrine is not running")
         current[0].handlers[method](*args)
 
-    def follow(self, on_status, on_gone):
+    def follow(self, on_status, on_gone, begin):
         q = queue.Queue()
         followers.append(q)
         followed.set()
         try:
+            if not current[0]:
+                return on_gone()
+            begin()
             while True:
                 got = q.get()
                 if got is None:
@@ -111,12 +114,9 @@ def start():
     pass
 
 
-def qt_arguments():
-    return []
-
-
-def prepare_app(app):
-    pass
+def application():
+    from PySide6 import QtWidgets
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication(["peregrine"])
 
 
 def prepare_window(widget, kind):

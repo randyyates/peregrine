@@ -264,7 +264,7 @@ class FakeSuite(Suite, unittest.TestCase):
         module = self.part("desktop")
         desktop, _ = self.desktop()
         seen, gone = [], []
-        follower = threading.Thread(target=module.Link().follow, args=(lambda s, t: seen.append((s, t)) or s == "idle", lambda: gone.append(1)))
+        follower = threading.Thread(target=module.Link().follow, args=(lambda s, t: seen.append((s, t)) or s == "idle", lambda: gone.append(1), lambda: None))
         follower.start()
         module.followed.wait(2)
         desktop.status("thinking", "one")
@@ -277,7 +277,7 @@ class FakeSuite(Suite, unittest.TestCase):
         module = self.part("desktop")
         self.desktop()
         gone = []
-        follower = threading.Thread(target=module.Link().follow, args=(lambda s, t: False, lambda: gone.append(1)))
+        follower = threading.Thread(target=module.Link().follow, args=(lambda s, t: False, lambda: gone.append(1), lambda: None))
         follower.start()
         module.followed.wait(2)
         module.reset()

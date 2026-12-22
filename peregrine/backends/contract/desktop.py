@@ -75,21 +75,17 @@ class Link:
     def send(self, method, *args):
         """Call one of contract.LINK_METHODS on the running Peregrine."""
 
-    def follow(self, on_status, on_gone):
-        """Block, calling on_status(state, text) for each status, until it returns true. on_gone() is called if
-        Peregrine quits meanwhile, and ends it too."""
+    def follow(self, on_status, on_gone, begin):
+        """Call begin() once every status will be heard, then block, calling on_status(state, text) for each, until
+        it returns true. on_gone() is called if Peregrine quits meanwhile (or is not running), and ends it too."""
 
 
 def start():
     """Start what this system needs running beside Qt, before the window opens."""
 
 
-def qt_arguments():
-    """Extra arguments for QApplication."""
-
-
-def prepare_app(app):
-    """Set on the QApplication what this system wants."""
+def application():
+    """Make the QApplication, the way this system needs it made."""
 
 
 def prepare_window(widget, kind):
