@@ -23,8 +23,9 @@ class Desktop:
     frame_at = 0.0
     connected = False
 
-    def __init__(self, handlers=None):
-        self.handlers, self.ran = handlers or {}, []
+    def __init__(self, handlers):
+        """Without handlers ({}) it is only something for an agent to drive, and claims nothing."""
+        self.handlers, self.ran = handlers, []
         if handlers:
             if current[0]:
                 raise RuntimeError("Peregrine is already running")

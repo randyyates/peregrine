@@ -3,7 +3,9 @@ import json, threading, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions
 from peregrine.agent import Agent
-from peregrine.backends.fake.desktop import Desktop as FakeDesktop
+from peregrine.backends.fake.desktop import Desktop
+
+FakeDesktop = lambda: Desktop({})
 
 json_quote = json.dumps
 

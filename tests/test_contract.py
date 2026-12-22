@@ -8,29 +8,45 @@ BACKENDS = os.path.join(ROOT, "peregrine", "backends")
 PARTS = ("desktop", "system", "audio")
 
 
+def signature(f):
+    """'(self, cancelled, start=, *, most=)': a function's arguments, with "=" after those that have a default."""
+    a = f.args
+    names = [x.arg for x in a.posonlyargs + a.args]
+    parts = [n + ("=" if i >= len(names) - len(a.defaults) else "") for i, n in enumerate(names)]
+    if a.vararg:
+        parts.append("*" + a.vararg.arg)
+    elif a.kwonlyargs:
+        parts.append("*")
+    parts += [k.arg + ("=" if d is not None else "") for k, d in zip(a.kwonlyargs, a.kw_defaults)]
+    if a.kwarg:
+        parts.append("**" + a.kwarg.arg)
+    return "(" + ", ".join(parts) + ")"
+
+
+def stored(node):
+    return [t.id for t in ast.walk(node) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)]
+
+
 def shape(source):
-    """{name: argument names, or None for a value} of a module's functions, classes' methods and attributes, values."""
+    """{name: its arguments, or None for a value} of what a module defines itself: functions, values, and for each
+    class its own methods and attributes (those set on self in a method count; a property is a value)."""
     out = {}
     for node in ast.parse(source).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            out[node.name] = [a.arg for a in node.args.args]
+        if isinstance(node, ast.FunctionDef):
+            out[node.name] = signature(node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            out.update(dict.fromkeys(stored(node)))
         elif isinstance(node, ast.ClassDef):
             out[node.name] = None
-            for sub in ast.walk(node):
+            for sub in node.body:
                 if isinstance(sub, ast.FunctionDef):
-                    out.setdefault(f"{node.name}.{sub.name}", [a.arg for a in sub.args.args])
-                elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name) and sub in node.body:
-                    out[f"{node.name}.{sub.target.id}"] = None
-                elif isinstance(sub, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                    for t in ast.walk(sub):
-                        if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self" and isinstance(t.ctx, ast.Store):
-                            out.setdefault(f"{node.name}.{t.attr}", None)
-                        elif isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store) and sub in node.body:
-                            out.setdefault(f"{node.name}.{t.id}", None)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            for t in ast.walk(node):
-                if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store):
-                    out[t.id] = None
+                    out[f"{node.name}.{sub.name}"] = None if sub.decorator_list else signature(sub)
+                elif isinstance(sub, (ast.Assign, ast.AnnAssign)):
+                    out.update(dict.fromkeys(f"{node.name}.{n}" for n in stored(sub)))
+            for sub in node.body:
+                for t in ast.walk(sub) if isinstance(sub, ast.FunctionDef) else ():
+                    if isinstance(t, ast.Attribute) and isinstance(t.ctx, ast.Store) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                        out.setdefault(f"{node.name}.{t.attr}")
     return out
 
 
@@ -42,6 +58,8 @@ def gaps(wanted, source):
             continue
         if name not in have:
             out.append(f"{name} is missing")
+        elif args is not None and have[name] is None:
+            out.append(f"{name} is not a function")
         elif args is not None and have[name] != args:
             out.append(f"{name} takes {have[name]}, the contract says {args}")
     return out
@@ -59,13 +77,23 @@ def names():
 
 class CheckTest(unittest.TestCase):
     def test_the_check_itself(self):
-        wanted = "X: int\nclass D:\n    jpeg: bytes\n    def run(self, verb, args): ...\ndef start(): ...\n"
-        good = "X = 1\nclass D:\n    def __init__(self):\n        self.jpeg = None\n    def run(self, verb, args):\n        pass\ndef start():\n    pass\n"
+        wanted = ("X: int\nclass D:\n    jpeg: bytes\n    def run(self, verb, args): ...\n"
+                  "    def settle(self, cancelled, start=0.12, *, most=1.0): ...\n    def send(self, method, *args): ...\ndef start(): ...\n")
+        good = ("X = 1\nclass D:\n    def __init__(self):\n        self.jpeg = None\n    def run(self, verb, args):\n        pass\n"
+                "    def settle(self, cancelled, start=1, *, most=2):\n        pass\n    def send(self, method, *args):\n        pass\ndef start():\n    pass\n")
         self.assertEqual(gaps(wanted, good), [])
-        self.assertEqual(gaps(wanted, good.replace("verb, args", "verb")), ["D.run takes ['self', 'verb'], the contract says ['self', 'verb', 'args']"])
+        self.assertEqual(gaps(wanted, good.replace("verb, args", "verb")), ["D.run takes (self, verb), the contract says (self, verb, args)"])
         self.assertEqual(gaps(wanted, good.replace("def start", "def begin")), ["start is missing"])
         self.assertEqual(gaps(wanted, good.replace("self.jpeg", "self.png")), ["D.jpeg is missing"])
         self.assertEqual(gaps(wanted, good.replace("X = 1", "")), ["X is missing"])
+        # what a looser check let through
+        self.assertEqual(gaps(wanted, good.replace("method, *args", "method")), ["D.send takes (self, method), the contract says (self, method, *args)"])
+        self.assertEqual(gaps(wanted, good.replace("start=1", "start")), ["D.settle takes (self, cancelled, start, *, most=), the contract says (self, cancelled, start=, *, most=)"])
+        self.assertEqual(gaps(wanted, good.replace("*, most=2", "most=2")), ["D.settle takes (self, cancelled, start=, most=), the contract says (self, cancelled, start=, *, most=)"])
+        nested = good.replace("    def run(self, verb, args):\n        pass\n", "    def other(self):\n        def run(self, verb, args):\n            pass\n")
+        self.assertEqual(gaps(wanted, nested), ["D.run is missing"])
+        self.assertEqual(gaps(wanted, good.replace("    def run(self, verb, args):\n        pass\n", "    run = None\n")), ["D.run is not a function"])
+        self.assertEqual(gaps(wanted, good.replace("def start():\n    pass", "start = 1")), ["start is not a function"])
 
     def test_every_backend_has_every_name(self):
         for name in names():
@@ -286,8 +314,8 @@ class FakeSuite(Suite, unittest.TestCase):
 
     def test_a_desktop_without_handlers_claims_nothing(self):
         module = self.part("desktop")
-        module.Desktop()
-        module.Desktop()
+        module.Desktop({})
+        module.Desktop({})
         self.assertFalse(module.Link().running())
 
 
