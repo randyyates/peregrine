@@ -7,6 +7,7 @@ from peregrine.backends.mac import audio, keys, link, system
 from tests.test_contract import LinkChecks
 try:
     import Quartz
+    from peregrine.backends.mac import apps, screen
     from peregrine.backends.mac import input as mac_input
 except ImportError:                         # not a Mac, or not Peregrine's own Python there
     Quartz = None
@@ -386,6 +387,196 @@ class InputTest(unittest.TestCase):
 
     def test_other_verbs_are_not_its_own(self):
         self.assertFalse(self.input.run("open", ["Safari"], lambda: False))
+
+
+class Eye:
+    """A stand-in for a ScreenCaptureKit stream: the test sends the pictures."""
+    made = []
+
+    def __init__(self, size, on_picture, on_end):
+        self.size, self.picture, self.end, self.open = size, on_picture, on_end, True
+        Eye.made.append(self)
+        if Eye.first:
+            on_picture(Eye.first, 10 ** 6)
+
+    def stop(self):
+        self.open = False
+
+
+@unittest.skipUnless(Quartz, "needs PyObjC")
+class ScreenTest(unittest.TestCase):
+    def setUp(self):
+        Eye.made, Eye.first = [], self.image(1536, 992)
+        self.shown, self.allowed = [], {"screen": True, "input": True}
+        for name, new in (("Stream", Eye), ("allowed", lambda what: self.allowed[what]), ("show_settings", self.shown.append),
+                          ("display", lambda: ((0, 0), (2056, 1329), (4112, 2658)))):
+            self.addCleanup(setattr, screen, name, getattr(screen, name))
+            setattr(screen, name, new)
+        self.screen = screen.Screen()
+        self.addCleanup(self.screen.close)
+
+    @staticmethod
+    def image(w, h, color=(1, 0, 0)):
+        return Quartz.CIImage.imageWithColor_(Quartz.CIColor.colorWithRed_green_blue_(*color)).imageByCroppingToRect_(((0, 0), (w, h)))
+
+    def size(self, jpeg):
+        image = Quartz.CIImage.imageWithData_(jpeg)
+        return image.extent().size.width, image.extent().size.height
+
+    def test_the_size_of_the_pictures(self):
+        for size, want in (((2056, 1329), (1536, 992)), ((1920, 1080), (1536, 864)), ((1080, 1920), (864, 1536)), ((1280, 800), (1280, 800))):
+            self.assertEqual(screen.fit(size), want)
+
+    def test_opening(self):
+        self.assertFalse(self.screen.connected)
+        self.screen.open()
+        self.assertTrue(self.screen.connected)
+        self.assertEqual(self.size(self.screen.jpeg), (1536, 992))
+        self.assertIsInstance(self.screen.jpeg, bytes)
+        self.assertEqual(self.screen.place(), {"origin": (0, 0), "size": (2056, 1329), "frame": (1536, 992)})
+        self.screen.open()
+        self.assertEqual(len(Eye.made), 1)          # nothing if already done
+        self.screen.close()
+        self.assertEqual((self.screen.connected, Eye.made[0].open), (False, False))
+
+    def test_a_permission_that_is_missing(self):
+        for what, words in (("screen", "Screen & System Audio Recording"), ("input", "Accessibility")):
+            self.allowed.update(screen=True, input=True)
+            self.allowed[what] = False
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, words):
+                    self.screen.open()
+        self.assertEqual(self.shown, ["screen", "input"])   # the settings open once each
+        self.assertEqual(Eye.made, [])
+
+    def test_no_picture(self):
+        Eye.first, screen.FIRST = None, 0.1
+        self.addCleanup(setattr, screen, "FIRST", 5)
+        with self.assertRaisesRegex(RuntimeError, "no picture arrived"):
+            self.screen.open()
+        self.assertEqual((self.screen.connected, Eye.made[0].open), (False, False))
+
+    def test_a_stream_that_ends_by_itself(self):
+        self.screen.open()
+        Eye.made[0].end("the display went to sleep")
+        self.assertFalse(self.screen.connected)
+        self.assertIsNone(self.screen.jpeg)         # nothing may be done by an old picture
+        self.screen.open()
+        self.assertEqual((self.screen.connected, len(Eye.made)), (True, 2))
+        Eye.made[0].end("late news of the old one")
+        Eye.made[0].picture(self.image(8, 8), 10 ** 6)
+        self.assertTrue(self.screen.connected)
+        self.assertEqual(self.size(self.screen.jpeg), (1536, 992))
+
+    def test_a_blinking_cursor_is_no_change(self):
+        self.screen.open()
+        before = self.screen.frame_at
+        time.sleep(0.02)
+        Eye.made[0].picture(self.image(1536, 992, (0, 1, 0)), 134)
+        self.assertEqual(self.screen.frame_at, before)
+        Eye.made[0].picture(self.image(1536, 992, (0, 0, 1)), 5000)
+        self.assertGreater(self.screen.frame_at, before)
+
+    def test_settling(self):
+        self.screen.open()
+        start = time.monotonic()
+        self.screen.settle(lambda: False)
+        self.assertLess(time.monotonic() - start, 0.4)
+        stop = threading.Event()
+        def change():
+            while not stop.wait(0.02):
+                self.screen.frame_at = time.monotonic()
+        threading.Thread(target=change, daemon=True).start()
+        start = time.monotonic()
+        self.screen.settle(lambda: False)
+        stop.set()
+        self.assertTrue(0.9 < time.monotonic() - start < 1.3)
+
+    def test_a_recording(self):
+        self.screen.open()
+        Eye.first = self.image(4112, 2658)
+        clip = self.screen.watch(0.5, None, lambda: False)
+        self.assertEqual(Eye.made[1].size, (4112, 2658))    # at full size, only meanwhile
+        self.assertFalse(Eye.made[1].open)
+        self.assertTrue(self.screen.connected)
+        self.assertEqual((len(clip), [j for _, j in clip[1:]]), (12, [None] * 11))      # the same as the one before
+        self.assertEqual(max(self.size(clip[0][1])), 768)
+        times = [t for t, _ in clip]
+        self.assertEqual(times, sorted(times))
+        self.assertAlmostEqual(times[-1], 0.5, delta=0.1)
+
+    def test_a_recording_of_a_part_is_of_that_part(self):
+        self.screen.open()
+        left, right = self.image(2056, 2658), self.image(2056, 2658, (0, 0, 1))
+        Eye.first = right.imageByApplyingTransform_(Quartz.CGAffineTransformMakeTranslation(2056, 0)).imageByCompositingOverImage_(left)
+        for area, red in (((0, 0, 100, 50), True), ((1400, 0, 100, 50), False)):
+            clip = self.screen.watch(0.1, area, lambda: False)
+            image = Quartz.CIImage.imageWithData_(clip[0][1])
+            self.assertAlmostEqual(image.extent().size.width / image.extent().size.height, 2, delta=0.05)
+            from PySide6 import QtGui
+            color = QtGui.QImage.fromData(clip[0][1]).pixelColor(20, 20)
+            self.assertEqual(color.red() > color.blue(), red, area)
+
+    def test_the_top_of_a_part_is_its_top(self):
+        """Core Image counts from the bottom."""
+        self.screen.open()
+        low, high = self.image(4112, 1329), self.image(4112, 1329, (0, 0, 1))
+        Eye.first = high.imageByApplyingTransform_(Quartz.CGAffineTransformMakeTranslation(0, 1329)).imageByCompositingOverImage_(low)
+        from PySide6 import QtGui
+        color = QtGui.QImage.fromData(self.screen.watch(0.1, (0, 0, 100, 50), lambda: False)[0][1]).pixelColor(20, 20)
+        self.assertGreater(color.blue(), color.red())
+
+    def test_a_recording_that_cannot_be(self):
+        self.screen.open()
+        for area in ((1600, 0, 50, 50), (0, 0, 4, 4)):
+            with self.assertRaisesRegex(ValueError, "not a part of the screen"):
+                self.screen.watch(1, area, lambda: False)
+        self.assertEqual(self.screen.watch(1, None, lambda: True), [])
+
+    def test_the_times_are_linux_s(self):
+        with open(os.path.join(ROOT, "peregrine", "backends", "linux", "desktop.py")) as f:
+            source = f.read()
+        lines = source[source.index("        even = CLIP - 2"):source.index("        tap, clip, last = ")]
+        here = {"CLIP": 12, "seconds": 4}
+        exec("if True:\n" + lines, here)
+        self.assertEqual(screen.times(4), here["times"])
+
+
+@unittest.skipUnless(Quartz, "needs PyObjC")
+class AppsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name in ("Safari", "Visual Studio Code", "zoom.us", "Utilities/Disk Utility", "Chrome Apps/Gmail", "Mail", "A/B/C"):
+            os.makedirs(f"{tmp.name}/{name}.app/Contents")
+        self.addCleanup(setattr, apps, "FOLDERS", apps.FOLDERS)
+        apps.FOLDERS = [tmp.name, tmp.name + "/not there"]
+
+    def test_finding(self):
+        for said, app in (("safari", "Safari"), ("Safari.", "Safari"), ("visual studio code", "Visual Studio Code"), ("code", "Visual Studio Code"),
+                          ("zoom us", "zoom.us"), ("zoom", "zoom.us"), ("disk utility", "Disk Utility"), ("gmail", "Gmail"), ("finder", "Finder")):
+            found = apps.find_app(said)
+            self.assertEqual(found and os.path.basename(found), app + ".app", said)
+        for said in ("co", "vis", "nothing like it", "", "c"):
+            self.assertIsNone(apps.find_app(said), said)
+
+    def test_an_app_that_is_not_there(self):
+        with self.assertRaisesRegex(ValueError, "no app called nonsuch"):
+            apps.open_app("nonsuch")
+
+    def windows(self, *rows):
+        self.addCleanup(setattr, apps, "on_screen", apps.on_screen)
+        apps.on_screen = lambda: [{"kCGWindowOwnerName": app, "kCGWindowName": title, "kCGWindowLayer": layer,
+                                   "kCGWindowBounds": {"X": x, "Y": 10, "Width": 800, "Height": 600}} for app, title, layer, x in rows]
+
+    def test_a_window(self):
+        self.windows(("Notes", "Safari tips", 0, 1), ("Safari", "News", 0, 2), ("Safari", "Mail", 0, 3), ("Window Server", "Menubar", 24, 4),
+                     ("Google Chrome", None, 0, 5))
+        self.assertEqual(apps.window("safari"), ("Safari", 2, 10, 800, 600))        # the app before a title, the front one first
+        self.assertEqual(apps.window("tips"), ("Notes", 1, 10, 800, 600))
+        self.assertEqual(apps.window("chrome"), ("Google Chrome", 5, 10, 800, 600))
+        self.assertIsNone(apps.window("menubar"))
+        self.assertIsNone(apps.window("nothing"))
 
 
 if __name__ == "__main__":
