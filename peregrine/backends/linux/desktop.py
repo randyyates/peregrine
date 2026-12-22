@@ -6,12 +6,14 @@ gi.require_version("GstVideo", "1.0")
 from gi.repository import Gio, GLib, Gst, GstVideo
 from ... import actions
 from . import keys, system
+from .clipboard import Paster
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
 EDGE = 1536                                 # longest side of the frames Claude sees
 CLIP, CLIP_EDGE = 12, 768                   # pictures in a recording, and their longest side: about 5000 tokens in all
 BUS, OBJ = "io.github.peregrine.App", "/app"
+KLIPPER = "org.kde.klipper", "/klipper", "org.kde.klipper.klipper"
 NOTES = "org.freedesktop.Notifications", "/org/freedesktop/Notifications"
 # What keeps the computer awake: idle sleep and hibernation, and the screen locking (and turning off).
 HOLDS = {"sleep": ("org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement/Inhibit", "org.freedesktop.PowerManagement.Inhibit"),
@@ -49,6 +51,8 @@ class Desktop:
         self.origin, self.sink = (0, 0), None
         self.raw = None                     # while recording: the newest picture, at full size
         self.holds, self.hold_lock = {}, threading.Lock()      # what: (cookie, why)
+        self.paster = Paster(lambda: self._call(*KLIPPER, "getClipboardContents")[0],
+                             lambda text: self._call(*KLIPPER, "setClipboardContents", V("(s)", (text,))))
         info = Gio.DBusNodeInfo.new_for_xml(SERVICE).interfaces[0]
         self.bus.register_object(OBJ, info, self._method, None, None)
         got = self._call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
@@ -224,6 +228,7 @@ class Desktop:
             time.sleep(0.01)
 
     def close(self):
+        self.paster.finish()
         if self.sink:
             self.pipe.set_state(Gst.State.NULL)
             self.sink = None
@@ -264,7 +269,10 @@ class Desktop:
 
     def run(self, verb, args, cancelled):
         if verb == "press":
-            self._chord(keys.codes(actions.chord(args[0])))
+            names = actions.chord(args[0])
+            if {"ctrl", "v"} <= set(names) or {"shift", "insert"} <= set(names):
+                self.paster.finish()        # a paste the user asked for: of their own text, not of ours
+            self._chord(keys.codes(names))
         elif verb == "type":
             self._type(args[0], cancelled)
         elif verb == "open":
@@ -300,12 +308,8 @@ class Desktop:
     def _type(self, text, cancelled):
         strokes = keys.keystrokes(text)
         if strokes is None:                 # accents, emoji: paste through Klipper
-            klipper = ("org.kde.klipper", "/klipper", "org.kde.klipper.klipper")
-            old = self._call(*klipper, "getClipboardContents")[0]
-            self._call(*klipper, "setClipboardContents", V("(s)", (text,)))
-            self._chord([29, 47])
+            self.paster.paste(text, lambda: self._chord([29, 47]))
             time.sleep(0.15)
-            self._call(*klipper, "setClipboardContents", V("(s)", (old,)))
             return
         for code, shift in strokes:
             if cancelled():
