@@ -1,5 +1,7 @@
 import os, stat, subprocess, tempfile, unittest
-from peregrine import paths, prepare
+from peregrine import backends, paths, prepare
+
+LINUX = backends.load("audio", "linux")       # what these tests install is Linux's; it loads on any system
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -65,20 +67,29 @@ if [ "$1" = venv ]; then mkdir -p {self.venv}/bin && printf '#!/bin/sh\\n' > {se
         self.voice_files()
         said = []
         self.assertFalse(prepare.libraries_ready(self.venv))
-        prepare.run(said.append, self.venv, self.voices, self.fake_uv())
+        prepare.run(said.append, self.venv, self.voices, self.fake_uv(), LINUX)
         calls = self.calls()
         self.assertTrue(calls[0].startswith(f"venv --clear --python {prepare.PYTHON_VERSION} --system-site-packages"))
         self.assertIn("faster-whisper", calls[1])
         self.assertIn("--reinstall", calls[3])
+        python = os.path.join(self.venv, "bin", "python")
+        self.assertEqual(calls, [                           # exactly what Linux ran before backends were split off
+            f"venv --clear --python 3.13 --system-site-packages {self.venv}",
+            f"pip install --python {python} faster-whisper kokoro-onnx nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12 nvidia-cufft-cu12",
+            f"pip uninstall --python {python} onnxruntime",
+            f"pip install --reinstall --python {python} onnxruntime-gpu"])
+        self.assertEqual(said, ["Setting up speech (1 of 4): Python 3.13",
+                                "Setting up speech (2 of 4): downloading the libraries, about 4 GB. This takes a while",
+                                "Setting up speech (3 of 4): the GPU build of ONNX Runtime", "Speech is ready"])
         self.assertTrue(prepare.libraries_ready(self.venv))
         self.assertEqual(said[-1], "Speech is ready")
-        prepare.run(said.append, self.venv, self.voices, self.fake_uv())
+        prepare.run(said.append, self.venv, self.voices, self.fake_uv(), LINUX)
         self.assertEqual(len(self.calls()), 4)               # nothing more to do
 
     def test_a_failure_is_reported_and_tried_again_next_time(self):
         self.voice_files()
         with self.assertRaisesRegex(RuntimeError, "(?s)Setting up speech failed.*broken"):
-            prepare.run(lambda t: None, self.venv, self.voices, self.fake_uv(fail_on="faster-whisper"))
+            prepare.run(lambda t: None, self.venv, self.voices, self.fake_uv(fail_on="faster-whisper"), LINUX)
         self.assertFalse(prepare.libraries_ready(self.venv))     # half done does not count
 
     def test_the_voice_is_needed_too(self):

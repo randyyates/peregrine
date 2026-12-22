@@ -23,8 +23,8 @@ def play(rate):
 
 
 def speech_packages():
-    """The uv pip commands that set up the speech libraries, in order, each as [words after "uv pip"], with
-    "{python}" where the venv's Python goes. A second element, if given, is the text to show for the step."""
+    """The uv pip commands that set up the speech libraries, in order: [([words after "uv pip"], text to show for
+    the step, or None)], with "{python}" where the venv's Python goes."""
 
 
 def worker_env(python):

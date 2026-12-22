@@ -1,8 +1,9 @@
-"""The parts of the Linux backend that need no Linux: its key codes."""
-import unittest
+"""The parts of the Linux backend that need no Linux: its key codes, its words, and the commands it would run for sound."""
+import os, subprocess, sys, unittest
+from unittest import mock
 from peregrine import actions
 from peregrine.backends import contract
-from peregrine.backends.linux import keys, system
+from peregrine.backends.linux import audio, keys, system
 
 
 class KeysTest(unittest.TestCase):
@@ -27,6 +28,45 @@ class FactsTest(unittest.TestCase):
         self.assertEqual(sorted(system.SHORTCUTS), sorted(contract.MEANINGS))
         for keys_ in system.SHORTCUTS.values():
             keys.codes(actions.chord(keys_))
+
+
+class AudioTest(unittest.TestCase):
+    SOURCES = "57\talsa_output.pci.monitor\tPipeWire\ts32le 2ch 48000Hz\tSUSPENDED\n58\talsa_input.usb-mic\tPipeWire\ts16le 1ch 48000Hz\tRUNNING\n"
+
+    def pactl(self, argv, **kw):
+        return "alsa_input.usb-mic\n" if argv[1] == "get-default-source" else self.SOURCES
+
+    def test_the_default_microphone(self):
+        with mock.patch.object(audio.subprocess, "check_output", self.pactl):
+            self.assertEqual(audio.microphone(), ("alsa_input.usb-mic", 1))
+            self.assertIn("\talsa_input.usb-mic\t", audio.microphones())
+
+    def test_a_chosen_microphone(self):
+        with mock.patch.object(audio.subprocess, "check_output", self.pactl), mock.patch.dict(os.environ, PEREGRINE_MIC="alsa_output.pci.monitor"):
+            self.assertEqual(audio.microphone(), ("alsa_output.pci.monitor", 2))
+
+    def test_the_commands_for_sound(self):
+        with mock.patch.object(audio.subprocess, "Popen") as popen:
+            audio.record("mic", 2, 16000)
+            audio.play(24000)
+        self.assertEqual([c.args[0] for c in popen.call_args_list], [
+            ["parec", "-d", "mic", "--raw", "--rate=16000", "--channels=2", "--format=s16le", "--latency-msec=30", "--no-remix", "--no-remap"],
+            ["pacat", "--raw", "--rate=24000", "--channels=1", "--format=s16le", "--latency-msec=40", "--client-name=Peregrine"]])
+        self.assertEqual([c.kwargs for c in popen.call_args_list], [{"stdout": subprocess.PIPE}, {"stdin": subprocess.PIPE}])
+
+    def test_what_speech_runs_on(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("PEREGRINE_STT", None)
+            self.assertEqual(audio.stt_models(), [("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "cuda", "float16"),
+                                                  ("Systran/faster-whisper-small.en", "cpu", "int8")])
+            os.environ["PEREGRINE_STT"] = "other/model"
+            self.assertEqual(audio.stt_models()[0], ("other/model", "cuda", "float16"))
+        self.assertEqual(audio.tts_providers(), ["CUDAExecutionProvider", "CPUExecutionProvider"])
+
+    def test_the_workers_find_the_gpu_libraries(self):
+        import sysconfig
+        site = sysconfig.get_path("purelib")
+        self.assertEqual(audio.worker_env(sys.executable), {"LD_LIBRARY_PATH": f"{site}/nvidia/cublas/lib:{site}/nvidia/cudnn/lib"})
 
 
 if __name__ == "__main__":

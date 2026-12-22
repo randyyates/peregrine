@@ -51,10 +51,8 @@ class Speech:
         if self.p and self.p.poll() is None:
             return
         py = paths.PYTHON
-        site = subprocess.check_output([py, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True).strip()
-        libs = ":".join(f"{site}/nvidia/{d}/lib" for d in ("cublas", "cudnn"))
-        self.p = subprocess.Popen([py, "-u", f"{ROOT}/peregrine/stt_worker.py"], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, text=True, env={**os.environ, "LD_LIBRARY_PATH": libs})
+        self.p = subprocess.Popen([py, "-u", f"{ROOT}/peregrine/stt_worker.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  text=True, env={**os.environ, **backends.load("audio").worker_env(py)})
         threading.Thread(target=self._read, args=(self.p,), daemon=True).start()
         if self.wait:
             self.tell(f"wait {self.wait}")
