@@ -2,7 +2,7 @@
 import unittest
 from peregrine import actions
 from peregrine.backends import contract
-from peregrine.backends.linux import keys
+from peregrine.backends.linux import keys, system
 
 
 class KeysTest(unittest.TestCase):
@@ -19,6 +19,14 @@ class KeysTest(unittest.TestCase):
     def test_keystrokes(self):
         self.assertEqual(keys.keystrokes("aA!"), [(30, False), (30, True), (2, True)])
         self.assertIsNone(keys.keystrokes("é"))
+
+
+class FactsTest(unittest.TestCase):
+    def test_facts_and_shortcuts_are_complete(self):
+        self.assertEqual(sorted(system.FACTS), sorted(contract.FACT_KEYS))
+        self.assertEqual(sorted(system.SHORTCUTS), sorted(contract.MEANINGS))
+        for keys_ in system.SHORTCUTS.values():
+            keys.codes(actions.chord(keys_))
 
 
 if __name__ == "__main__":

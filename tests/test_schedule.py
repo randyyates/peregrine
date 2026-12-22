@@ -1,4 +1,5 @@
 import datetime as dt, json, os, stat, tempfile, threading, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions, schedule
 from peregrine.agent import Agent
 from peregrine.schedule import LATE, RETRY, Scheduler, background, describe, parse

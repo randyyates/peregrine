@@ -5,7 +5,8 @@ whatever is in the note is what Peregrine follows. It sets how to teach (what to
 wrong, how to check understanding, what to show on the board), not new knowledge: the model knows what it knows.
 """
 import json, os, re, threading
-from . import paths
+from . import backends, paths
+from .backends import contract
 
 FOLDER = os.path.join("Peregrine", "Teaching")
 CHARS = 12000                               # of a guide, given to the model
@@ -24,7 +25,7 @@ The topics in order, each with its key idea in one line and one concrete example
 ## Common mistakes
 The misconceptions learners really have, and how to correct each.
 ## Showing it
-What to draw on the board, and which apps on a Linux computer demonstrate it well (only common, free ones).
+What to draw on the board, and which apps on [[computer]] demonstrate it well (only common, free ones).
 ## Checking understanding
 Short questions or tasks to ask, from easy to hard.
 ## Sources
@@ -87,7 +88,7 @@ class Lessons:
             if new:
                 name = title(subject)
                 say(f"Writing a teaching guide for {name}. This takes a moment")
-                text = "\n".join(self.write(WRITE, f"The subject: {subject}")).strip()
+                text = "\n".join(self.write(contract.fill(WRITE, backends.load("system").FACTS), f"The subject: {subject}")).strip()
                 text = re.sub(r"\A```(?:markdown)?\n|\n```\Z", "", text).strip()
                 if len(text) < 200:
                     raise RuntimeError(f"the teaching guide for {name} came back empty")

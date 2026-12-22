@@ -174,7 +174,7 @@ class Agent:
     HIDDEN_BY_BOARD = ("click", "move", "drag", "scroll", "type", "press", "open")
 
     def _simple(self, text):
-        return actions.STOP.fullmatch(actions.plain(text)) or actions.instant(text, self.desktop.find_app)
+        return actions.STOP.fullmatch(actions.plain(text)) or actions.instant(text, self.desktop.find_app, self.desktop.shortcuts)
 
     def _cancel(self, note):
         if self.job:
@@ -227,7 +227,7 @@ class Agent:
     def _work(self, job):
         cancelled = job.cancelled.is_set
         self.desktop.connect()
-        lines = actions.instant(job.text, self.desktop.find_app)
+        lines = actions.instant(job.text, self.desktop.find_app, self.desktop.shortcuts)
         if lines:
             job.go.wait()
             if cancelled():

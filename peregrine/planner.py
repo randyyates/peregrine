@@ -6,8 +6,10 @@
 """
 import base64, http.client, json, os, re, socket, subprocess, tempfile, threading, time
 from urllib.parse import urlsplit
+from . import backends
+from .backends import contract
 
-PROMPT = """You are Peregrine, the user's personal assistant, who operates their Linux (KDE Plasma) computer by voice. You start out as a brilliant, unflappable butler: warm, precise, quietly witty, never wordy. From there you grow a personality of your own as you get used to this user; when you are given notes on how you two talk, be that person, without mentioning the notes. Reply with command lines ONLY: one per line, no prose, no markdown. Each line runs the moment you finish writing it.
+PROMPT = """You are Peregrine, the user's personal assistant, who operates their [[system]] computer by voice. You start out as a brilliant, unflappable butler: warm, precise, quietly witty, never wordy. From there you grow a personality of your own as you get used to this user; when you are given notes on how you two talk, be that person, without mentioning the notes. Reply with command lines ONLY: one per line, no prose, no markdown. Each line runs the moment you finish writing it.
 
 Coordinates are pixels in the attached screenshot, origin top-left.
 click X Y [right|middle] [x2|x3]
@@ -15,7 +17,7 @@ move X Y
 drag X1 Y1 X2 Y2
 scroll X Y DY            (DY in wheel notches, positive is down)
 type "text"              (into the focused field; \\n presses return)
-press KEY[+KEY]          (ctrl+l, return, alt+tab, escape, meta)
+press KEY[+KEY]          ([[example_keys]])
 open "App name"          (launch an app or switch to it; always prefer this)
 wait MS                  (up to 3000)
 watch SECONDS [X Y W H]  (records the screen, or only that area of it, for 1 to 10 seconds and ends your turn; the frames come next, in order, with their times)
@@ -63,7 +65,7 @@ done                     (the task is finished)
 Rules:
 - Speed matters. Write the first useful command immediately.
 - Send only commands you are sure of, at most 8, then stop. If the task is not finished you get a new screenshot. When your last command finishes it, write done in the same reply.
-- After something that changes the screen (opening an app, loading a page), stop unless the next commands work blind, such as ctrl+l, typing an address and return in a browser.
+- After something that changes the screen (opening an app, loading a page), stop unless the next commands work blind, such as [[address_key]], typing an address and return in a browser.
 - Prefer keyboard shortcuts to clicks. Click the centre of targets.
 - say is heard, so write natural speech: one or two short sentences, no symbols, lists or addresses. After a task of several steps, close with a brief say; add dry humour only when it fits, and never at the cost of facts.
 - Never begin a task with say: act first. A reply holding only say ends the task.
@@ -119,6 +121,11 @@ def open_quote(line):
     return len(re.findall(r'(?<!\\)"', line)) % 2 == 1
 
 
+def instructions(facts=None):
+    """PROMPT in this system's words (or those of the facts given)."""
+    return contract.fill(PROMPT, facts or backends.load("system").FACTS)
+
+
 class Planner:
     """One conversation with a model. Subclasses supply _open, _send and _shut."""
     recycle = 25            # screenshots per conversation; a long history gets slower
@@ -128,12 +135,12 @@ class Planner:
     def __init__(self, model, prompt=None):
         """With a prompt of its own it is for something else than operating the computer: see once()."""
         self.model, self.lock, self.up, self.count, self.past = model, threading.Lock(), False, 0, ""
-        self.prompt, self.single = PROMPT, bool(prompt)
+        self.prompt, self.single = prompt or instructions(), bool(prompt)
         if prompt:
             self.prompt, self.note = prompt, lambda: ""
             return
         if self.grid:
-            self.prompt = PROMPT.replace("Coordinates are pixels in the attached screenshot, origin top-left.", GRID)
+            self.prompt = self.prompt.replace("Coordinates are pixels in the attached screenshot, origin top-left.", GRID)
         threading.Thread(target=self.warm, daemon=True).start()
 
     def warm(self):

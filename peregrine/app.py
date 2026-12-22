@@ -2,7 +2,7 @@
 
   peregrine              open the window (starts Peregrine if needed)
   peregrine "request"    do one thing from the terminal, and wait for it
-  peregrine --listen     start or stop listening, like Meta+Space
+  peregrine --listen     start or stop listening, like [[shortcut]]
   peregrine --stop       stop the current task
   peregrine --quit       shut Peregrine down
   peregrine --clear-history    delete every saved conversation
@@ -12,7 +12,7 @@
 Models are named vendor:model, for example claude:sonnet (your Claude
 subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
   peregrine --models openai           list what a vendor offers
-  peregrine --set-key openai          save its API key in the desktop keyring
+  peregrine --set-key openai          save its API key in [[keyring]]
   peregrine --use openai:ID           switch, now and from now on
 
   peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),

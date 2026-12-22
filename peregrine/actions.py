@@ -191,12 +191,11 @@ WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 INSTANT = [
     (r"scroll (down|up)(?: a (?:bit|little))?", lambda m: [f"wheel {6 if m[1] == 'down' else -6}"]),
     (r"page (down|up)", lambda m: [f"press page{m[1]}"]),
-    (r"(next|previous) tab", lambda m: ["press ctrl+tab" if m[1] == "next" else "press ctrl+shift+tab"]),
-    (r"new tab", lambda m: ["press ctrl+t"]),
-    (r"go back", lambda m: ["press alt+left"]),
-    (r"zoom (in|out)", lambda m: ["press ctrl+=" if m[1] == "in" else "press ctrl+-"]),
-    (r"(undo|redo|copy|paste|save)(?: (?:that|this|it))?", lambda m: [
-        "press ctrl+" + {"undo": "z", "redo": "shift+z", "copy": "c", "paste": "v", "save": "s"}[m[1]]]),
+    (r"(next|previous) tab", lambda m: [f"shortcut {m[1]}_tab"]),
+    (r"new tab", lambda m: ["shortcut new_tab"]),
+    (r"go back", lambda m: ["shortcut back"]),
+    (r"zoom (in|out)", lambda m: [f"shortcut zoom_{m[1]}"]),
+    (r"(undo|redo|copy|paste|save)(?: (?:that|this|it))?", lambda m: [f"shortcut {m[1]}"]),
     (r"press (enter|return|escape|tab|space|backspace)", lambda m: [f"press {m[1]}"]),
     (r"(?:clear|hide|remove|erase|get rid of|take away)(?: (?:all|the|your|those|these|that|this|of))* "
      r"(?:drawings?|marks?|markings?|circles?|arrows?|highlights?|labels?|annotations?|overlay|scribbles?|pointers?)"
@@ -249,13 +248,14 @@ def patience(text, normal=NORMAL):
     return normal + LONGER if not re.search(r"(?<!\.)[.?!][\"')]*$", text.strip()) or HANGING.search(said) else normal
 
 
-def instant(text, find_app):
-    """Command lines for a request simple enough to skip the model, else None."""
+def instant(text, find_app, shortcuts=None):
+    """Command lines for a request simple enough to skip the model, else None. shortcuts: the backend's keys for
+    what a shortcut does (contract.MEANINGS); without them the keys are "?", for when only a yes or no is wanted."""
     t = re.sub(r"^(please|hey peregrine|peregrine|ok|okay) ", "", plain(text))
     for pattern, make in INSTANT:
         m = re.fullmatch(pattern, t)
         if m:
-            return make(m)
+            return [f"press {(shortcuts or {}).get(line[9:], '?')}" if line.startswith("shortcut ") else line for line in make(m)]
     m = re.fullmatch(r"(?:open|launch|start|switch to|go to)(?: up)?(?: the| my)? (.+?)(?: app)?", t)
     if m and find_app(m[1]):
         return ["open " + json.dumps(m[1])]

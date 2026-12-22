@@ -14,4 +14,12 @@ MEANINGS = ("new_tab", "next_tab", "previous_tab", "back", "zoom_in", "zoom_out"
 # What the peregrine command can ask of the running Peregrine. The first three take one text.
 LINK_METHODS = ("Ask", "Use", "Set", "Toggle", "Window", "ClearHistory", "Stop", "Quit")
 # What a backend's FACTS says in words, for the texts the model and the user read.
+# Texts name a fact as [[key]]; fill() puts the backend's words there.
 FACT_KEYS = ("system", "computer", "shortcut", "example_keys", "address_key", "read_key", "keyring")
+
+
+def fill(text, facts):
+    """The text with each [[key]] replaced by the backend's word for it."""
+    for key in FACT_KEYS:
+        text = text.replace(f"[[{key}]]", facts[key])
+    return text

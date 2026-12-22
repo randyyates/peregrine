@@ -1,4 +1,6 @@
+import os
 import json, threading, time, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions
 from peregrine.agent import Agent
 from peregrine.backends.fake.desktop import Desktop as FakeDesktop
@@ -417,6 +419,23 @@ class ActionsTest(unittest.TestCase):
         self.assertTrue(actions.risky("press", ["shift+del"]))
         self.assertTrue(actions.risky("press", ["Shift+Delete"]))
         self.assertFalse(actions.risky("press", ["shift+d"]))
+
+    def test_shortcuts_by_meaning(self):
+        no, keys = lambda n: False, {"new_tab": "meta+t", "back": "meta+[", "redo": "meta+shift+z", "zoom_in": "meta+="}
+        self.assertEqual(actions.instant("new tab", no, keys), ["press meta+t"])
+        self.assertEqual(actions.instant("go back", no, keys), ["press meta+["])
+        self.assertEqual(actions.instant("redo that", no, keys), ["press meta+shift+z"])
+        self.assertEqual(actions.instant("zoom in", no, keys), ["press meta+="])
+        self.assertEqual(actions.instant("new tab", no), ["press ?"])       # only whether it is one matters
+        self.assertEqual(actions.patience("new tab"), actions.QUICK)
+
+    def test_the_agent_uses_the_desktops_shortcuts(self):
+        d, p = FakeDesktop(), FakePlanner()
+        a = Agent(d, p, lambda *s: None)
+        a.final("New tab.")
+        until(lambda: d.ran)
+        self.assertEqual(d.ran, [("press", d.shortcuts["new_tab"])])
+        self.assertEqual(p.asked, [])
 
     def test_compound_requests_go_to_the_model(self):
         app = lambda n: n == "firefox"
