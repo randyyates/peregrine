@@ -109,6 +109,8 @@ class DebTest(unittest.TestCase):
             files = subprocess.check_output(["dpkg-deb", "-c", out], text=True)
             info = subprocess.check_output(["dpkg-deb", "-I", out], text=True)
         for path in ("./usr/lib/peregrine/peregrine/app.py", "./usr/lib/peregrine/run-peregrine", "./usr/bin/peregrine -> ",
+                     "./usr/lib/peregrine/peregrine/backends/__init__.py", "./usr/lib/peregrine/peregrine/backends/contract/desktop.py",
+                     "./usr/lib/peregrine/peregrine/backends/linux/desktop.py", "./usr/lib/peregrine/peregrine/backends/linux/audio.py",
                      "./usr/share/applications/peregrine.desktop", "./usr/share/icons/hicolor/scalable/apps/peregrine.svg"):
             self.assertIn(path, files)
         for private in (".venv", "memory/", "__pycache__", "tests/", ".git/"):

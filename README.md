@@ -220,6 +220,12 @@ Clearing the history empties it, and every start begins a new one.
 ## Development
     /usr/bin/python3 -m unittest discover tests
 
+What differs from one system to the next (the screen, mouse and keyboard, windows, sound, the keyring) is in
+`peregrine/backends/`, one folder per system; only `linux` exists so far. `backends/contract/` says what every backend
+must offer, and `tests/test_contract.py` holds each one to it. The other tests use `backends/fake`, so they run anywhere.
+To try this system's backend on the real desktop (it types into a window of its own and shows a notification), quit
+Peregrine and run `PEREGRINE_LIVE=1 /usr/bin/python3 -m unittest tests.test_live tests.test_contract`.
+
 Background tasks and scripts are tested against a stand-in for the `claude` command. The app uses the system's Python; speech recognition and the voice run as separate programs in `.venv` (the package's in `~/.local/share/peregrine/venv`).
 `peregrine/paths.py` says where everything is. Bump `VERSION` for every change that is packaged. How long it waits before
 replying is the `wait` setting; `peregrine/actions.py` decides when it waits less or more (`QUICK`, `LONGER`). The log shows, for

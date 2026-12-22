@@ -12,6 +12,10 @@ lib=$root/usr/lib/peregrine
 mkdir -p "$lib/peregrine" "$lib/assets" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/doc/peregrine" \
   "$root/usr/share/icons/hicolor/scalable/apps" "$root/DEBIAN"
 cp "$here"/peregrine/*.py "$lib/peregrine/"
+(cd "$here/peregrine" && find backends -name '*.py') | while read -r f; do      # every system's backend: they are small
+  mkdir -p "$lib/peregrine/$(dirname "$f")"
+  cp "$here/peregrine/$f" "$lib/peregrine/$f"
+done
 cp "$here/run-peregrine" "$here/VERSION" "$lib/"
 cp -r "$here/assets/." "$lib/assets/"
 ln -s ../lib/peregrine/run-peregrine "$root/usr/bin/peregrine"
