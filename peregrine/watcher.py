@@ -2,8 +2,8 @@
 
 It compares what is on this computer with what was there before. No model, microphone or screen is used until something
 has happened; then one separate request, which cannot run commands, puts it into words."""
-import fcntl, glob, json, os, re, select, struct, threading, time, urllib.request
-from . import actions
+import glob, json, os, re, threading, time, urllib.request
+from . import actions, backends
 
 EVERY, NOVA_EVERY = 5, 30                   # seconds between two looks
 LIFE, MOST = 24 * 3600, 10                  # how long a watch lasts, and how many there can be
@@ -37,13 +37,14 @@ class Claude:
 
     def __init__(self, home=None):
         self.home = home or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+        self.alive = backends.load("system").alive
 
     def _sessions(self):
         for path in sorted(glob.glob(glob.escape(self.home) + "/sessions/*.json")):
             try:
                 with open(path) as f:
                     s = json.load(f)
-                if s.get("entrypoint") == "cli" and os.path.exists(f"/proc/{s['pid']}"):     # others belong to a program
+                if s.get("entrypoint") == "cli" and self.alive(s["pid"]):     # others belong to a program
                     yield f"{s['pid']} {s.get('procStart')}", s
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue                    # being written, or just gone
@@ -165,29 +166,23 @@ class Nova:
 
 
 class Build:
-    """A running program. Linux tells how it ended, even though it is not ours, as long as we held on to it."""
+    """A running program. The system tells how it ended, even though it is not ours, as long as we held on to it."""
     every = EVERY
-    INFO, EXITED = (3 << 30) | (64 << 16) | (0xFF << 8) | 11, 8        # PIDFD_GET_INFO, PIDFD_INFO_EXIT: Linux 6.15
 
-    def __init__(self):
-        self.held = {}                      # id: pidfd
+    def __init__(self, system=None):
+        self.system = system or backends.load("system")
+        self.holds = self.system.Holds()
+
+    @property
+    def held(self):
+        return self.holds.held
 
     def _running(self):
         """{pid: (parent, start, command line)} of the user's programs, without Peregrine and Claude."""
         out = {}
-        for pid in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                if os.stat(f"/proc/{pid}").st_uid != os.getuid():
-                    continue
-                with open(f"/proc/{pid}/cmdline", "rb") as f:
-                    args = f.read().decode(errors="replace").split("\0")
-                with open(f"/proc/{pid}/stat") as f:
-                    stat = f.read().rpartition(")")[2].split()
-            except OSError:
-                continue
-            if args[0] and stat[0] != "Z":
-                own = os.path.basename(args[0]) == "claude" or "peregrine.app" in " ".join(args) or int(pid) == os.getpid()
-                out[int(pid)] = int(stat[1]), stat[19], "" if own else " ".join(args).strip()
+        for pid, (parent, start, args) in self.system.processes().items():
+            own = os.path.basename(args[0]) == "claude" or "peregrine.app" in " ".join(args) or pid == os.getpid()
+            out[pid] = parent, start, "" if own else " ".join(args).strip()
         return out
 
     def find(self, name, keep):
@@ -206,55 +201,14 @@ class Build:
             raise ValueError("no running program has those words in its command line" if not top else
                              "several programs fit; use more of the words of one: " + "; ".join(all_[p][2][-100:] for p in top[:6]))
         key = f"{top[0]} {all_[top[0]][1]}"
-        self._hold(key)
+        self.holds.hold(key)
         return {"label": name, "id": key, "state": "running", "log": self._log([top[0], *sorted(hits - {top[0]})])}
 
     def _log(self, pids):
-        for pid in pids:
-            for fd in (1, 2):
-                try:
-                    path = os.readlink(f"/proc/{pid}/fd/{fd}")
-                except OSError:
-                    continue
-                if os.path.isfile(path):
-                    return path
-        return ""
-
-    def _hold(self, key):
-        """Returns the program's pidfd, or None if it is gone: its number may be another program's by now."""
-        if key not in self.held:
-            pid, start = key.split()
-            try:
-                fd = os.pidfd_open(int(pid))
-            except OSError:
-                return None
-            try:
-                with open(f"/proc/{pid}/stat") as f:
-                    same = f.read().rpartition(")")[2].split()[19] == start
-            except OSError:
-                same = False
-            if not same:
-                os.close(fd)
-                return None
-            self.held[key] = fd
-        return self.held[key]
-
-    def _state(self, key):
-        fd = self._hold(key)
-        if fd is None:
-            return "ended"
-        if not select.select([fd], [], [], 0)[0]:
-            return "running"
-        info = bytearray(struct.pack("=QQ12I", self.EXITED, 0, *[0] * 12))
-        try:
-            fcntl.ioctl(fd, self.INFO, info)
-        except OSError:
-            return "ended"                  # an older Linux
-        mask, status = struct.unpack("=Q52xi", info)
-        return f"ended {os.waitstatus_to_exitcode(status)}" if mask & self.EXITED else "ended"
+        return next(filter(None, map(self.system.log_of, pids)), "")
 
     def look(self, w):
-        if not settled(w, self._state(w["id"])):
+        if not settled(w, self.holds.state(w["id"])):
             return []
         self.let_go(w)
         code = w["state"][6:]
@@ -262,8 +216,7 @@ class Build:
         return [event(f"{w['label'][:1].upper()}{w['label'][1:]} {how}.", self._tail(w["log"]), over=True)]
 
     def let_go(self, w):
-        if w["id"] in self.held:
-            os.close(self.held.pop(w["id"]))
+        self.holds.let_go(w["id"])
 
     def _tail(self, path):
         try:

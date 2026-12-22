@@ -1,4 +1,5 @@
 """Facts, the keyring and running programs, all in memory. Tests set TABLE, LOGS and ENDED."""
+import os
 
 FACTS = {"system": "test", "computer": "test", "shortcut": "F12", "example_keys": "meta+l, return",
          "address_key": "meta+l", "read_key": "from the test keyring", "keyring": "the test keyring"}
@@ -32,7 +33,7 @@ def processes():
 
 
 def alive(pid):
-    return pid in TABLE
+    return pid in TABLE or pid == os.getpid()     # the tests' own process is always there
 
 
 def log_of(pid):
