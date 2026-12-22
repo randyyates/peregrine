@@ -2,7 +2,7 @@
 
 {"call": "Ask", "args": ["open Safari"]}    answered by {"ok": true}, or {"error": "why not"}
 {"follow": true}                            answered by {"ok": true}, then {"status": ["thinking", "…"]} for each status"""
-import fcntl, json, os, socket, threading, traceback
+import fcntl, json, os, socket, struct, threading, traceback
 from ..contract import LINK_METHODS
 
 PATH = os.path.expanduser("~/.local/state/peregrine/link.sock")
@@ -56,7 +56,8 @@ class Server:
                     return s.sendall(line({"error": f"not understood: {e}"}))
                 if follow:
                     with self.lock:         # no status may come before the answer
-                        s.settimeout(SLOW)
+                        # For sending only: it may well say nothing for minutes.
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("@qq", 0, int(SLOW * 1e6)))
                         s.sendall(line({"ok": True}))
                         self.followers.append(s)
                     f.read()                # until the other side hangs up

@@ -261,6 +261,15 @@ class LinkChecks:
         self.assertFalse(follower.is_alive())
         self.assertEqual((seen, gone), ([("thinking", "one"), ("idle", "two")], []))
 
+    def test_a_follower_stays_through_a_long_silence(self):
+        """A request may think for many seconds before its next status."""
+        seen, gone = [], []
+        send = lambda: threading.Timer(0.7, lambda: self.desktop.status("idle", "at last")).start()
+        follower = threading.Thread(target=self.desk.Link().follow, args=(lambda s, t: seen.append((s, t)) or s == "idle", lambda: gone.append(1), send))
+        follower.start()
+        self.wait(lambda: not follower.is_alive())
+        self.assertEqual((seen, gone), ([("idle", "at last")], []))
+
     def test_errors_are_exceptions(self):
         self.assertTrue(self.desk.ERRORS)
         self.assertTrue(all(isinstance(e, type) and issubclass(e, BaseException) for e in self.desk.ERRORS))

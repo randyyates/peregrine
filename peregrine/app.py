@@ -217,11 +217,20 @@ def main():
 
 
 # ---- the desktop side ----
-def no_speech(e):
-    """What to show when speech could not be set up: (state, text). A system that has none yet is no error."""
+def no_speech(e, show, quietly):
+    """Say that speech could not be set up. A system that has none yet is no error, and only the window says so: a status
+    would end the request that the terminal is following."""
     if isinstance(e, backends.Missing):
-        return "idle", str(e)
-    return "error", f"{e}. Then start Peregrine again, or run: peregrine --setup"
+        return quietly("idle", str(e))
+    show("error", f"{e}. Then start Peregrine again, or run: peregrine --setup")
+
+
+def when(ready, f):
+    """f, but not before Peregrine has started: the link is up a little earlier."""
+    def later(*args):
+        ready.wait()
+        f(*args)
+    return later
 
 
 def sleep_due(now, st, sleep, busy):
@@ -664,9 +673,11 @@ def serve(a):
             request(text, early=early)
 
     desk.start()
-    desktop = desk.Desktop({"Ask": run(request), "Toggle": run(toggle), "Use": run(use), "Set": run(setting),
-                       "Stop": run(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": run(clear_history),
-                       "Quit": lambda: st.update(quit=True), "takeover": run(lambda: agent.takeover())})
+    started = threading.Event()
+    later = lambda f: run(when(started, f))
+    desktop = desk.Desktop({"Ask": later(request), "Toggle": later(toggle), "Use": later(use), "Set": later(setting),
+                       "Stop": later(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": later(clear_history),
+                       "Quit": lambda: st.update(quit=True), "takeover": later(lambda: agent.takeover())})
     try:
         first = planner.make(conf["model"])
     except Exception as e:                  # a missing key must not stop the app from opening
@@ -692,7 +703,7 @@ def serve(a):
         try:
             prepare.run(lambda text: show("idle", text))
         except Exception as e:
-            return show(*no_speech(e))
+            return no_speech(e, show, bridge.quiet.emit)
         st["speech"] = True
         speak_and_hear()
 
@@ -724,6 +735,7 @@ def serve(a):
     watcher.start()
     reporter.start()
     scheduler.start()
+    started.set()
     if not st["speech"]:
         run(set_up)()
     if a.window:

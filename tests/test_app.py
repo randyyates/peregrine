@@ -49,12 +49,37 @@ class SourceTest(unittest.TestCase):
 
 
 class NoSpeechTest(unittest.TestCase):
+    def tell(self, e):
+        shown, quietly = [], []
+        app.no_speech(e, lambda *a: shown.append(a), lambda *a: quietly.append(a))
+        return shown, quietly
+
     def test_a_system_without_speech_is_no_error(self):
-        self.assertEqual(app.no_speech(backends.Missing("Speech does not work here yet")), ("idle", "Speech does not work here yet"))
+        """Told in the window only: a status would end the request that the terminal is following."""
+        self.assertEqual(self.tell(backends.Missing("Speech does not work here yet")), ([], [("idle", "Speech does not work here yet")]))
 
     def test_a_failed_setup_says_what_to_do(self):
-        self.assertEqual(app.no_speech(RuntimeError("Setting up speech failed: x")),
-                         ("error", "Setting up speech failed: x. Then start Peregrine again, or run: peregrine --setup"))
+        self.assertEqual(self.tell(RuntimeError("Setting up speech failed: x")),
+                         ([("error", "Setting up speech failed: x. Then start Peregrine again, or run: peregrine --setup")], []))
+
+
+class EarlyTest(unittest.TestCase):
+    def test_a_request_that_comes_while_it_starts_waits_for_it(self):
+        ready, got = threading.Event(), []
+        ask = app.when(ready, got.append)
+        t = threading.Thread(target=ask, args=("open Safari",))
+        t.start()
+        t.join(0.1)
+        self.assertEqual((got, t.is_alive()), ([], True))
+        ready.set()
+        t.join(2)
+        self.assertEqual(got, ["open Safari"])
+
+    def test_every_handler_waits(self):
+        with open(os.path.join(ROOT, "peregrine", "app.py")) as f:
+            made = f.read().split("desktop = desk.Desktop({")[1].split("})")[0]
+        for name in ("Ask", "Toggle", "Use", "Set", "Stop", "ClearHistory", "takeover"):
+            self.assertRegex(made, f'"{name}": later\\(')
 
 
 class StartTest(unittest.TestCase):
