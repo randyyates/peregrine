@@ -249,11 +249,12 @@ class Scheduler:
             want = name.strip().strip(".")
             if not want:
                 gone = tasks
+            elif any(t["id"] == want for t in tasks):       # first: an id may have only digits
+                gone = [t for t in tasks if t["id"] == want]
             elif want.isdigit():
                 gone = tasks[int(want) - 1:int(want)] if int(want) >= 1 else []
             else:
-                gone = [t for t in tasks if t["id"] == want] or \
-                       [t for t in tasks if squash(want) in squash(t["text"]) or squash(want) in squash(t["when"])]
+                gone = [t for t in tasks if squash(want) in squash(t["text"]) or squash(want) in squash(t["when"])]
             if want and not gone:
                 raise ValueError("there is no such task. " + self.told())
             self.list = [t for t in self.list if not any(t is g for g in gone)]
