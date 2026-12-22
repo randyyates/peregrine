@@ -3,11 +3,11 @@ import json, os, socket, subprocess, sys, tempfile, threading, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
 from peregrine import actions, backends, lessons, planner, schedule
 from peregrine.backends import contract
-from peregrine.backends.mac import audio, keys, link, system
+from peregrine.backends.mac import audio, desktop, keys, link, system
 from tests.test_contract import LinkChecks
 try:
     import Quartz
-    from peregrine.backends.mac import apps, screen
+    from peregrine.backends.mac import apps, screen, windows
     from peregrine.backends.mac import input as mac_input
 except ImportError:                         # not a Mac, or not Peregrine's own Python there
     Quartz = None
@@ -577,6 +577,122 @@ class AppsTest(unittest.TestCase):
         self.assertEqual(apps.window("chrome"), ("Google Chrome", 5, 10, 800, 600))
         self.assertIsNone(apps.window("menubar"))
         self.assertIsNone(apps.window("nothing"))
+
+
+class DesktopTest(unittest.TestCase):
+    def test_the_command_is_quick(self):
+        """peregrine --quit must not load what only the running Peregrine needs."""
+        code = ("import sys; from peregrine import backends; backends.load('desktop', 'mac').Link().running();"
+                "print([m for m in ('objc', 'Quartz', 'PySide6') if m in sys.modules])")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True).stdout.strip(), "[]")
+
+    def test_a_hand_on_the_mouse(self):
+        ours, then = (500, 500), 100.0
+        for at, now, by_hand in (((560, 500), 101, False), ((561, 500), 101, True), ((530, 531), 101, True), ((900, 900), 100.2, False), ((900, 900), 100.3, True)):
+            self.assertEqual(desktop.by_hand(at, ours, then, now), by_hand, (at, now))
+
+    def setUp(self):
+        self.ran = []
+        class Program:
+            def __init__(me, args, **kw):
+                self.ran.append(me)
+                me.args, me.up = args, True
+            def kill(me): me.up = False
+            def wait(me): pass
+        self.addCleanup(setattr, desktop, "Popen", desktop.Popen)
+        desktop.Popen = Program
+
+    def test_a_notification_is_text_and_never_script(self):
+        text = '-e "quoted" \\ & (do shell script "x")'
+        desktop.Desktop.notify(None, text)
+        args = self.ran[0].args
+        self.assertEqual((args[0], args[-2:]), ("/usr/bin/osascript", ["Peregrine", text]))
+        self.assertNotIn("quoted", " ".join(args[:-1]))
+
+    def test_staying_awake(self):
+        desk = desktop.Desktop.__new__(desktop.Desktop)
+        desk.holds, desk.hold_lock = {}, threading.Lock()
+        desk.hold("sleep", "")
+        self.assertEqual(self.ran, [])
+        desk.hold("sleep", "tasks")
+        desk.hold("sleep", "tasks")
+        desk.hold("lock", "tasks")
+        self.assertEqual([p.args for p in self.ran], [["/usr/bin/caffeinate", flag, "-w", str(os.getpid())] for flag in ("-i", "-d")])
+        desk.hold("sleep", "")
+        self.assertEqual([p.up for p in self.ran], [False, True])
+        desk.hold("lock", "another reason")
+        self.assertEqual([p.up for p in self.ran], [False, True])      # held already, whatever for
+
+
+@unittest.skipUnless(Quartz, "needs PyObjC")
+class WholeDesktopTest(unittest.TestCase):
+    """The parts joined, with a stand-in for the screen and the events noted instead of sent."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(setattr, link, "PATH", link.PATH)
+        link.PATH = tmp.name + "/link.sock"
+        ScreenTest.setUp(self)
+        self.taken = threading.Event()
+        self.desk = desktop.Desktop({"takeover": self.taken.set})
+        self.addCleanup(self.desk.link.close)
+        self.addCleanup(self.desk.close)
+        self.events, self.at = [], (10, 10)
+        self.desk.input.post, self.desk.input.where = self.events.append, lambda: self.at
+
+    image = staticmethod(ScreenTest.image)
+
+    def test_it_works_as_one(self):
+        self.assertIsNone(self.desk.jpeg)
+        self.desk.connect()
+        self.assertTrue(self.desk.connected and self.desk.jpeg and self.desk.frame_at)
+        self.assertEqual(self.desk.frame_size, (1536, 992))
+        self.desk.run("click", [768, 496], lambda: False)
+        self.assertEqual(len(self.events), 3)
+        start = time.monotonic()
+        self.desk.run("wait", [100], lambda: False)
+        self.assertTrue(0.09 < time.monotonic() - start < 0.3)
+        with self.assertRaisesRegex(ValueError, "no app called"):
+            self.desk.run("open", ["nonsuch app"], lambda: False)
+        self.desk.close()
+        self.assertFalse(self.desk.connected)
+
+    def test_nothing_is_done_once_the_screen_is_gone(self):
+        self.desk.connect()
+        Eye.made[0].end("asleep")
+        with self.assertRaisesRegex(RuntimeError, "no longer"):
+            self.desk.run("click", [10, 10], lambda: False)
+        self.assertEqual(self.events, [])
+
+    def test_the_users_mouse_takes_over(self):
+        self.desk.connect()
+        self.desk.watch_pointer(True)
+        self.desk.watch_pointer(True)
+        time.sleep(0.15)
+        self.assertFalse(self.taken.is_set())       # it has not moved
+        self.at = (300, 300)
+        self.assertTrue(self.taken.wait(1))
+        self.desk.watch_pointer(False)
+        time.sleep(0.1)
+        self.taken.clear()
+        self.at = (800, 800)
+        self.assertFalse(self.taken.wait(0.2))
+
+    def test_our_own_moves_do_not(self):
+        self.desk.connect()
+        self.desk.watch_pointer(True)
+        self.desk.run("move", [768, 496], lambda: False)
+        self.at = self.desk.input.expected
+        self.assertFalse(self.taken.wait(0.5))
+        self.desk.watch_pointer(False)
+
+
+@unittest.skipUnless(Quartz, "needs PyObjC")
+class WindowsTest(unittest.TestCase):
+    def test_the_pill_is_below_the_camera(self):
+        self.assertEqual(windows.pill_top(10, 39), 49)
+        self.assertEqual(windows.pill_top(10, 0), 10)
+        self.assertEqual(windows.pill_top(200, 39), 200)
 
 
 if __name__ == "__main__":
