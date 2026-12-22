@@ -4,6 +4,10 @@ FACTS: dict = {}                            # contract.FACT_KEYS -> words
 SHORTCUTS: dict = {}                        # contract.MEANINGS -> keys, such as "ctrl+t"
 
 
+def key_codes(names):
+    """This system's codes for keys named as in contract.KEY_NAMES, in order. Raises KeyError for a name it lacks."""
+
+
 def secret_get(vendor):
     """The API key saved for a vendor, or None."""
 

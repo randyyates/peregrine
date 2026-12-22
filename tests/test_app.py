@@ -42,6 +42,15 @@ class SourceTest(unittest.TestCase):
                 self.assertNotIn(word, source, name)
 
 
+class StartTest(unittest.TestCase):
+    def test_the_backend_makes_the_application_before_qt_is_loaded(self):
+        """Linux must set a variable before PySide6 is imported: so the backend goes first, and imports it itself."""
+        with open(os.path.join(ROOT, "peregrine", "app.py")) as f:
+            serve = f.read().split("\ndef serve(a):")[1]
+        self.assertLess(serve.index("desk.application()"), serve.index("PySide6"))
+        self.assertNotIn("PySide6", "".join(line for line in open(os.path.join(ROOT, "peregrine", "app.py")) if not line.startswith(" ")))
+
+
 class TerminalTest(unittest.TestCase):
     def setUp(self):
         self.fake = backends.load("desktop", "fake")

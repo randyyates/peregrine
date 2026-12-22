@@ -4,13 +4,14 @@ app and shows a notification, so it runs only when asked:
     PEREGRINE_LIVE=1 python3 -m unittest tests.test_live
 
 Quit Peregrine first: only one may run. PEREGRINE_LIVE_APP names the app it opens (otherwise that test is skipped)."""
-import os, time, unittest
+import os, subprocess, sys, time, unittest
 from peregrine import backends
 from peregrine.backends import contract
+from tests.test_contract import LinkChecks
 
 
 @unittest.skipUnless(os.environ.get("PEREGRINE_LIVE"), "uses the real desktop: set PEREGRINE_LIVE=1, with Peregrine not running")
-class LiveTest(unittest.TestCase):
+class LiveTest(LinkChecks, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.desk = backends.load("desktop", backends.detect())
@@ -94,17 +95,16 @@ class LiveTest(unittest.TestCase):
     def test_the_screen_is_not_locked(self):
         self.assertFalse(self.desktop.locked())
 
-    def test_the_command_reaches_it(self):
-        link = self.desk.Link()
-        self.assertTrue(link.running())
-        link.send("Window")
-        link.send("Ask", "a test request")
-        self.assertTrue(self.spin(3, lambda: ("Ask", "a test request") in self.heard))
-        self.assertIn(("Window",), self.heard)
+    def wait(self, until):
+        self.spin(3, until)
 
     def test_a_second_one_is_refused(self):
-        with self.assertRaisesRegex(RuntimeError, "Peregrine is already running"):
-            self.desk.Desktop({m: (lambda *a: None) for m in (*contract.LINK_METHODS, "takeover")})
+        """Another Peregrine is another program: started as one, it must give up, saying why."""
+        code = f"from peregrine import backends; backends.load('desktop', {backends.detect()!r}).Desktop({{}})"
+        second = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                                cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        self.assertNotEqual(second.returncode, 0)
+        self.assertEqual(second.stderr.strip().splitlines()[-1], "RuntimeError: Peregrine is already running")
 
 
 if __name__ == "__main__":

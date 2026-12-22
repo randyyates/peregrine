@@ -22,6 +22,19 @@ class KeysTest(unittest.TestCase):
         self.assertIsNone(keys.keystrokes("é"))
 
 
+class StartTest(unittest.TestCase):
+    def test_qt_is_started_in_the_order_it_always_was(self):
+        """The module cannot be loaded without Linux's libraries, so its text is read."""
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "peregrine", "backends", "linux", "desktop.py")
+        with open(path) as f:
+            body = f.read().split("\ndef application():")[1].split("\ndef ")[0]
+        steps = ['os.environ["QT_NO_GLIB"] = "1"', "from PySide6 import", 'QApplication(["peregrine", "-platform", "xcb"])',
+                 'del os.environ["QT_NO_GLIB"]', 'setApplicationName("peregrine")', 'setApplicationDisplayName("Peregrine")',
+                 'setDesktopFileName("peregrine")']
+        places = [body.index(step) for step in steps]
+        self.assertEqual(places, sorted(places))
+
+
 class FactsTest(unittest.TestCase):
     def test_facts_and_shortcuts_are_complete(self):
         self.assertEqual(sorted(system.FACTS), sorted(contract.FACT_KEYS))

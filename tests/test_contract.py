@@ -1,5 +1,5 @@
 """Every backend must offer what peregrine/backends/contract says, under the same names and with the same arguments."""
-import ast, os, subprocess, sys, tempfile, threading, unittest
+import ast, os, subprocess, sys, tempfile, threading, time, unittest
 from peregrine import backends
 from peregrine.backends import contract
 
@@ -215,6 +215,14 @@ class Suite:
         name, channels = self.part("audio").microphone()
         self.assertTrue(isinstance(name, str) and channels >= 1)
 
+    def test_every_key_name_has_a_code(self):
+        names = sorted(contract.KEY_NAMES)
+        codes = self.part("system").key_codes(names)
+        self.assertEqual(len(codes), len(names))
+        self.assertTrue(all(isinstance(c, int) for c in codes))
+        with self.assertRaises(KeyError):
+            self.part("system").key_codes(["no such key"])
+
     def test_speech_setup_shape(self):
         audio = self.part("audio")
         self.assertTrue(all(isinstance(step[0], list) for step in audio.speech_packages()))
@@ -223,13 +231,52 @@ class Suite:
         self.assertIsInstance(audio.worker_env(sys.executable), dict)
 
 
-class FakeSuite(Suite, unittest.TestCase):
+class LinkChecks:
+    """The peregrine command's link to a running Peregrine. A subclass gives desk (the desktop part), desktop (one
+    that is running, made with handlers that note what they get in heard) and wait(until)."""
+
+    def test_link_carries_each_method(self):
+        link = self.desk.Link()
+        self.assertTrue(link.running())
+        del self.heard[:]
+        want = [(m, "text") if m in ("Ask", "Use", "Set") else (m,) for m in contract.LINK_METHODS]
+        for method, *args in want:
+            link.send(method, *args)
+        self.wait(lambda: len(self.heard) >= len(want))
+        self.assertEqual(self.heard, want)
+
+    def test_status_reaches_follower(self):
+        seen, gone = [], []
+        send = lambda: threading.Timer(0.1, lambda: (self.desktop.status("thinking", "one"), self.desktop.status("idle", "two"))).start()
+        follower = threading.Thread(target=self.desk.Link().follow, args=(lambda s, t: seen.append((s, t)) or s == "idle", lambda: gone.append(1), send))
+        follower.start()
+        self.wait(lambda: not follower.is_alive())
+        self.assertFalse(follower.is_alive())
+        self.assertEqual((seen, gone), ([("thinking", "one"), ("idle", "two")], []))
+
+    def test_errors_are_exceptions(self):
+        self.assertTrue(self.desk.ERRORS)
+        self.assertTrue(all(isinstance(e, type) and issubclass(e, BaseException) for e in self.desk.ERRORS))
+
+
+class FakeSuite(Suite, LinkChecks, unittest.TestCase):
     """The fake keeps everything in memory, so nothing here needs a desktop."""
     backend, live = "fake", True
 
     def setUp(self):
-        self.part("desktop").reset()
-        self.addCleanup(self.part("desktop").reset)
+        self.desk = self.part("desktop")
+        self.desk.reset()
+        self.addCleanup(self.desk.reset)
+        if self._testMethodName in dir(LinkChecks):
+            self.desktop, self.heard = self.desktop()
+
+    def wait(self, until):
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not until():
+            time.sleep(0.01)
+
+    def test_nothing_is_running_at_first(self):
+        self.assertFalse(self.desk.Link().running())
 
     def desktop(self, **handlers):
         heard = []
@@ -269,15 +316,6 @@ class FakeSuite(Suite, unittest.TestCase):
         system.LOGS[4242] = "/tmp/build.log"
         self.assertEqual((system.log_of(4242), system.log_of(1)), ("/tmp/build.log", ""))
 
-    def test_link_carries_each_method(self):
-        link = self.part("desktop").Link()
-        self.assertFalse(link.running())
-        _, heard = self.desktop()
-        self.assertTrue(link.running())
-        for method in contract.LINK_METHODS:
-            link.send(method, *(["text"] if method in ("Ask", "Use", "Set") else []))
-        self.assertEqual(heard, [(m, "text") if m in ("Ask", "Use", "Set") else (m,) for m in contract.LINK_METHODS])
-
     def test_send_when_none_running(self):
         module = self.part("desktop")
         with self.assertRaises(module.ERRORS):
@@ -287,19 +325,6 @@ class FakeSuite(Suite, unittest.TestCase):
         self.desktop()
         with self.assertRaisesRegex(RuntimeError, "Peregrine is already running"):
             self.desktop()
-
-    def test_status_reaches_follower(self):
-        module = self.part("desktop")
-        desktop, _ = self.desktop()
-        seen, gone = [], []
-        follower = threading.Thread(target=module.Link().follow, args=(lambda s, t: seen.append((s, t)) or s == "idle", lambda: gone.append(1), lambda: None))
-        follower.start()
-        module.followed.wait(2)
-        desktop.status("thinking", "one")
-        desktop.status("idle", "two")
-        follower.join(2)
-        self.assertFalse(follower.is_alive())
-        self.assertEqual((seen, gone), ([("thinking", "one"), ("idle", "two")], []))
 
     def test_follower_hears_when_it_quits(self):
         module = self.part("desktop")

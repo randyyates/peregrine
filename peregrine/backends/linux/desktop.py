@@ -491,11 +491,13 @@ def start():
 
 
 def application():
-    from PySide6 import QtWidgets
     os.environ["QT_NO_GLIB"] = "1"          # GLib runs in its own thread: see start()
+    from PySide6 import QtWidgets
     # X11 (XWayland) lets the pill sit on top without ever taking the focus.
     app = QtWidgets.QApplication(["peregrine", "-platform", "xcb"])
     del os.environ["QT_NO_GLIB"]            # apps we launch must not inherit it
+    app.setApplicationName("peregrine")
+    app.setApplicationDisplayName("Peregrine")
     app.setDesktopFileName("peregrine")
     return app
 

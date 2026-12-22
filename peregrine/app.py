@@ -255,11 +255,11 @@ class Stamped:
 
 def serve(a):
     sys.stdout, sys.stderr = Stamped(sys.stdout), Stamped(sys.stderr)
+    desk = backends.load("desktop")
+    app = desk.application()                # before Qt is loaded here: a backend may have to prepare for that
     from PySide6 import QtCore, QtWidgets
     from .agent import Agent
     from .gui import Overlay, Pill, Subtitles, Tray, Window, icon
-    desk = backends.load("desktop")
-    app = desk.application()
     app.setApplicationName("peregrine")
     app.setApplicationDisplayName("Peregrine")
     app.setWindowIcon(icon())

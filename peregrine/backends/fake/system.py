@@ -1,5 +1,6 @@
 """Facts, the keyring and running programs, all in memory. Tests set TABLE, LOGS and ENDED."""
 import os
+from ..contract import KEY_NAMES
 
 FACTS = {"system": "test", "computer": "test", "shortcut": "F12", "example_keys": "meta+l, return",
          "address_key": "meta+l", "read_key": "from the test keyring", "keyring": "the test keyring"}
@@ -15,6 +16,13 @@ ENDED = {}                                  # "pid start": "ended" or "ended N"
 def reset():
     for d in (SECRETS, TABLE, LOGS, ENDED):
         d.clear()
+
+
+def key_codes(names):
+    order = sorted(KEY_NAMES)
+    if any(n not in KEY_NAMES for n in names):
+        raise KeyError(next(n for n in names if n not in KEY_NAMES))
+    return [order.index(n) for n in names]
 
 
 def secret_get(vendor):

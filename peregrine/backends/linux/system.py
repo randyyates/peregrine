@@ -1,5 +1,6 @@
 """Linux: what the texts call things, the keyring, running programs. Imports only the standard library when loaded."""
 import fcntl, os, select, struct
+from . import keys
 
 FACTS = {"system": "Linux (KDE Plasma)", "computer": "a Linux computer", "shortcut": "Meta+Space",
          "example_keys": "ctrl+l, return, alt+tab, escape, meta", "address_key": "ctrl+l",
@@ -7,6 +8,10 @@ FACTS = {"system": "Linux (KDE Plasma)", "computer": "a Linux computer", "shortc
 SHORTCUTS = {"new_tab": "ctrl+t", "next_tab": "ctrl+tab", "previous_tab": "ctrl+shift+tab", "back": "alt+left",
              "zoom_in": "ctrl+=", "zoom_out": "ctrl+-", "undo": "ctrl+z", "redo": "ctrl+shift+z", "copy": "ctrl+c",
              "paste": "ctrl+v", "save": "ctrl+s"}
+
+
+def key_codes(names):
+    return keys.codes(names)
 
 
 # ---- the keyring: KWallet or GNOME Keyring, through libsecret ----
