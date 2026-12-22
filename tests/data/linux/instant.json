@@ -1,0 +1,44 @@
+{
+ "scroll down": [
+  "wheel 6"
+ ],
+ "page up": [
+  "press pageup"
+ ],
+ "next tab": [
+  "press ctrl+tab"
+ ],
+ "previous tab": [
+  "press ctrl+shift+tab"
+ ],
+ "new tab": [
+  "press ctrl+t"
+ ],
+ "go back": [
+  "press alt+left"
+ ],
+ "zoom in": [
+  "press ctrl+="
+ ],
+ "zoom out": [
+  "press ctrl+-"
+ ],
+ "undo": [
+  "press ctrl+z"
+ ],
+ "redo that": [
+  "press ctrl+shift+z"
+ ],
+ "copy": [
+  "press ctrl+c"
+ ],
+ "paste it": [
+  "press ctrl+v"
+ ],
+ "save": [
+  "press ctrl+s"
+ ],
+ "press enter": [
+  "press enter"
+ ]
+}
