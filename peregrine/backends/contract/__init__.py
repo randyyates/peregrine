@@ -11,6 +11,8 @@ ALIASES = {"esc": "escape", "enter": "return", "control": "ctrl", "del": "delete
            " ": "space", "\n": "return", "\t": "tab"}
 # Shortcuts the user can ask for by what they do; a backend's SHORTCUTS gives the keys for each.
 MEANINGS = ("new_tab", "next_tab", "previous_tab", "back", "zoom_in", "zoom_out", "undo", "redo", "copy", "paste", "save")
+# Key presses that delete for good, on one system or another: never without the user's word.
+RISKY_KEYS = (frozenset({"shift", "delete"}), frozenset({"meta", "shift", "backspace"}), frozenset({"meta", "alt", "backspace"}))
 # What the peregrine command can ask of the running Peregrine. The first three take one text.
 LINK_METHODS = ("Ask", "Use", "Set", "Toggle", "Window", "ClearHistory", "Stop", "Quit")
 # What a backend's FACTS says in words, for the texts the model and the user read.

@@ -42,6 +42,21 @@ class SourceTest(unittest.TestCase):
                 self.assertNotIn(word, source, name)
 
 
+    def test_the_shortcut_is_the_backends(self):
+        for name in ("app", "gui"):
+            with open(os.path.join(ROOT, "peregrine", name + ".py")) as f:
+                self.assertNotIn("Meta+Space", f.read(), name)
+
+
+class NoSpeechTest(unittest.TestCase):
+    def test_a_system_without_speech_is_no_error(self):
+        self.assertEqual(app.no_speech(backends.Missing("Speech does not work here yet")), ("idle", "Speech does not work here yet"))
+
+    def test_a_failed_setup_says_what_to_do(self):
+        self.assertEqual(app.no_speech(RuntimeError("Setting up speech failed: x")),
+                         ("error", "Setting up speech failed: x. Then start Peregrine again, or run: peregrine --setup"))
+
+
 class StartTest(unittest.TestCase):
     def test_the_backend_makes_the_application_before_qt_is_loaded(self):
         """Linux must set a variable before PySide6 is imported: so the backend goes first, and imports it itself."""

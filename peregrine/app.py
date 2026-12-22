@@ -217,6 +217,13 @@ def main():
 
 
 # ---- the desktop side ----
+def no_speech(e):
+    """What to show when speech could not be set up: (state, text). A system that has none yet is no error."""
+    if isinstance(e, backends.Missing):
+        return "idle", str(e)
+    return "error", f"{e}. Then start Peregrine again, or run: peregrine --setup"
+
+
 def sleep_due(now, st, sleep, busy):
     """Whether to stop listening now ("sleep"), to warn that it will ("warn"), or neither (None). st: on, brief, heard,
     talking, warned. sleep: the user's setting; off keeps it listening. A short listen for a reply to a report always ends."""
@@ -256,6 +263,7 @@ class Stamped:
 def serve(a):
     sys.stdout, sys.stderr = Stamped(sys.stdout), Stamped(sys.stderr)
     desk = backends.load("desktop")
+    shortcut = words()["shortcut"]
     app = desk.application()                # before Qt is loaded here: a backend may have to prepare for that
     from PySide6 import QtCore, QtWidgets
     from .agent import Agent
@@ -684,7 +692,7 @@ def serve(a):
         try:
             prepare.run(lambda text: show("idle", text))
         except Exception as e:
-            return show("error", f"{e}. Then start Peregrine again, or run: peregrine --setup")
+            return show(*no_speech(e))
         st["speech"] = True
         speak_and_hear()
 
@@ -742,7 +750,7 @@ def serve(a):
             st["warned"] = st["heard"]
             pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")
         if due == "sleep":
-            wake = "Say “Hey Peregrine” or press Meta+Space" if conf["wake"] else "Press Meta+Space"
+            wake = f"Say “Hey Peregrine” or press {shortcut}" if conf["wake"] else f"Press {shortcut}"
             run(listen)(False, False, "" if st["brief"] else f"Stopped listening after {SLEEP_AFTER // 60} quiet minutes. {wake}")
         elif not st["on"] and not agent.job and not agent.acting and not agent.question:
             if personality.due() and now - st["used"] > 20:
@@ -758,7 +766,7 @@ def serve(a):
     timer.start(500)                        # also lets Python see Ctrl+C
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
-    print("Peregrine is ready. Press Meta+Space and talk.", flush=True)
+    print(f"Peregrine is ready. Press {shortcut} and talk.", flush=True)
     app.exec()
     desktop.watch_pointer(False)
     desktop.close()

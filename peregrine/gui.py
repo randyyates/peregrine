@@ -756,7 +756,7 @@ class Window(QtWidgets.QWidget):
         self.resize(460, 520)
         logo, name = QtWidgets.QLabel(), QtWidgets.QLabel("<b style='font-size:20pt'>Peregrine</b>")
         logo.setPixmap(icon().pixmap(72, 72))
-        self.status = QtWidgets.QLabel("Press Meta+Space and talk, or type below")
+        self.status = QtWidgets.QLabel(f"Press {backends.load('system').FACTS['shortcut']} and talk, or type below")
         self.status.setWordWrap(True)
         self.chat, self.last = Chat(), None
         self.box = QtWidgets.QLineEdit(placeholderText="Ask Peregrine to do something…")

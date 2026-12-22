@@ -421,6 +421,10 @@ class ActionsTest(unittest.TestCase):
         self.assertTrue(actions.risky("press", ["shift+del"]))
         self.assertTrue(actions.risky("press", ["Shift+Delete"]))
         self.assertFalse(actions.risky("press", ["shift+d"]))
+        for keys in ("cmd+shift+backspace", "Cmd+Alt+Backspace"):      # a Mac: empty the Trash, delete without it
+            self.assertTrue(actions.risky("press", [keys]), keys)
+        for keys in ("cmd+backspace", "delete", "backspace", "shift+backspace"):
+            self.assertFalse(actions.risky("press", [keys]), keys)
 
     def test_shortcuts_by_meaning(self):
         no, keys = lambda n: False, {"new_tab": "meta+t", "back": "meta+[", "redo": "meta+shift+z", "zoom_in": "meta+="}

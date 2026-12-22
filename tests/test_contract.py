@@ -212,7 +212,10 @@ class Suite:
     def test_microphone_shape(self):
         if not self.live:
             self.skipTest("asks the sound system: set PEREGRINE_LIVE=1")
-        name, channels = self.part("audio").microphone()
+        try:
+            name, channels = self.part("audio").microphone()
+        except backends.Missing as e:
+            self.skipTest(str(e))
         self.assertTrue(isinstance(name, str) and channels >= 1)
 
     def test_every_key_name_has_a_code(self):
@@ -225,7 +228,11 @@ class Suite:
 
     def test_speech_setup_shape(self):
         audio = self.part("audio")
-        self.assertTrue(all(isinstance(step[0], list) for step in audio.speech_packages()))
+        try:
+            steps = audio.speech_packages()
+        except backends.Missing as e:
+            self.skipTest(str(e))
+        self.assertTrue(all(isinstance(step[0], list) for step in steps))
         self.assertTrue(all(len(m) == 3 for m in audio.stt_models()))
         self.assertTrue(audio.stt_models() and audio.tts_providers())
         self.assertIsInstance(audio.worker_env(sys.executable), dict)
