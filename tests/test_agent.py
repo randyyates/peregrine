@@ -1,26 +1,9 @@
 import json, threading, time, unittest
 from peregrine import actions
 from peregrine.agent import Agent
+from peregrine.backends.fake.desktop import Desktop as FakeDesktop
 
 json_quote = json.dumps
-
-
-class FakeDesktop:
-    jpeg = b"x"
-    def __init__(self): self.ran = []
-    def connect(self): pass
-    def find_app(self, n): return n in ("firefox", "kate")
-    def run(self, verb, args, cancelled): self.ran.append((verb, *args))
-    def settle(self, cancelled): pass
-    def watch_pointer(self, on): pass
-    def place(self): return {"origin": (0, 0), "size": (2560, 1440), "frame": (1536, 864)}
-    def watch(self, seconds, area, cancelled):
-        self.watched = seconds, *area
-        while getattr(self, "slow", False) and not cancelled():
-            time.sleep(0.005)
-        if area == (9, 9, 9, 9):
-            raise ValueError("not a part of the screen")
-        return [] if cancelled() else [(0.0, b"a"), (0.5, None), (1.0, b"b")]
 
 
 class FakePlanner:
