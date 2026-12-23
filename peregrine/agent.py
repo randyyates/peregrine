@@ -491,7 +491,13 @@ class Agent:
             seen = self._look()
             if seen:
                 prompt = f"{seen}\n{prompt}"
-            first = self.planner.ask(prompt, clip or self.desktop.jpeg, on_line, cancelled)
+            shot = clip or self.desktop.jpeg
+            if shot is None:                # never an old picture: the model is told, and tells the user
+                why = getattr(self.desktop, "blind", "") or "no picture came from the screen"
+                print(f"no screenshot: {why}", flush=True)
+                prompt = (f"[You cannot see the screen now: {why}. Do not click, type or point at anything you saw "
+                          "before. Tell the user that you cannot see the screen, and do only what needs no screen.]\n" + prompt)
+            first = self.planner.ask(prompt, shot, on_line, cancelled)
             clip = None                     # the recording is gone once the model has had it
             used = getattr(self.planner, "used", None)
             print(f"turn {turn + 1}: first text {first or 0:.2f}s, {state['did']} actions" +

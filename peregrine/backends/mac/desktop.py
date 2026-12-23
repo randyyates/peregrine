@@ -26,6 +26,8 @@ class Desktop:
         self.watching = None                # an Event that ends the watch on the pointer
 
     # ---- the screen ----
+    blind = ""                              # the Mac's screen reopens its stream by itself: see screen.Screen
+
     @property
     def jpeg(self):
         return self.screen.jpeg

@@ -6,7 +6,9 @@ ERRORS: tuple = ()                          # what a failed call to the link or 
 class Desktop:
     """What the agent drives. One per running Peregrine."""
     shortcuts: dict                         # contract.MEANINGS -> keys, such as "ctrl+t"
-    jpeg: bytes                             # a screenshot of the view, made when asked for, or None before connect()
+    jpeg: bytes                             # a screenshot of the view, made when asked for, or None before connect() and
+                                            # when the screen cannot be seen: never an old picture
+    blind: str                              # why the screen cannot be seen now, or "": set when jpeg is None
     frame_size: tuple                       # the screenshots' size in pixels
     frame_at: float                         # time.monotonic() when the screen last changed
     connected: bool                         # connect() has succeeded and close() has not been called since

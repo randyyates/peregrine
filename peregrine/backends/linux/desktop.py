@@ -10,7 +10,10 @@ from .clipboard import Paster
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
-FPS = 10                                    # frames a second asked of the screen (it gives a few more as it changes); pictures are made when asked
+FPS, IDLE = 10, 1                           # frames a second kept from the screen while pictures are wanted, and otherwise
+WANTED = 5.0                                # seconds after the last picture asked for that FPS goes on
+STALE = 2.0                                 # without a frame for this long, a screenshot first checks that the screen still sends
+
 QUALITY, GLIMPSE = 85, 160                  # JPEG quality (text suffers below), and the longest side of a glimpse
 BUS, OBJ = "io.github.peregrine.App", "/app"
 KLIPPER = "org.kde.klipper", "/klipper", "org.kde.klipper.klipper"
@@ -31,6 +34,24 @@ V = GLib.Variant
 ERRORS = (GLib.Error,)
 
 
+class Frame:
+    """A frame of the screen, copied out of the stream's buffer: its pixels (BGRx), size and row layout."""
+    __slots__ = ("data", "width", "height", "stride", "offset")
+
+    def __init__(self, sample):
+        buf, caps = sample.get_buffer(), sample.get_caps().get_structure(0)
+        self.width, self.height = caps.get_value("width"), caps.get_value("height")
+        meta = GstVideo.buffer_get_video_meta(buf)
+        self.stride, self.offset = (meta.stride[0], meta.offset[0]) if meta else (self.width * 4, 0)
+        ok, info = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            raise RuntimeError("a frame of the screen could not be read")
+        try:
+            self.data = bytes(info.data)
+        finally:
+            buf.unmap(info)
+
+
 def parent(pid):
     try:
         with open(f"/proc/{pid}/stat") as f:
@@ -41,6 +62,7 @@ def parent(pid):
 
 class Desktop:
     shortcuts = system.SHORTCUTS
+    blind = ""                              # see _again
 
     def __init__(self, handlers):
         """handlers: {"Ask": fn(text), "Toggle": fn(), "Stop": fn(), "Quit": fn(), "takeover": fn()}"""
@@ -49,7 +71,7 @@ class Desktop:
         self.expected, self.moved_at, self.frame_at = None, 0.0, 0.0
         self.size = self.frame_size = (0, 0)
         self.origin, self.sink = (0, 0), None
-        self.raw = None                     # the newest frame from the screen, at full size: a Gst.Sample
+        self._frames()
         self.rect = (0, 0, 0, 0)            # the view: what the screenshots show, on the desktop
         self.made, self.made_lock = None, threading.Lock()     # the last screenshot made: (what it was made of, JPEG)
         self.holds, self.hold_lock = {}, threading.Lock()      # what: (cookie, why)
@@ -128,28 +150,53 @@ class Desktop:
             PORTAL, PATH, "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
             V("(oa{sv})", (s, {})), None, 0, 5000, None, None)
         self.fd = fds.get(out.unpack()[0])
-        self._play(f"pipewiresrc fd={self.fd} path={self.node} do-timestamp=true")
+        self.source = f"pipewiresrc fd={self.fd} path={self.node}"
+        self._play(self.source)
         self.session = s
-        end = time.monotonic() + 5
-        while self.raw is None:
-            if time.monotonic() > end:
-                self.close()
-                raise RuntimeError("no picture arrived from the screen")
-            time.sleep(0.02)
+        if not self._arrives(5):
+            self.close()
+            raise RuntimeError("no picture arrived from the screen")
+
+    # ---- the screen's frames ----
+    # The screen's stream lends Peregrine three buffers, and sends no frame while it has none free. Until 0.7.2 the
+    # newest frame was kept in its buffer, and a recording kept one more: with two of three held, the stream stopped,
+    # and as a held buffer was let go only for a newer frame, it stopped for good (seen on 2026-12-23, and made to
+    # happen by keeping two frames). Now every frame kept is copied out at once, and the buffer goes back; the newest
+    # frame not yet copied waits in its buffer for at most a second.
+    def _frames(self):
+        self.raw = None                     # the newest frame kept: a Frame, a copy in Peregrine's own memory
+        self.heard = 0.0                    # when the screen last sent a frame, kept or not
+        self.pending, self.kept_at, self.wanted_at = None, 0.0, 0.0     # a frame not yet copied, in the stream's buffer
+        self.frame_lock, self.again_lock = threading.Condition(), threading.Lock()
+        self.blind = ""                     # why the screen cannot be seen, after trying again; "" when it can
 
     def _play(self, source):
-        """Like OBS: the screen's frames as they come, about FPS a second, kept as they are. Nothing is converted or
-        encoded until a picture is wanted: only the newest frame is kept."""
+        """Like OBS: the screen's frames as they come. Nothing is converted or encoded until a picture is wanted."""
         Gst.init(None)
         self.pipe = Gst.parse_launch(
-            f"{source} ! videorate drop-only=true max-rate={FPS} ! videoconvert ! video/x-raw,format=BGRx ! "
+            f"{source} ! videoconvert ! video/x-raw,format=BGRx ! "
             "appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false enable-last-sample=false")
         self.sink = self.pipe.get_by_name("sink")
         self.sink.connect("new-sample", self._frame)
         _, first = self.pipe.iterate_sources().next()      # the screen itself
         first.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self._format)
-        self.formats, self.raw = 0, None
+        self.formats = 0
+        with self.frame_lock:
+            self.raw = self.pending = None
+            self.heard = 0.0
+        if not getattr(self, "keeper", None) or not self.keeper.is_alive():
+            self.keeper = threading.Thread(target=self._keep, daemon=True, name="frame keeper")
+            self.keeper.start()
         self.pipe.set_state(Gst.State.PLAYING)
+
+    def _arrives(self, seconds):
+        """Whether a frame comes within seconds."""
+        end = time.monotonic() + seconds
+        with self.frame_lock:
+            while self.raw is None and self.pending is None:
+                if not self.frame_lock.wait(max(0, end - time.monotonic())) and time.monotonic() >= end:
+                    return False
+        return True
 
     def _format(self, pad, info):
         """Say in the log each time the screen's stream sets up its format, as that is when it went wrong before."""
@@ -162,37 +209,110 @@ class Desktop:
         return Gst.PadProbeReturn.OK
 
     def _frame(self, sink):
-        self.raw = sink.emit("pull-sample")
-        self.frame_at = time.monotonic()
+        """Each frame from the screen: copied and kept if it is time for one, else left waiting (and the one waiting
+        before it let go). Timed by this computer's clock, never by the stream's."""
+        sample = sink.emit("pull-sample")
+        now = time.monotonic()
+        with self.frame_lock:
+            self.heard = self.frame_at = now
+            if now - self.kept_at >= self._every(now):
+                self.pending = None
+                self._take(sample, now)
+            else:
+                self.pending = sample
+            self.frame_lock.notify_all()
         return Gst.FlowReturn.OK
+
+    def _every(self, now):
+        return 1 / (FPS if now - self.wanted_at < WANTED else IDLE)
+
+    def _take(self, sample, now):
+        """Keep a copy of the frame (frame_lock held). Its buffer goes back when sample is let go."""
+        self.raw, self.kept_at = Frame(sample), now
+
+    def _keep(self):
+        """Copy a frame that waits, once it is due, so that its buffer goes back within a second at most."""
+        while True:
+            with self.frame_lock:
+                if self.pending is None:
+                    self.frame_lock.wait(1)
+                    continue
+                now = time.monotonic()
+                due = self.kept_at + self._every(now)
+                if now < due:
+                    self.frame_lock.wait(due - now)
+                    continue
+                sample, self.pending = self.pending, None
+                self._take(sample, now)
+
+    def newest(self, check=True):
+        """The newest frame, copied now if one waits. With check, a screen silent for STALE seconds is first asked
+        again; if it still sends nothing, the capture is reopened. None when the screen cannot be seen."""
+        now = time.monotonic()
+        with self.frame_lock:
+            self.wanted_at = now
+            if self.pending is not None:
+                sample, self.pending = self.pending, None
+                self._take(sample, now)
+            if not check or (self.raw is not None and now - self.heard < STALE):
+                return self.raw
+        return self._again()
+
+    def _again(self):
+        """Ask the screen again: the pipeline anew (a tenth of a second), then the whole screen share. Says in the log
+        what it did, and sets blind if neither brought a frame."""
+        with self.again_lock:
+            if self.raw is not None and time.monotonic() - self.heard < STALE:
+                return self.newest(check=False)         # another thread just did it
+            return self._reopen()
+
+    def _reopen(self):
+        silent = f"{time.monotonic() - self.heard:.0f} s" if self.heard else "ever"
+        if self.sink:
+            self.pipe.set_state(Gst.State.NULL)
+        self._play(self.source)
+        if self._arrives(1.5):
+            self.blind = ""
+            return self.newest(check=False)
+        print(f"no frame from the screen for {silent}, even with the stream opened again: sharing the screen anew", flush=True)
+        try:
+            self._unshare()
+            self.connect()
+            self.blind = ""
+            print("the screen is seen again", flush=True)
+            return self.newest(check=False)
+        except Exception as e:
+            self.blind = f"no picture comes from the screen, even after opening the screen share again ({e})"
+            print(f"cannot see the screen: {self.blind}", flush=True)
+            return None
 
     @property
     def jpeg(self):
-        """The view as it is now, made only when asked for, and once for each frame."""
-        sample, rect, size = self.raw, self.rect, self.frame_size
+        """The view as it is now, made only when asked for, and once for each frame. None when the screen cannot be
+        seen: never an old picture."""
+        if not getattr(self, "source", None):
+            return None
+        sample, rect, size = self.newest(), self.rect, self.frame_size
         if sample is None:
             return None
         with self.made_lock:
-            if self.made and self.made[0] == (id(sample), rect, size):
-                return self.made[1]
+            if self.made and self.made[0] is sample and self.made[1:3] == (rect, size):
+                return self.made[3]
             picture = self._cut(sample, rect, size)
-            self.made = (id(sample), rect, size), picture
+            self.made = sample, rect, size, picture     # the frame itself, not its id: a new frame can get an old id
             return picture
 
-    def _cut(self, sample, rect, size, quality=QUALITY):
-        """A JPEG of rect (on the desktop) of a frame, at size. Only the rows that are needed are copied: a frame of two
+    def _cut(self, frame, rect, size, quality=QUALITY):
+        """A JPEG of rect (on the desktop) of a frame, at size. Only the rows that are needed are used: a frame of two
         monitors is 30 MB."""
         from PySide6 import QtCore, QtGui
-        buf, caps = sample.get_buffer(), sample.get_caps().get_structure(0)
-        width, height = caps.get_value("width"), caps.get_value("height")
-        meta = GstVideo.buffer_get_video_meta(buf)
-        stride, start = (meta.stride[0], meta.offset[0]) if meta else (width * 4, 0)
+        data, width, height, stride, start = frame.data, frame.width, frame.height, frame.stride, frame.offset
         kx, ky = width / self.size[0], height / self.size[1]          # the frame's pixels for each unit of the desktop
         x = max(0, min(width - 1, round((rect[0] - self.origin[0]) * kx)))
         y = max(0, min(height - 1, round((rect[1] - self.origin[1]) * ky)))
         w, h = max(1, min(width - x, round(rect[2] * kx))), max(1, min(height - y, round(rect[3] * ky)))
         step = max(1, h // (2 * size[1]))   # rows to skip: twice as many as the picture has are kept, then smoothed
-        rows = b"".join(buf.extract_dup(start + r * stride + x * 4, w * 4) for r in range(y, y + h, step))
+        rows = b"".join(data[start + r * stride + x * 4:start + r * stride + (x + w) * 4] for r in range(y, y + h, step))
         image = QtGui.QImage(rows, w, len(rows) // (w * 4), w * 4, QtGui.QImage.Format_RGB32)
         if (image.width(), image.height()) != tuple(size):
             image = image.scaled(*size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
@@ -224,13 +344,17 @@ class Desktop:
     def glimpse(self, area):
         rect = self._area(area)
         size = sight.fit(rect[2], rect[3], GLIMPSE)
-        return self._cut(self.raw, rect, size, 60) if self.raw else None
+        frame = self.newest(check=time.monotonic() - self.heard > 10 * STALE)     # live mode looks for long: ask now and then
+        return self._cut(frame, rect, size, 60) if frame else None
 
     def watch(self, seconds, area, cancelled):
         """Record the view, or the area (x, y, w, h) of it. Returns [(seconds, JPEG)], with None for a picture that
         is the same as the one before. It is only ever in memory."""
         rect = self._area(area)
-        kx = (self.raw.get_caps().get_structure(0).get_value("width") / self.size[0]) if self.raw else 1
+        frame = self.newest()
+        if frame is None:
+            return []
+        kx = frame.width / self.size[0]
         size = sight.fit(rect[2] * kx, rect[3] * kx, sight.CLIP_EDGE)
         clip, last = [], None
         time.sleep(0.15)                    # the sign that it is recording shows first
@@ -240,7 +364,7 @@ class Desktop:
                 if cancelled():
                     return []
                 time.sleep(0.005)
-            sample, at = self.raw, time.monotonic() - start
+            sample, at = self.newest(check=False), time.monotonic() - start
             if sample is last:              # nothing on the screen changed since
                 clip.append((at, None))
                 continue
@@ -275,9 +399,15 @@ class Desktop:
 
     def close(self):
         self.paster.finish()
+        self._unshare()
+
+    def _unshare(self):
+        """End the screen share: its pipeline and its portal session."""
         if self.sink:
             self.pipe.set_state(Gst.State.NULL)
-            self.sink = self.raw = None
+            self.sink = None
+            with self.frame_lock:
+                self.raw = self.pending = None
         if self.session:
             try:
                 self._call(PORTAL, self.session, "org.freedesktop.portal.Session", "Close")

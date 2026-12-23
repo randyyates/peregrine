@@ -2,8 +2,11 @@
 
 The real source is pipewiresrc, which answers a request to negotiate again by leaving the screen's stream and joining
 it anew. On 2026-12-22 that left Peregrine's pictures stuck at the moment of a recording, twice. The pipeline now has
-nothing that could ask: it keeps the newest frame as it is, and pictures are cut from it when wanted."""
-import os, time, unittest
+nothing that could ask.
+
+It also lends only three buffers, and sends nothing while none is free. On 2026-12-23 the pictures stopped for good
+when Peregrine held two of them (the newest frame, and one more during a recording): see LentTest."""
+import os, threading, time, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
@@ -24,21 +27,32 @@ def picture(jpeg):
     return QtGui.QImage.fromData(jpeg)
 
 
+def bare(source):
+    """A Desktop with no D-Bus and no portal: only the pipeline, on source."""
+    d = desktop.Desktop.__new__(desktop.Desktop)
+    d.size, d.origin, d.frame_at, d.sink = (1280, 360), (0, 0), 0.0, None
+    d.rect, d.frame_size = (0, 0, 1280, 360), (640, 180)
+    d.made, d.made_lock = None, desktop.threading.Lock()
+    d._frames()
+    d.source = source
+    d._play(source)
+    return d
+
+
 @unittest.skipIf(desktop is None, "needs GStreamer and PySide6")
 class CaptureTest(unittest.TestCase):
     def setUp(self):
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-        d = self.d = desktop.Desktop.__new__(desktop.Desktop)       # no D-Bus, no portal: only the pipeline
-        d.size, d.origin, d.frame_at, d.sink = (1280, 360), (0, 0), 0.0, None
-        d.rect, d.frame_size = (0, 0, 1280, 360), (640, 180)
-        d.made, d.made_lock = None, desktop.threading.Lock()
-        d._play(SOURCE)
-        self.addCleanup(d.pipe.set_state, Gst.State.NULL)
+        d = self.d = bare(self.source())
+        self.addCleanup(lambda: d.pipe.set_state(Gst.State.NULL))
         self.asked = []
         source = d.pipe.get_by_name("screen").get_static_pad("src")
         source.add_probe(Gst.PadProbeType.EVENT_UPSTREAM, lambda pad, info: (
             self.asked.append(info.get_event().type), Gst.PadProbeReturn.OK)[1])
         self.wait(lambda: d.jpeg is not None)
+
+    def source(self):
+        return SOURCE
 
     def wait(self, done, most=5):
         end = time.monotonic() + most
@@ -111,11 +125,123 @@ class CaptureTest(unittest.TestCase):
     def test_a_cancelled_recording_gives_nothing(self):
         self.assertEqual(self.d.watch(1, None, lambda: True), [])
 
+    def test_a_screen_silent_for_long_is_asked_again(self):
+        """No frame for STALE seconds: before the screenshot the stream is opened anew, and the picture is new."""
+        old = self.d.raw
+        self.d.heard -= desktop.STALE + 1
+        played = []
+        play = self.d._play
+        self.d._play = lambda source: (played.append(source), play(source))
+        shot = self.d.jpeg
+        self.assertEqual(played, [SOURCE])
+        self.assertIsNotNone(shot)
+        self.assertIsNot(self.d.raw, old)
+        self.assertEqual(self.d.blind, "")
+        self.assertEqual(self.d.jpeg, shot)                     # and only once: it sends again
+
+    def test_a_screen_that_sends_nothing_gives_no_picture_and_says_why(self):
+        """Not even after the stream and then the whole share are opened anew: no old picture, but a reason."""
+        self.assertIsNotNone(self.d.jpeg)
+        self.d.source = SOURCE + " ! valve drop=true"           # a screen that has stopped sending
+        self.d.heard -= desktop.STALE + 1
+        shared = []
+        self.d._unshare = lambda: shared.append("closed")
+
+        def connect():
+            shared.append("opened")
+            raise RuntimeError("no picture arrived from the screen")
+        self.d.connect = connect
+        start = time.monotonic()
+        self.assertIsNone(self.d.jpeg)
+        self.assertLess(time.monotonic() - start, 4)
+        self.assertEqual(shared, ["closed", "opened"])
+        self.assertIn("no picture", self.d.blind)
+
+    def test_frames_are_kept_by_this_computers_clock(self):
+        """The frame limiter: about FPS a second while pictures are wanted, about IDLE a second otherwise, whatever the
+        stream's timestamps say."""
+        def count(seconds, wanted):
+            seen, end = [], time.monotonic() + seconds
+            while time.monotonic() < end:
+                if wanted:
+                    self.d.wanted_at = time.monotonic()
+                if not seen or self.d.raw is not seen[-1]:
+                    seen.append(self.d.raw)
+                time.sleep(0.005)
+            return len(seen)
+        self.assertGreaterEqual(count(1.5, True), 1.5 * desktop.FPS - 4)
+        self.d.wanted_at = 0
+        time.sleep(0.3)
+        self.assertLessEqual(count(2.5, False), 2.5 * desktop.IDLE + 2)
+        self.assertIsNotNone(self.d.pending)                    # the newest waits in its buffer, for a second at most
+        newest = self.d.newest(check=False)                     # and is taken at once when a picture is asked for
+        self.assertIsNone(self.d.pending)
+        self.assertIs(self.d.raw, newest)
+
     def test_a_glimpse_is_small_and_tells_a_change(self):
         a = self.d.glimpse(None)
         self.assertLessEqual(max(picture(a).width(), picture(a).height()), desktop.GLIMPSE)
         time.sleep(0.5)
         self.assertTrue(sight.changed(a, self.d.glimpse(None)))          # the ball moved
+
+
+@unittest.skipIf(desktop is None, "needs GStreamer and PySide6")
+class LentTest(unittest.TestCase):
+    """A source that, like the screen's stream, has three buffers to lend and sends no frame while none is free."""
+    def setUp(self):
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        Gst.init(None)
+        caps = Gst.Caps.from_string("video/x-raw,format=BGRx,width=1280,height=360,framerate=0/1")
+        self.pool = Gst.BufferPool()
+        config = self.pool.get_config()
+        Gst.BufferPool.config_set_params(config, caps, 1280 * 360 * 4, 3, 3)
+        self.pool.set_config(config)
+        self.pool.set_active(True)
+        self.sent, self.stop = [], threading.Event()
+        self.d = bare(f"appsrc name=screen is-live=true format=time do-timestamp=true caps={caps.to_string().replace(' ', '')}")
+        self.addCleanup(self.close)
+        threading.Thread(target=self.send, daemon=True).start()
+        end = time.monotonic() + 5
+        while self.d.raw is None and self.d.pending is None:
+            self.assertLess(time.monotonic(), end, "no first frame")
+            time.sleep(0.01)
+
+    def send(self):
+        """60 frames a second, each into a buffer of the pool if one is free, as the screen does."""
+        src, params, k = self.d.pipe.get_by_name("screen"), Gst.BufferPoolAcquireParams(), 0
+        params.flags = Gst.BufferPoolAcquireFlags.DONTWAIT
+        while not self.stop.is_set():
+            ret, buf = self.pool.acquire_buffer(params)
+            if ret == Gst.FlowReturn.OK:
+                k += 1
+                buf.memset(0, k % 250, 1280 * 4 * 8)            # a change at the top
+                src.emit("push-buffer", buf)
+                self.sent.append(time.monotonic())
+            time.sleep(1 / 60)
+
+    def close(self):
+        self.stop.set()
+        time.sleep(0.05)
+        self.d.pipe.set_state(Gst.State.NULL)
+
+    def longest_gap(self, seconds, use):
+        start = time.monotonic()
+        while time.monotonic() < start + seconds:
+            use()
+        times = [t for t in self.sent if t >= start] + [time.monotonic()]
+        return max(b - a for a, b in zip([start] + times, times))
+
+    def test_pictures_kept_and_recordings_never_starve_the_screen(self):
+        """What froze the real screen: frames kept by Peregrine while it records, and two more held besides."""
+        held = []
+
+        def use():
+            self.d.jpeg
+            self.d.glimpse(None)
+            clip = self.d.watch(0.5, None, lambda: False)
+            held[:] = [self.d.raw, self.d.newest(check=False)] + [j for _, j in clip]
+        self.assertLess(self.longest_gap(3, use), 0.5)
+        self.assertLess(self.longest_gap(1, lambda: time.sleep(0.01)), 0.5)        # and after it, without pictures
 
 
 if __name__ == "__main__":

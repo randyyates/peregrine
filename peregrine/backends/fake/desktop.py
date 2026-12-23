@@ -19,6 +19,7 @@ def reset():
 class Desktop:
     shortcuts = SHORTCUTS
     jpeg = b"x"
+    blind = ""
     frame_size = (1536, 864)
     frame_at = 0.0
     connected = False

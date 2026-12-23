@@ -38,6 +38,14 @@ class AgentTest(unittest.TestCase):
         d, p = FakeDesktop(), FakePlanner(*replies)
         return Agent(d, p, lambda *s: self.shown.append(s), draw=self.drawn.append), d, p
 
+    def test_it_says_when_it_cannot_see_rather_than_use_an_old_picture(self):
+        a, d, p = self.make(['say "I cannot see the screen"', "done"])
+        d.jpeg, d.blind = None, "no picture comes from the screen, even after opening the screen share again"
+        a.final("what is on my screen")
+        until(lambda: p.asked and any(s[0] == "say" for s in self.shown))
+        self.assertIn("You cannot see the screen now: no picture comes from the screen", p.asked[0])
+        self.assertEqual(p.pics, [None])            # no picture at all, not an old one
+
     def test_it_is_told_how_large_its_conversation_is(self):
         a, d, p = self.make(["click 1 2"], ["done"])
         p.context = lambda: "[Your conversation so far: 12,345 tokens.]"

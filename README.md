@@ -241,6 +241,7 @@ deletes those folders.
   Shift+Delete, are always held back.
 - It can tell that you are in a call only if another app uses the microphone. Keeping watch needs Peregrine running; how a build ended is
   known from Linux 6.15 on, if Peregrine was running at the time.
+- If the screen stops sending pictures, it opens the capture again by itself; if that fails too, it says it cannot see rather than act on an old picture.
 - It sees one monitor or part of one at a time, in still pictures: at most ten a second when it watches, so very fast flicker can
   escape it. On a Mac it sees the whole main display, at the old size, for now.
 - It hears everyone: speech from a video or another person can be taken for yours.
