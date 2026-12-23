@@ -25,7 +25,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
-import argparse, getpass, json, os, signal, subprocess, sys, threading, time
+import argparse, getpass, json, os, re, signal, subprocess, sys, threading, time
 from . import actions, backends, keys, local, logs, paths, planner, prepare, schedule
 from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
@@ -36,6 +36,8 @@ from .voice import NAME, Interruption, Voice, events, murmur, phantom, stops, sw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
+READY = "Peregrine is ready."               # in the log once it has started
+START = 15                                  # seconds that this may take
 SLEEP_AFTER = 120                           # seconds without speech until the microphone closes
 REPLY_WITHIN = 15                           # the same, when it opened by itself for an answer to a report
 WARN = 10                                   # seconds of warning on the pill before it stops listening
@@ -104,13 +106,34 @@ def start_in_background(link, *flags):
     if os.path.exists(LOG):
         os.unlink(LOG)                      # apps it launched earlier may still write to the old one
     with os.fdopen(os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "w") as log:
-        subprocess.Popen([f"{ROOT}/run-peregrine", "--serve", *flags], stdout=log, stderr=log,
-                         stdin=subprocess.DEVNULL, start_new_session=True)
-    end = time.monotonic() + 15
-    while not link.running():
+        p = subprocess.Popen([f"{ROOT}/run-peregrine", "--serve", *flags], stdout=log, stderr=log,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+    end = time.monotonic() + START
+    while READY not in (log := read_log()):         # its link opens earlier, and it may still fail then
+        if p.poll() is not None:
+            why = f"it crashed ({signal.Signals(-p.returncode).name})" if p.returncode < 0 else last_error(log)
+            sys.exit(f"Peregrine did not start{': ' if why else ''}{why}. See {LOG}")
         if time.monotonic() > end:
+            if link.running():
+                return                      # slow, but on its way
             sys.exit(f"Peregrine did not start. See {LOG}")
         time.sleep(0.1)
+
+
+def read_log():
+    try:
+        with open(LOG, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def last_error(log):
+    """The error that ended a run, from its log: what the last traceback is about, or else the last line."""
+    lines = [re.sub(r"^\d\d:\d\d:\d\d\.\d{3} ", "", line) for line in log.splitlines() if line.strip()]
+    starts = [i for i, line in enumerate(lines) if line.startswith("Traceback ")]
+    told = [line for line in lines[starts[-1] + 1:] if not line.startswith(" ")] if starts else lines[-1:]
+    return told[0].strip().rstrip(".") if told else ""
 
 
 def ask(link, request):
@@ -209,17 +232,20 @@ def main():
         return print("History cleared")
     if a.serve:
         return sys.exit("Peregrine is already running") if up else serve(a)
-    if a.stop or a.quit:
-        return link.send("Stop" if a.stop else "Quit") if up else print("Peregrine is not running")
-    if not up:
-        if a.request is None and not a.listen:
-            return start_in_background(link, "--window")
-        start_in_background(link)
-    if a.request is not None:
-        if not a.request.strip():
-            sys.exit("the request is empty")
-        return sys.exit(ask(link, a.request))
-    link.send("Toggle" if a.listen else "Window")
+    try:
+        if a.stop or a.quit:
+            return link.send("Stop" if a.stop else "Quit") if up else print("Peregrine is not running")
+        if not up:
+            if a.request is None and not a.listen:
+                return start_in_background(link, "--window")
+            start_in_background(link)
+        if a.request is not None:
+            if not a.request.strip():
+                sys.exit("the request is empty")
+            return sys.exit(ask(link, a.request))
+        link.send("Toggle" if a.listen else "Window")
+    except desk.ERRORS as e:                # it quit, perhaps as it started: its log says why
+        sys.exit(f"{e}. See {LOG}")
 
 
 # ---- the desktop side ----
@@ -850,7 +876,7 @@ def serve(a):
     timer.start(500)                        # also lets Python see Ctrl+C
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
-    print(f"Peregrine is ready. Press {shortcut} and talk.", flush=True)
+    print(f"{READY} Press {shortcut} and talk.", flush=True)
     app.exec()
     desktop.watch_pointer(False)
     desktop.close()
