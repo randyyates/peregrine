@@ -397,7 +397,7 @@ class Desktop:
         """The window best matching the name (its title or app), on top first, as (title, x, y, w, h) in desktop
         pixels, or None."""
         want = actions.plain(name)
-        found = self._kwin(f"const want={json.dumps(want)};" + """
+        found = self._kwin(f"const want={json.dumps(want)};" + r"""
             const clean=s=>String(s||"").toLowerCase().replace(/[^\w\s']/g,"");
             const ws=workspace.stackingOrder.filter(w=>w.normalWindow&&!w.minimized&&!w.skipTaskbar);
             const score=w=>{const t=clean(w.caption),c=clean(w.resourceClass)+" "+clean(w.desktopFileName);
