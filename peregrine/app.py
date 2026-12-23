@@ -281,7 +281,7 @@ def serve(a):
     from .agent import Agent
     from .gui import Overlay, Pill, Subtitles, Tray, Window, icon
     app.setApplicationName("peregrine")
-    app.setApplicationDisplayName("Peregrine")
+    app.setApplicationDisplayName(f"Peregrine {paths.version()}")     # Qt adds it to titles that do not end in it
     app.setWindowIcon(icon())
     app.setQuitOnLastWindowClosed(False)
 

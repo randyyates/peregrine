@@ -2,7 +2,7 @@ import os, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtWidgets
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
-from peregrine import keys
+from peregrine import keys, paths
 from peregrine.gui import Overlay, Window, on_desktop, region_name, scale_for
 from tests.test_agent import AgentTest, until
 
@@ -17,6 +17,10 @@ class ChatTest(unittest.TestCase):
         self.w.show()
         self.bar = self.w.chat.verticalScrollBar()
         self.settle()
+
+    def test_the_title_has_the_version(self):
+        self.assertEqual(self.w.windowTitle(), f"Peregrine {paths.version()}")
+        self.assertRegex(self.w.windowTitle(), r"^Peregrine \d+\.\d+\.\d+$")
 
     def tearDown(self):
         self.w.hide()

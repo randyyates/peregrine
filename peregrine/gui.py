@@ -1,7 +1,7 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
 import math, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
-from . import actions, backends
+from . import actions, backends, paths
 from .board import curve, samples, scale_for
 
 T = QtCore.Qt
@@ -752,7 +752,7 @@ class Window(QtWidgets.QWidget):
         super().__init__()
         self.stop_watching, self.unschedule = forget, unschedule
         self.colors, self.ask, self.listening = colors, ask, False
-        self.setWindowTitle("Peregrine")
+        self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
         self.resize(460, 520)
         logo, name = QtWidgets.QLabel(), QtWidgets.QLabel("<b style='font-size:20pt'>Peregrine</b>")
         logo.setPixmap(icon().pixmap(72, 72))
