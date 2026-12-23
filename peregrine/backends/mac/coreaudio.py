@@ -24,7 +24,7 @@ def get(thing, what):
     """A property of a CoreAudio object, by its four-letter name: a list of numbers, or a text for "lnam". None if it
     has none."""
     audio = _library("CoreAudio")
-    address = Address(_code(what), _code("inpt" if what == "stm#" else "glob"), 0)
+    address = Address(_code(what), _code("inpt" if what in ("stm#", "slay") else "glob"), 0)
     size = ctypes.c_uint32()
     if audio.AudioObjectGetPropertyDataSize(ctypes.c_uint32(thing), ctypes.byref(address), 0, None, ctypes.byref(size)):
         return None
@@ -44,6 +44,19 @@ def default_input():
     """The name of the default microphone, or None."""
     device = get(SYSTEM, "dIn ")
     return (get(device[0], "lnam") if device and device[0] else None) or None
+
+
+def default_output():
+    """The default speaker, as a number, or None."""
+    return (get(SYSTEM, "dOut") or [None])[0]
+
+
+def channels(name):
+    """How many channels the microphone of this name has; 1 if there is none."""
+    for d in get(SYSTEM, "dev#") or []:
+        if get(d, "lnam") == name and (layout := get(d, "slay")):   # an AudioBufferList: a count, then [channels, bytes, address] each
+            return max(1, sum(layout[2::4][:layout[0]]))
+    return 1
 
 
 def inputs():

@@ -7,14 +7,14 @@ from . import coreaudio
 LOOK = 1                                    # seconds between looks at which microphone is the default
 AHEAD = 0.1                                 # seconds of sound that a program may write ahead of what is heard
 STUCK = 3                                   # seconds without a sign from a device after which it is gone
-opening, streams = threading.Lock(), set()
+opening, streams, speaker = threading.Lock(), set(), None        # speaker: the default one when PortAudio last looked
 
 
 def microphone():
     name = os.environ.get("PEREGRINE_MIC") or coreaudio.default_input()
     if not name:
         raise ValueError("there is no microphone")
-    return name, 1                          # CoreAudio makes one channel of them all
+    return name, coreaudio.channels(name)
 
 
 def microphones():
@@ -35,17 +35,29 @@ class Stream:
     """A stream of sound with a buffer, in the shape of a program like parec or pacat. The system calls _turn() on a thread
     of its own; everything else waits for that. (Ending a stream that a program writes into directly can hang.)"""
     def __init__(self, kind, find=None, **options):
+        global speaker
         import sounddevice as sd
         self.sd, self.buffer, self.changed = sd, bytearray(), threading.Condition()
         self.killed, self.closed, self.seen, self.over = False, False, time.monotonic(), threading.Event()
         with opening:
+            now = coreaudio.default_output()
+            if now != speaker:              # such as headphones: nothing may stay on the old one
+                for s in list(streams):
+                    s.kill()
+                    s._close()
             if not streams:                 # PortAudio learns of new devices only when it starts, which ends every stream
                 sd._terminate()
                 sd._initialize()
+                speaker = now
             self.stream = getattr(sd, kind)(dtype="int16", callback=self._call, finished_callback=self.over.set,
                                             **(find(sd) if find else {}), **options)
-            self.stream.start()
+            try:
+                self.stream.start()
+            except Exception:
+                self.stream.close()
+                raise
             streams.add(self)
+            self.seen = time.monotonic()    # a wireless headset may have taken seconds to open
 
     def _call(self, data, frames, when, status):
         with self.changed:
@@ -74,13 +86,20 @@ class Stream:
         while not self.over.wait(0.1) and time.monotonic() - self.seen < STUCK:
             pass
         with opening:
-            if self in streams:
-                streams.discard(self)
-                self.stream.abort()
-                self.stream.close()
+            self._close()
+
+    def _close(self):
+        if self in streams:
+            streams.discard(self)
+            self.stream.abort()
+            self.stream.close()
+            self.over.set()
 
 
 class Recorder(Stream):
+    asking = False                          # macOS is asking the user whether we may listen
+    looked = 0.0
+
     @property
     def stdout(self):
         return self
@@ -89,6 +108,10 @@ class Recorder(Stream):
         self.buffer += bytes(data)
 
     def read(self, size):
+        if self.asking and time.monotonic() - self.looked > LOOK:
+            self.looked = time.monotonic()
+            if coreaudio.permission() != coreaudio.NOT_ASKED:
+                self.kill()                 # answered: start again, to hear, or to say what is not allowed
         with self.changed:
             if not self._until(lambda: len(self.buffer) >= size):
                 return b""
@@ -139,14 +162,17 @@ class Nothing:
 
 
 def record(name, channels, rate):
-    if coreaudio.permission() not in (coreaudio.ALLOWED, coreaudio.NOT_ASKED):      # macOS would only give silence
+    allowed = coreaudio.permission()
+    if allowed not in (coreaudio.ALLOWED, coreaudio.NOT_ASKED):      # macOS would only give silence
         raise RuntimeError("Peregrine may not use the microphone yet. In System Settings, Privacy & Security, Microphone, allow the "
                            "app you start Peregrine from, such as Terminal. Then quit that app and start Peregrine again")
 
     def find(sd):
         return {"device": next(i for i, d in enumerate(sd.query_devices()) if d["name"] == name and d["max_input_channels"])}
     try:
-        return Recorder("RawInputStream", find, samplerate=rate, channels=channels, blocksize=rate // 20)
+        rec = Recorder("RawInputStream", find, samplerate=rate, channels=channels, blocksize=rate // 20)
+        rec.asking = allowed == coreaudio.NOT_ASKED
+        return rec
     except StopIteration:
         raise RuntimeError(f"the microphone {name} is not there") from None
     except Exception as e:                  # PortAudio's own kind of error

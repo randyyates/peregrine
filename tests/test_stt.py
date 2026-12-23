@@ -1,5 +1,5 @@
 """The speech recognition worker, with stand-ins for the model and the sound. It needs numpy, which the workers' Python has."""
-import contextlib, io, json, os, sys, unittest
+import contextlib, io, json, os, sys, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -38,13 +38,13 @@ class Audio:
 
 @unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
 class LoadTest(unittest.TestCase):
-    def load(self, audio):
+    def load(self, audio, how=None):
         self.addCleanup(setattr, stt_worker, "audio", stt_worker.audio)
         stt_worker.audio = audio
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             try:
-                return stt_worker.load_model()
+                return (how or stt_worker.load_model)()
             finally:
                 self.events = [json.loads(line) for line in out.getvalue().splitlines()]
 
@@ -63,6 +63,15 @@ class LoadTest(unittest.TestCase):
     def test_no_model_at_all(self):
         with self.assertRaisesRegex(OSError, "no small"):
             self.load(Audio("big", "small"))
+
+    def test_a_model_that_cannot_be_fetched_is_told_in_words(self):
+        self.addCleanup(setattr, stt_worker, "AGAIN", stt_worker.AGAIN)
+        stt_worker.AGAIN = 0.05
+        start = time.monotonic()
+        with self.assertRaises(OSError):
+            self.load(Audio("big", "small"), stt_worker.load_or_tell)
+        self.assertGreaterEqual(time.monotonic() - start, 0.05)      # the app starts it again when it ends: not at once
+        self.assertRegex(self.events[-1]["text"], "needs a network connection")
 
     def test_what_is_probably_no_speech_is_left_out(self):
         transcribe = self.load(Audio(heard=[(" Open Safari.", 0.1), (" you", 0.6), ("Then stop. ", 0.59)]))

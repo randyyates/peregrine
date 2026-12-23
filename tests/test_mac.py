@@ -177,6 +177,7 @@ class CoreAudioTest(unittest.TestCase):
     """Devices 7 (a microphone, the default), 8 (speakers) and 9 (a headset); programs 50 and 51, of which 51 records."""
     def setUp(self):
         self.answers = {(1, "dIn "): [7], (1, "dev#"): [7, 8, 9], (7, "stm#"): [70], (8, "stm#"): [], (9, "stm#"): [90],
+                        (7, "slay"): [1, 0, 1, 0, 0, 0], (9, "slay"): [2, 0, 2, 0, 0, 0, 1, 0, 0, 0], (1, "dOut"): [8],
                         (7, "lnam"): "Desk Mic", (8, "lnam"): "Speakers", (9, "lnam"): "Headset",
                         (1, "prs#"): [50, 51], (50, "ppid"): [500], (50, "piri"): [0], (51, "ppid"): [510], (51, "piri"): [1]}
         self.addCleanup(setattr, coreaudio, "get", coreaudio.get)
@@ -187,7 +188,9 @@ class CoreAudioTest(unittest.TestCase):
     def test_the_microphone(self):
         self.assertEqual(audio.microphone(), ("Desk Mic", 1))
         os.environ["PEREGRINE_MIC"] = "Headset"
-        self.assertEqual(audio.microphone(), ("Headset", 1))
+        self.assertEqual(audio.microphone(), ("Headset", 3))        # the worker listens to the live one
+        os.environ["PEREGRINE_MIC"] = "Gone"
+        self.assertEqual(audio.microphone(), ("Gone", 1))
 
     def test_no_microphone_at_all(self):
         for none in ([0], [], None):
@@ -287,8 +290,9 @@ class SoundTest(unittest.TestCase):
         self.addCleanup(sys.modules.pop, "sounddevice", None)
         sys.modules["sounddevice"] = self.sd
         audio.streams.clear()
-        for name, value in (("permission", lambda: 3), ("STUCK", 0.3)):
-            where = coreaudio if name == "permission" else audio
+        self.speaker = 8
+        for name, value in (("permission", lambda: 3), ("default_output", lambda: self.speaker), ("STUCK", 0.3), ("LOOK", 0.02)):
+            where = audio if name.isupper() else coreaudio
             self.addCleanup(setattr, where, name, getattr(where, name))
             setattr(where, name, value)
 
@@ -343,6 +347,53 @@ class SoundTest(unittest.TestCase):
         self.assertEqual(self.sd.streams, [])
         coreaudio.permission = lambda: 0                # not asked yet: opening it makes macOS ask
         audio.record("Desk Mic", 1, 16000)
+
+    def test_the_question_about_the_microphone_is_answered(self):
+        """An open stream would go on giving silence after a no."""
+        for answer in (2, 3):
+            coreaudio.permission = lambda: 0
+            rec = audio.record("Desk Mic", 1, 16000)
+            t, out = self.later(rec.stdout.read, 4)
+            self.sd.streams[-1].callback(memoryview(b"abcd"), 2, None, None)
+            t.join(2)
+            self.assertEqual(out, [b"abcd"])            # not answered yet
+            coreaudio.permission = lambda: answer
+            time.sleep(0.03)
+            self.sd.streams[-1].callback(memoryview(b"abcd"), 2, None, None)
+            self.assertEqual(rec.stdout.read(4), b"", answer)
+            rec.wait()
+        audio.record("Desk Mic", 1, 16000)              # and now it is not looked at again
+
+    def test_a_device_that_takes_long_to_open_is_not_gone(self):
+        start = self.sd.RawOutputStream.start
+        self.sd.RawOutputStream.start = lambda stream: time.sleep(0.4)
+        p = audio.play(1000)
+        t, out = self.later(p.stdin.write, bytes(300))
+        self.sd.streams[0].fetch(200)
+        t.join(2)
+        self.assertEqual(out, [None])
+
+    def test_a_device_that_does_not_start_is_closed(self):
+        def start(stream):
+            raise self.sd.PortAudioError("busy")
+        self.sd.RawOutputStream.start = start
+        audio.play(1000).kill()
+        self.assertTrue(self.sd.streams[0].closed)
+        self.assertFalse(audio.streams)
+
+    def test_the_next_sentence_uses_a_new_speaker(self):
+        hiss = audio.play(1000)
+        audio.play(1000)
+        self.assertEqual((self.sd.looked, hiss.killed), (1, False))
+        self.speaker = 9
+        audio.play(1000)
+        self.assertEqual((self.sd.looked, [s.closed for s in self.sd.streams]), (2, [True, True, False]))
+        with self.assertRaises(BrokenPipeError):
+            hiss.stdin.write(b"ab")
+        hiss.kill()
+        hiss.wait()                                     # whoever made it may still end it
+        audio.play(1000)
+        self.assertEqual(self.sd.looked, 2)
 
     def test_a_microphone_that_does_not_open(self):
         with self.assertRaisesRegex(RuntimeError, "Gone Mic"):
@@ -416,8 +467,8 @@ class SpeechSetupTest(unittest.TestCase):
         self.assertEqual([words[:3] for words, _ in steps], [["install", "--python", "{python}"]] * 2)
         packages = [w for words, _ in steps for w in words[3:]]
         self.assertTrue(all("==" in p for p in packages), packages)
-        self.assertEqual({p.split("==")[0] for p in packages},
-                         {"faster-whisper", "kokoro-onnx", "onnxruntime", "sounddevice", "mlx-whisper", "mlx"})
+        self.assertEqual(packages, ["faster-whisper==1.2.1", "kokoro-onnx==0.6.1", "onnxruntime==1.32.0", "sounddevice==0.5.6",
+                                    "mlx-whisper==0.4.3", "mlx==0.33.0"])      # those it was tried with
         self.assertEqual([text.split(":")[0] for _, text in steps], ["Setting up speech (2 of 4)", "Setting up speech (3 of 4)"])
 
     def test_the_models(self):
@@ -454,7 +505,8 @@ class SpeechSetupTest(unittest.TestCase):
         self.assertEqual(limits, [256 << 20])           # else it grows by the sentence
         self.assertEqual(loaded, [("big", "half")])     # already, so that a failure leads to the next model
         self.assertEqual(hear("sound"), [(" Hello.", 0.2)])
-        self.assertEqual((asked[0][0], asked[0][1]["path_or_hf_repo"], asked[0][1]["language"]), ("sound", "big", "en"))
+        self.assertEqual(asked, [("sound", {"path_or_hf_repo": "big", "language": "en", "temperature": 0.0, "without_timestamps": True,
+                                            "condition_on_previous_text": False, "verbose": None})])
 
 
 class KeychainTest(unittest.TestCase):

@@ -1,5 +1,5 @@
-"""Sets up what Peregrine needs beside its own code, the first time it starts: the speech libraries (about 4 GB,
-with CUDA, in paths.VENV) and the voice (about 350 MB, in paths.VOICES). Run again, it does only what is missing."""
+"""Sets up what Peregrine needs beside its own code, the first time it starts: the speech libraries (about 4 GB
+with CUDA, 1.2 GB on a Mac, in paths.VENV) and the voice (about 350 MB, in paths.VOICES). Run again, it does only what is missing."""
 import os, shutil, subprocess, urllib.request
 from . import backends, paths
 

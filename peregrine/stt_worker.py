@@ -15,6 +15,7 @@ import actions, backends                # beside this file
 
 RATE, HOP = 16000, 1600                 # 100 ms steps
 MAYBE = 0.25                            # seconds of silence
+AGAIN = 20                              # seconds until loading is tried again
 WINDOW = 25                             # steps of sound in a partial text
 audio = backends.load("audio")
 listening, partials, cut = threading.Event(), threading.Event(), threading.Event()
@@ -78,6 +79,16 @@ def load_model():
     return lambda sound: " ".join(text.strip() for text, no_speech in hear(sound) if no_speech < 0.6).strip()
 
 
+def load_or_tell():
+    try:
+        return load_model()
+    except Exception:
+        emit("error", text="Speech recognition could not be loaded. The first time, it is downloaded, which needs a network connection. "
+                           "Typing still works")
+        time.sleep(AGAIN)                   # the app starts us again when we end
+        raise
+
+
 def begin():
     """Start recording on the microphone to use now: whether it worked."""
     global rec, mic, trouble
@@ -102,7 +113,7 @@ def begin():
 def main():
     global rec
     from faster_whisper.vad import get_vad_model
-    transcribe = load_model()
+    transcribe = load_or_tell()
     vad = get_vad_model()
     transcribe(np.zeros(RATE, np.float32))
     threading.Thread(target=stdin_loop, daemon=True).start()
