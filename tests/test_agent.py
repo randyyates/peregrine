@@ -183,6 +183,28 @@ class AgentTest(unittest.TestCase):
         until(lambda: len(p.asked) == 2)
         self.assertNotIn("cut off", p.asked[1])             # it knows already
 
+    def test_a_reply_that_was_never_heard_is_not_lost(self):
+        a, d, p = self.make(["ignore"], ['say "Scrolled. And the build failed."'])
+        a.lost, a.speaking = (lambda: True), (lambda: "Never heard: the build failed.")
+        a.final("no I was talking to Dana")             # not for it: the reply is said after all
+        until(lambda: ("continue", "") in self.shown)
+        until(lambda: a.job is None)
+        a.told = ""
+        a.final("Scroll down.")                         # done without the model, which then weighs the reply again
+        until(lambda: ("say", "Scrolled. And the build failed.") in self.shown)
+        self.assertEqual(len(d.ran), 1)
+        self.assertIn("[Never heard: the build failed.]", p.asked[1])
+        self.assertIn("Scroll down. (done already", p.asked[1])
+
+    def test_without_one_nothing_is_added(self):
+        a, d, p = self.make(["ignore"])
+        a.final("no I was talking to Dana")
+        until(lambda: ("idle", "Not for me") in self.shown)
+        until(lambda: a.job is None)
+        a.final("Scroll down.")
+        until(lambda: d.ran and a.job is None)
+        self.assertEqual((len(p.asked), ("continue", "") in self.shown), (1, False))
+
     def test_talking_over_an_answer_ends_it(self):
         a, d, p = self.make(['say "One"', "SLOW", 'say "Two"'], ["continue"])
         a.final("tell me a story")

@@ -369,6 +369,7 @@ def serve(a):
             if aloud():
                 if st["on"] and time.monotonic() - st["talking"] < 0.4:
                     voice.wait()            # never start while the user is talking
+                    agent.told = ""
                 voice.say(text, conf["voice_name"], conf["voice_speed"], quick=state == "say")
                 speech.tell("partials")     # so that the user can cut in
             elif conf["subtitles"] and not (silence.on and st["typed"]):
@@ -432,8 +433,13 @@ def serve(a):
         print(f"the user cut in: {text}", flush=True)
         st["heard"] = time.monotonic()
         voice.stop(hold=True)
+        agent.told = ""                     # tell the model, even if it was the same words as last time
         ear.forget()
         speech.tell("cut")
+
+    def lost():
+        """Its last reply was not heard at all: the user went on talking before the voice began."""
+        return bool(voice.cut and not voice.cut[0] and voice.cut[1])
 
     def saying():
         """For the model: what the user has heard of its last reply, if they did not hear all of it."""
@@ -443,7 +449,10 @@ def serve(a):
         if voice.cut:
             heard, rest = voice.cut[0], json.dumps(" ".join(voice.cut[1]))
             return f"You were cut off. The user had heard: {json.dumps(heard)}. Left unsaid: {rest}" if heard else \
-                f"The user went on talking before you could say this, so they heard none of it: {rest}" if voice.cut[1] else ""
+                f"Your last reply was never heard, because the user went on talking before you could say it: {rest}. They do not know " \
+                "any of it. Reply to what they say now and to that together: say again, in words that fit now, whatever of it still " \
+                "matters, such as a result, a problem or a question, also when you only act on what they say. Leave out what their " \
+                "words have settled. If they were not talking to you, write continue: then it is said as it was" if lost() else ""
         return ""
 
     def setting(text):
@@ -811,6 +820,7 @@ def serve(a):
     agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
                   screens=lambda: overlay.named, lessons=lessons, setting=setting)
+    agent.lost = lost
     reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, watches_file)
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
