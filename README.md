@@ -79,15 +79,18 @@ as "Peregrine (development)", with the command `peregrine-dev` (`./install.sh --
 The packaged and the development Peregrine share your settings, vault and tasks. Only one can run at a time: quit one
 (`peregrine --quit` or `peregrine-dev --quit`) before you start the other.
 
-### On a Mac (early: typed requests only)
-Speech does not work on macOS yet. Typing requests in the window or a terminal does, on the main display. You need
-[`uv`](https://docs.astral.sh/uv/) and the `claude` command, signed in. From this folder:
+### On a Mac (early)
+You need a Mac with Apple silicon, [`uv`](https://docs.astral.sh/uv/) and the `claude` command, signed in. From this folder:
 
     ./install-mac.sh
     peregrine "open Safari"
 
-macOS asks once for Screen Recording and Accessibility, for the app you start Peregrine from, such as Terminal. Allow both,
-then quit that app and start again. Option+Space takes the place of Meta+Space. `./install-mac.sh --remove` undoes it.
+macOS asks once for Screen Recording, Accessibility and the Microphone, for the app you start Peregrine from, such as Terminal.
+Allow all three, then quit that app and start again. Option+Space takes the place of Meta+Space. It works on the main display.
+
+The first start sets up speech, as on Linux: about 1.5 GB for the libraries and the voice, and 1.5 GB for the recognition model
+when you first talk to it. Both run on the Mac itself and take about 3 GB of memory. If it hears itself through the Mac's own
+speakers, use headphones. `./install-mac.sh --remove` undoes the installation, but keeps the speech setup.
 
 ## How to use it
 Open Peregrine from the app menu, press **Meta+Space** and talk. You can also type in its window, or use a terminal:
@@ -234,7 +237,7 @@ deletes those folders.
     /usr/bin/python3 -m unittest discover tests
 
 What differs from one system to the next (the screen, mouse and keyboard, windows, sound, the keyring) is in
-`peregrine/backends/`, one folder per system: `linux`, and `mac`, which has no speech yet. `backends/contract/` says what every backend
+`peregrine/backends/`, one folder per system: `linux` and `mac`. `backends/contract/` says what every backend
 must offer, and `tests/test_contract.py` holds each one to it. The other tests use `backends/fake`, so they run anywhere.
 To try this system's backend on the real desktop (it types into a window of its own and shows a notification), quit
 Peregrine and run `PEREGRINE_LIVE=1 /usr/bin/python3 -m unittest tests.test_live tests.test_contract`.
