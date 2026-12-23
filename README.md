@@ -30,6 +30,8 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
   text such as a terminal's tab names, it looks at that part alone, enlarged, and can click on what it sees there.
 - **Watch movement:** asked to ("watch how he walks"), it records up to 10 seconds of the screen, ten pictures a second, and
   describes what changed.
+- **Know how much it remembers:** it knows how large your conversation has grown ("how full is your memory?"), and starts
+  afresh when you ask, keeping only a short note of it.
 - **Wait for something on the screen:** "tell me when this page has loaded", "click Continue when the download finishes". It
   watches the screen itself, at no cost, and shows the model only what changed. Say anything, or "stop", to end it.
 - **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the

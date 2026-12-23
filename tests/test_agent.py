@@ -12,7 +12,7 @@ json_quote = json.dumps
 
 class FakePlanner:
     def __init__(self, *replies): self.replies, self.asked, self.pics = list(replies), [], []
-    def recycle_if_long(self): pass
+    def recycle_if_long(self, now=False): self.renewed = getattr(self, "renewed", 0) + now
     def ask(self, text, jpeg, on_line, cancelled):
         self.asked.append(text)
         self.pics.append(jpeg)
@@ -37,6 +37,20 @@ class AgentTest(unittest.TestCase):
         self.shown, self.drawn = [], []
         d, p = FakeDesktop(), FakePlanner(*replies)
         return Agent(d, p, lambda *s: self.shown.append(s), draw=self.drawn.append), d, p
+
+    def test_it_is_told_how_large_its_conversation_is(self):
+        a, d, p = self.make(["click 1 2"], ["done"])
+        p.context = lambda: "[Your conversation so far: 12,345 tokens.]"
+        a.final("save the file please now")
+        until(lambda: ("idle", "Done") in self.shown)
+        self.assertTrue(p.asked[0].startswith("[Your conversation so far: 12,345 tokens.]"))
+        self.assertNotIn("12,345", p.asked[1])          # once a request, not every step
+
+    def test_it_can_start_a_new_conversation(self):
+        a, d, p = self.make(['say "Starting afresh"', "afresh", "done"])
+        a.final("start a new conversation")
+        until(lambda: getattr(p, "renewed", 0))
+        self.assertEqual(p.renewed, 1)
 
     def test_runs_turns_until_done(self):
         a, d, p = self.make(["click 1 2"], ["press ctrl+s", "done", "click 9 9"])

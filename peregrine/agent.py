@@ -33,6 +33,7 @@ class Agent:
         self.screens = screens              # the monitors, as (name, x, y, w, h): see Overlay.named
         self.board = None                   # the board, while it is open: {"name", "rect", "glass", "aside", "view"}
         self.chosen = None                  # the view the model asked for in this request: see _look. None: the monitor in use
+        self.renew = False                  # the model wrote afresh: a new conversation once this request is done
         self.shown = None                   # the view the model was last told of: (where, frame)
         self.lessons = lessons              # teaching guides: see lessons.py
         self.setting = setting              # changes one of the user's settings, as "name=value"
@@ -327,7 +328,8 @@ class Agent:
                 if job.auto:
                     self._report(job)
             if self.jobs.empty():
-                self.planner.recycle_if_long()
+                renew, self.renew = self.renew, False
+                self.planner.recycle_if_long(renew)
 
     def _report(self, job):
         a = job.auto
@@ -431,6 +433,9 @@ class Agent:
                     if verb == "forget":
                         self.watcher.forget(*args)
                         return self.show("acting", "No longer keeping an eye on " + (args[0] or "anything"))
+                    if verb == "afresh":
+                        self.renew = True
+                        return self.show("acting", "A new conversation after this")
                     if verb == "hush":
                         return self.show("hush", "")
                     if verb == "continue":
@@ -465,6 +470,9 @@ class Agent:
             note = self.speaking() if turn == 0 or answered else ""
             if note and note != self.told:
                 prompt = f"[{note}]\n{prompt}"
+            size = self.planner.context() if turn == 0 and hasattr(self.planner, "context") else ""
+            if size:
+                prompt = f"{size}\n{prompt}"
             if self.dropped:
                 prompt, self.dropped = f"[{self.dropped}]\n{prompt}", ""
             if self.missed:
@@ -476,7 +484,9 @@ class Agent:
                 prompt = f"{seen}\n{prompt}"
             first = self.planner.ask(prompt, clip or self.desktop.jpeg, on_line, cancelled)
             clip = None                     # the recording is gone once the model has had it
-            print(f"turn {turn + 1}: first text {first or 0:.2f}s, {state['did']} actions", flush=True)
+            used = getattr(self.planner, "used", None)
+            print(f"turn {turn + 1}: first text {first or 0:.2f}s, {state['did']} actions" +
+                  (f", conversation {used:,} tokens" if isinstance(used, int) else ""), flush=True)
             if cancelled():
                 return
             self.told, answered = note or self.told, False

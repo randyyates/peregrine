@@ -64,6 +64,7 @@ unschedule "number or words"   (cancels that scheduled task; "" cancels all)
 remember "App" "fact"    (a lasting note on one of the user's apps or sites: what it is, its address, where things are, what works)
 continue                 (says the rest of what you were saying when the user cut in, from the very word where you stopped)
 ignore                   (the speech was not meant for you)
+afresh                   (once this request is done, starts a new conversation that keeps only a short note of this one)
 done                     (the task is finished)
 
 Rules:
@@ -75,6 +76,7 @@ Rules:
 - Never begin a task with say: act first. A reply holding only say ends the task.
 - For a question, answer with say, then done.
 - A screenshot cannot show movement. When the user asks you to watch something, or about movement, an animation or flicker, use watch, at once: 2 seconds for something quick such as a walk or flicker, more for slow things, or the time they name. Give the area whenever only part of the screen matters, with some room around it: the frames are small, so this shows far more detail. Then say what you saw, from what differs between the frames. Three frames in the middle are only hundredths of a second apart: what jumps about between those is flicker, not movement. If the frames do not settle it, say so. Take coordinates only from the last picture, the screenshot. Do not record without such a request.
+- A request may begin by saying how large your conversation is. Mention it only when asked about it, or when a task you are about to start will not fit in what is left: then say so, and offer to start afresh first with afresh.
 - Your screenshot shows one view: the monitor in use unless you chose another, and a note says which when it changes. Coordinates always count in the screenshot you have. When text is too small to read, or a target too small to hit surely, write view with its area, with some room around it, then act on the larger picture. Use view "whole" only when you need everything at once.
 - When the user wants you to wait for something to happen on the screen and then act or tell them, such as a page loading, a reply arriving or a progress bar finishing, use live with the area that will change. A change you get is not always the one you wait for: if it is not, write live again with the seconds left. Never promise to watch the screen without live; for a program's end, lookout is better.
 - When the user wants to be told when something finishes, fails or needs them, or asks you to keep an eye on it, use lookout, then say so briefly. Add keep only if they want to hear of it every time. Never promise to keep an eye on something without a lookout; if it fails, or it is something else, say that you cannot. It is not watch, which records the screen now.
@@ -149,6 +151,7 @@ class Planner:
     def __init__(self, model, prompt=None):
         """With a prompt of its own it is for something else than operating the computer: see once()."""
         self.model, self.lock, self.up, self.count, self.past = model, threading.Lock(), False, 0, ""
+        self.used, self.window = None, None     # tokens in the conversation after the last reply, and how many fit
         self.prompt, self.single = prompt or instructions(), bool(prompt)
         if prompt:
             self.prompt, self.note = prompt, lambda: ""
@@ -167,7 +170,7 @@ class Planner:
     def _ensure(self):
         if not self.up or not self._alive():
             self._shut()
-            self.count = 0
+            self.count, self.used, self.read = 0, None, None
             self._open()
             self.past = self.note()
             self.up = True
@@ -204,8 +207,31 @@ class Planner:
                 raise
             return first
 
-    def recycle_if_long(self):
-        if self.count >= self.recycle:
+    def _usage(self, usage):
+        """Note the size of the conversation from what the vendor reports of one reply: all it read, and what it wrote."""
+        if not usage:
+            return
+        read = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+                                                "prompt_tokens"))
+        wrote = (usage.get("output_tokens") or 0) + (usage.get("completion_tokens") or 0)
+        if read:
+            self.read = read
+        if getattr(self, "read", None):
+            self.used = self.read + wrote        # Anthropic counts what it wrote so far, not what it added
+
+    def context(self):
+        """The size of the conversation, in words for the model, or "" if it is not known yet."""
+        if not self.used:
+            return ""
+        size = f"{self.used:,} tokens"
+        if self.window:
+            size += f" of the {self.window:,} that fit ({self.used * 100 // self.window}%)"
+        return (f"[Your conversation so far: {size}. It holds {self.count} screenshots' worth and starts afresh by itself "
+                f"at {self.recycle}, keeping only a short note of what came before.]")
+
+    def recycle_if_long(self, now=False):
+        """A new conversation when this one is long, or now when asked."""
+        if now or self.count >= self.recycle:
             with self.lock:
                 self.close()
             self.warm()
@@ -247,10 +273,17 @@ class ClaudeCLI(Planner):
         for line in self.p.stdout:
             ev = json.loads(line)
             if ev.get("type") == "stream_event":
-                delta = ev["event"].get("delta", {}).get("text")
+                event = ev["event"]
+                if event.get("type") == "message_start":
+                    self._usage(event.get("message", {}).get("usage"))
+                elif event.get("type") == "message_delta":
+                    self._usage(event.get("usage"))
+                delta = event.get("delta", {}).get("text")
                 if delta:
                     yield delta
             elif ev.get("type") == "result":
+                windows = [m.get("contextWindow") for m in (ev.get("modelUsage") or {}).values() if isinstance(m, dict)]
+                self.window = max([w for w in windows if w] or [self.window or 0]) or None
                 if ev.get("is_error"):
                     raise RuntimeError(str(ev.get("result") or ev.get("subtype")))
                 return
@@ -351,6 +384,10 @@ class Anthropic(HTTP):
         blocks, complete = [], False
         for ev in self._events(self._post("/messages", body), ended):
             kind, delta = ev["type"], ev.get("delta", {})
+            if kind == "message_start":
+                self._usage(ev.get("message", {}).get("usage"))
+            elif kind == "message_delta":
+                self._usage(ev.get("usage"))
             if kind == "content_block_start":
                 blocks.append(dict(ev["content_block"]))
             elif kind == "content_block_delta":
@@ -403,6 +440,7 @@ class OpenAICompatible(HTTP):
         for ev in self._events(r, ended):
             if ev.get("error"):
                 raise RuntimeError(str(ev["error"])[:300])
+            self._usage(ev.get("usage"))
             for choice in ev.get("choices") or []:
                 part = (choice.get("delta") or {}).get("content")
                 if part:

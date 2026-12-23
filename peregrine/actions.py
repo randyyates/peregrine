@@ -7,7 +7,8 @@ except ImportError:                         # the speech workers load this file 
 
 TEXT = ("type", "open", "say", "confirm")
 COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
-          "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0)}
+          "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0),
+          "afresh": (0, 0)}
 # Marks Peregrine draws on the screen to point things out. Each kind: what its numbers are (x and y count across and down
 # the screenshot, r across, n is a plain number; "+" repeats the pair, for 2 to 16 points), and whether a text follows.
 DRAW = {"circle": ("xyr", True), "arrow": ("xyxy", True), "highlight": ("xyxy", True), "rect": ("xyxy", True),
