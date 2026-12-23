@@ -211,7 +211,10 @@ You may edit or delete any of it, and add notes of your own; keep the date and t
 the search index, and stops everything it keeps an eye on. It keeps `Apps/`, your own notes and the scheduled tasks.
 
 The log of the current run, `~/.local/state/peregrine/peregrine.log`, also has your words, even with `history` off.
-Clearing the history empties it, and every start begins a new one.
+Every start begins a new one, but first keeps the one before, in the background: in `~/peregrine-logs/peregrine-restart-<time>/`
+go that log and what the system recorded in the same time about Peregrine, KWin, the screen sharing and PipeWire, with
+`MANIFEST.txt` and `NOTE.txt`. Keys and tokens are taken out. The newest 20 stay. Clearing the history empties the log and
+deletes those folders.
 
 ## Known limits
 - Asking before risky actions depends mostly on the model. Only typed text that looks like a dangerous shell command, and

@@ -1,5 +1,5 @@
 """Linux: what the texts call things, the keyring, running programs. Imports only the standard library when loaded."""
-import fcntl, os, select, struct
+import fcntl, json, os, select, struct, subprocess, time
 from . import keys
 
 FACTS = {"system": "Linux (KDE Plasma)", "computer": "a Linux computer", "shortcut": "Meta+Space",
@@ -66,6 +66,42 @@ def log_of(pid):
         if os.path.isfile(path):
             return path
     return ""
+
+
+# ---- the journal: Peregrine's own units, and the parts of the desktop it works through ----
+JOURNALS = {"peregrine": ("peregrine",), "kwin": ("kwin",), "xdg-desktop-portal": ("xdg-desktop-portal",),
+            "pipewire": ("pipewire", "wireplumber")}        # name: words in the unit or the program's name
+MOST = 200000                               # entries read; PipeWire alone can write 20000 in a day
+
+
+def _line(entry):
+    text = entry.get("MESSAGE", "")
+    if isinstance(text, list):              # not UTF-8: the journal gives the bytes
+        text = bytes(text).decode(errors="replace")
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(entry["__REALTIME_TIMESTAMP"]) / 1e6))
+    unit = entry.get("_SYSTEMD_USER_UNIT") or entry.get("USER_UNIT") or entry.get("_SYSTEMD_UNIT", "")
+    return (f"{when}.{int(entry['__REALTIME_TIMESTAMP']) % 1000000:06d} {entry.get('SYSLOG_IDENTIFIER', '?')}"
+            f"[{entry.get('_PID', '')}] ({unit}): {text}")
+
+
+def records(since, until):
+    try:
+        out = subprocess.run(["journalctl", "--user", "--no-pager", "-q", "-o", "json", "-n", str(MOST),
+                              f"--since=@{since:.0f}", f"--until=@{until + 1:.0f}"], capture_output=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    found = {name: [] for name in JOURNALS}
+    for raw in out.splitlines():
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        unit = " ".join(str(entry.get(k, "")) for k in ("_SYSTEMD_USER_UNIT", "USER_UNIT", "SYSLOG_IDENTIFIER", "_COMM")).lower()
+        for name, words in JOURNALS.items():
+            if any(w in unit for w in words):
+                found[name].append(_line(entry))
+                break
+    return {name: "".join(line + "\n" for line in lines) for name, lines in found.items()}
 
 
 class Holds:

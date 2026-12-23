@@ -1,4 +1,4 @@
-"""Facts, the keyring and running programs, all in memory. Tests set TABLE, LOGS and ENDED."""
+"""Facts, the keyring and running programs, all in memory. Tests set TABLE, LOGS, ENDED and RECORDS."""
 import os
 from ..contract import KEY_NAMES
 
@@ -11,10 +11,11 @@ SECRETS = {}
 TABLE = {}                                  # pid: (parent pid, start, [argv])
 LOGS = {}                                   # pid: path
 ENDED = {}                                  # "pid start": "ended" or "ended N"
+RECORDS = {}                                # name: text
 
 
 def reset():
-    for d in (SECRETS, TABLE, LOGS, ENDED):
+    for d in (SECRETS, TABLE, LOGS, ENDED, RECORDS):
         d.clear()
 
 
@@ -46,6 +47,10 @@ def alive(pid):
 
 def log_of(pid):
     return LOGS.get(pid, "")
+
+
+def records(since, until):
+    return dict(RECORDS)
 
 
 class Holds:

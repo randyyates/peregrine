@@ -6,12 +6,14 @@ gi.require_version("GstVideo", "1.0")
 from gi.repository import Gio, GLib, Gst, GstVideo
 from ... import actions
 from . import keys, system
+from .clipboard import Paster
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
 EDGE = 1536                                 # longest side of the frames Claude sees
 CLIP, CLIP_EDGE = 12, 768                   # pictures in a recording, and their longest side: about 5000 tokens in all
 BUS, OBJ = "io.github.peregrine.App", "/app"
+KLIPPER = "org.kde.klipper", "/klipper", "org.kde.klipper.klipper"
 NOTES = "org.freedesktop.Notifications", "/org/freedesktop/Notifications"
 # What keeps the computer awake: idle sleep and hibernation, and the screen locking (and turning off).
 HOLDS = {"sleep": ("org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement/Inhibit", "org.freedesktop.PowerManagement.Inhibit"),
@@ -27,6 +29,10 @@ BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
 META_SPACE = 0x10000000 | 0x20
 V = GLib.Variant
 ERRORS = (GLib.Error,)
+
+
+def _no_reconfigure(pad, info):
+    return Gst.PadProbeReturn.DROP if info.get_event().type == Gst.EventType.RECONFIGURE else Gst.PadProbeReturn.OK
 
 
 def parent(pid):
@@ -49,6 +55,8 @@ class Desktop:
         self.origin, self.sink = (0, 0), None
         self.raw = None                     # while recording: the newest picture, at full size
         self.holds, self.hold_lock = {}, threading.Lock()      # what: (cookie, why)
+        self.paster = Paster(lambda: self._call(*KLIPPER, "getClipboardContents")[0],
+                             lambda text: self._call(*KLIPPER, "setClipboardContents", V("(s)", (text,))))
         info = Gio.DBusNodeInfo.new_for_xml(SERVICE).interfaces[0]
         self.bus.register_object(OBJ, info, self._method, None, None)
         got = self._call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
@@ -144,8 +152,25 @@ class Desktop:
         self.sink = self.pipe.get_by_name("sink")
         self.sink.connect("new-sample", self._frame)
         self.pipe.get_by_name("raw").connect("new-sample", self._full)
-        self.jpeg = None
+        # Opening or closing the tap asks the source to negotiate again, and pipewiresrc does that by leaving the
+        # screen's stream and joining it anew, twice a recording. Sometimes it never streamed again: the pictures
+        # stopped at the moment of a recording, or crept along a minute behind. The format never changes, so the
+        # tap's request goes no further.
+        self.pipe.get_by_name("tap").get_static_pad("sink").add_probe(Gst.PadProbeType.EVENT_UPSTREAM, _no_reconfigure)
+        source = self.pipe.get_by_name("t").get_static_pad("sink").get_peer()
+        source.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self._format)
+        self.formats, self.jpeg = 0, None
         self.pipe.set_state(Gst.State.PLAYING)
+
+    def _format(self, pad, info):
+        """Say in the log each time the screen's stream sets up its format, as that is when it went wrong before."""
+        event = info.get_event()
+        if event.type == Gst.EventType.CAPS:
+            self.formats += 1
+            caps = event.parse_caps().get_structure(0)
+            print(f"screen stream {'set up' if self.formats == 1 else 'set up again'}: "
+                  f"{caps.get_value('width')}x{caps.get_value('height')}", flush=True)
+        return Gst.PadProbeReturn.OK
 
     def _frame(self, sink):
         buf = sink.emit("pull-sample").get_buffer()
@@ -224,6 +249,7 @@ class Desktop:
             time.sleep(0.01)
 
     def close(self):
+        self.paster.finish()
         if self.sink:
             self.pipe.set_state(Gst.State.NULL)
             self.sink = None
@@ -264,7 +290,10 @@ class Desktop:
 
     def run(self, verb, args, cancelled):
         if verb == "press":
-            self._chord(keys.codes(actions.chord(args[0])))
+            names = actions.chord(args[0])
+            if {"ctrl", "v"} <= set(names) or {"shift", "insert"} <= set(names):
+                self.paster.finish()        # a paste the user asked for: of their own text, not of ours
+            self._chord(keys.codes(names))
         elif verb == "type":
             self._type(args[0], cancelled)
         elif verb == "open":
@@ -300,12 +329,8 @@ class Desktop:
     def _type(self, text, cancelled):
         strokes = keys.keystrokes(text)
         if strokes is None:                 # accents, emoji: paste through Klipper
-            klipper = ("org.kde.klipper", "/klipper", "org.kde.klipper.klipper")
-            old = self._call(*klipper, "getClipboardContents")[0]
-            self._call(*klipper, "setClipboardContents", V("(s)", (text,)))
-            self._chord([29, 47])
+            self.paster.paste(text, lambda: self._chord([29, 47]))
             time.sleep(0.15)
-            self._call(*klipper, "setClipboardContents", V("(s)", (old,)))
             return
         for code, shift in strokes:
             if cancelled():
