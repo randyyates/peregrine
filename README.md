@@ -87,7 +87,7 @@ The packaged and the development Peregrine share your settings, vault and tasks.
 (`peregrine --quit` or `peregrine-dev --quit`) before you start the other.
 
 ### On a Mac (early)
-You need a Mac with Apple silicon, [`uv`](https://docs.astral.sh/uv/) and the `claude` command, signed in. From this folder:
+You need a Mac with macOS 14 or later, [`uv`](https://docs.astral.sh/uv/) and the `claude` command, signed in. From this folder:
 
     ./install-mac.sh
     peregrine "open Safari"
@@ -96,7 +96,8 @@ macOS asks once for Screen Recording, Accessibility and the Microphone, for the 
 Allow all three, then quit that app and start again. Option+Space takes the place of Meta+Space. It works on the main display.
 
 The first start sets up speech, as on Linux: about 1.5 GB for the libraries and the voice, and 1.5 GB for the recognition model
-when you first talk to it. Both run on the Mac itself and take about 3 GB of memory. If it hears itself through the Mac's own
+when you first talk to it. Both run on the Mac itself and take about 3 GB of memory. An Intel Mac gets a smaller recognition model
+(about 500 MB), which runs on its main processor: it is slower and mishears more. If it hears itself through the Mac's own
 speakers, use headphones. `./install-mac.sh --remove` undoes the installation, but keeps the speech setup.
 
 ## How to use it

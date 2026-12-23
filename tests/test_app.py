@@ -1,6 +1,7 @@
 """The peregrine command, against a backend that keeps everything in memory."""
-import contextlib, io, os, subprocess, sys, threading, unittest
+import contextlib, io, os, subprocess, sys, tempfile, threading, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
+from unittest import mock
 from peregrine import app, backends, voice
 from peregrine.backends import contract
 
@@ -125,6 +126,50 @@ class StartTest(unittest.TestCase):
         self.assertNotIn("PySide6", "".join(line for line in open(os.path.join(ROOT, "peregrine", "app.py")) if not line.startswith(" ")))
 
 
+class StartTest(unittest.TestCase):
+    """The command starts the app in the background: here a script in its place, which finds the link open."""
+    def start(self, script, up=True, most=2):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(f"{tmp}/run-peregrine", "w") as f:
+                f.write("#!/bin/sh\n" + script)
+            os.chmod(f.name, 0o755)
+            link = mock.Mock(**{"running.return_value": up})
+            with mock.patch.multiple(app, ROOT=tmp, LOG=f"{tmp}/state/peregrine.log", START=most), \
+                    mock.patch.object(app.logs, "set_aside"):
+                begun = time.monotonic()
+                try:
+                    app.start_in_background(link)
+                except SystemExit as e:
+                    return str(e.code).replace(tmp, "TMP"), time.monotonic() - begun
+                return None, time.monotonic() - begun
+
+    def test_it_waits_until_the_app_is_ready(self):
+        said, took = self.start("sleep 0.5; echo '10:00:00.000 Peregrine is ready. Press F12 and talk.'; sleep 6", most=10)
+        self.assertIsNone(said)
+        self.assertTrue(0.4 < took < 5, took)
+
+    def test_one_that_dies_says_why(self):
+        """Even if it had opened its link already."""
+        said, _ = self.start("""cat <<'END'
+10:00:00.000 Traceback (most recent call last):
+10:00:00.001   File "x.py", line 3, in <module>
+10:00:00.001     import CoreMedia
+10:00:00.002 ImportError: dlopen(CoreMedia.so): Library not loaded: libswiftCoreMedia.dylib
+10:00:00.002   Referenced from: CoreMedia.so
+END
+exit 1""", most=10)
+        self.assertEqual(said, "Peregrine did not start: ImportError: dlopen(CoreMedia.so): Library not loaded: libswiftCoreMedia.dylib. "
+                               "See TMP/state/peregrine.log")
+
+    def test_one_that_dies_without_a_traceback(self):
+        self.assertIn("did not start: Peregrine is not set up on this Mac yet. See", self.start("echo 'Peregrine is not set up on this Mac yet' >&2; exit 1", up=False)[0])
+        self.assertIn("did not start: it crashed (SIGSEGV). See", self.start("echo '10:00:00.000 loading'; kill -SEGV $$")[0])
+
+    def test_a_slow_one(self):
+        self.assertIsNone(self.start("sleep 4", up=True)[0])        # its link is open: it may only be slow
+        self.assertIn("Peregrine did not start. See", self.start("sleep 4", up=False)[0])
+
+
 class TerminalTest(unittest.TestCase):
     def setUp(self):
         self.fake = backends.load("desktop", "fake")
@@ -162,6 +207,15 @@ class TerminalTest(unittest.TestCase):
         self.start()
         self.main("--listen")
         self.assertEqual(self.heard, [("Toggle",)])
+
+    def test_one_that_dies_as_it_starts_is_told_in_words(self):
+        """It had opened its link, so the command took it for running, and then it was gone."""
+        self.start()
+        gone = mock.patch.object(self.fake.Link, "send", side_effect=self.fake.ERRORS[0]("Peregrine quit"))
+        for args in (["--listen"], [], ["--stop"], ["open the garden notes"]):
+            with gone:
+                code, _ = self.main(*args)
+            self.assertEqual(code, f"Peregrine quit. See {app.LOG}", args)
 
     def test_a_setting_goes_to_the_running_one(self):
         self.start()
