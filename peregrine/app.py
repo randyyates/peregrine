@@ -31,7 +31,7 @@ from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
 from .watcher import Reporter, Watcher
-from .voice import NAME, WAKE, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo
+from .voice import NAME, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -446,14 +446,15 @@ def serve(a):
         listen(not st["on"])
 
     def pause():
-        """Ignore everything but the phrase that ends this. The microphone stays open; nothing leaves this machine."""
+        """Ignore everything but what ends this: "Hey Peregrine" if wake is on, a phrase, or being asked back in other words.
+        The microphone stays open; nothing leaves this machine."""
         if not st["on"]:
             return                          # a typed request: the microphone is closed already
         st.update(on=False, paused=True)    # first, so that nothing said meanwhile counts
         show("say", "I'll rest, then. Just ask when you want me back.")
         show("off", "Resting. Ask me back, or say “start listening”")
         if not local.warm():
-            show("off", "Resting. Say “start listening”")
+            show("off", "Resting. Say “Hey Peregrine” or “start listening”" if conf["wake"] else "Resting. Say “start listening”")
 
     def called(text):
         """Resting, and something was said. Only this computer looks at it."""
@@ -646,18 +647,16 @@ def serve(a):
                 voice.release()
             if not text:
                 return
-        if st["paused"]:
-            if kind == "final" and switch(text) == "resume":
-                request(text)
-            elif kind == "final" and text:
-                run(called)(text)
-            return
-        if not st["on"]:                    # asleep: only its name wakes it, and nothing leaves this machine
-            m = WAKE.match(text) if kind == "final" and conf["wake"] else None
-            if not m:
+        if not st["on"]:                    # asleep or resting: its name wakes it, and nothing leaves this machine
+            if st["paused"] and kind == "final" and switch(text) == "resume":
+                return request(text)
+            rest = woken(text, st["paused"]) if kind == "final" and conf["wake"] else None
+            if rest is None:
+                if st["paused"] and kind == "final" and text:
+                    run(called)(text)       # perhaps it was asked back in other words
                 return
             listen(True)
-            heard, text = text, m[1].strip()
+            heard, text = text, rest
             if not text:
                 show("said", heard)
                 return show("say", "Yes?")
