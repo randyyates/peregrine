@@ -7,6 +7,7 @@ stdout: JSON lines {"ev": ready | start | done | error, "text": sentence}
 words on, is played from that very sound on: this is how it picks up again.
 """
 import collections, difflib, json, os, queue, re, subprocess, sys, threading, time
+from concurrent import futures
 import numpy as np
 import backends                         # beside this file
 
@@ -16,6 +17,7 @@ FILES = os.path.expanduser("~/.local/share/peregrine/voices/")
 jobs, player, lock, turn = queue.Queue(), None, threading.Lock(), 0
 WAIT, LEAD = 8, 0.6                     # seconds of hiss without a reply, and how much comes before the first word
 FOREVER = float("inf")
+maker = futures.ThreadPoolExecutor(1)   # one thread for all: the model takes most of a second longer for the first sentence in a new one
 SPOKEN = collections.deque(maxlen=12)   # (sentence, voice, sound, marks) played lately
 hiss, awake, until, waking = None, 0.0, 0.0, threading.Lock()
 
@@ -169,13 +171,15 @@ def speak(kokoro, mine, job):
     parts, voice, began, steps = queue.Queue(), job.get("voice", "bm_george"), time.monotonic(), None
 
     def synthesize():                   # the next sentence is made while this one plays
-        for s in pieces(job["say"], job.get("quick")):
-            if mine != turn:
-                break
-            parts.put((s, voice, *make(kokoro, s, voice, job.get("speed", 1.25))))
-        parts.put(None)
+        try:
+            for s in pieces(job["say"], job.get("quick")):
+                if mine != turn:
+                    break
+                parts.put((s, voice, *make(kokoro, s, voice, job.get("speed", 1.25))))
+        finally:
+            parts.put(None)
 
-    threading.Thread(target=synthesize, daemon=True).start()
+    making = maker.submit(synthesize)
     wake(FOREVER)
     while (part := parts.get()) and mine == turn:
         first, made = steps is None, time.monotonic()
@@ -193,6 +197,8 @@ def speak(kokoro, mine, job):
         except BrokenPipeError:
             pass
         player.wait()
+    if mine == turn:
+        making.result()                 # raises what went wrong
 
 
 def main():
@@ -203,7 +209,7 @@ def main():
     session = timed_session(FILES + "kokoro-v1.0.onnx", audio.tts_providers())
     kokoro = Kokoro.from_session(session, FILES + "voices-v1.0.bin")
     for text in ("Ready.", "Good evening. Everything is ready.", "Everything is in order, and I am at your service whenever you need me."):
-        kokoro.create(text, voice="bm_george", lang="en-gb")
+        maker.submit(kokoro.create, text, voice="bm_george", lang="en-gb").result()
     threading.Thread(target=stdin_loop, daemon=True).start()
     emit("ready")
     while True:
