@@ -63,26 +63,25 @@ def check():
             rec.kill()                  # unplugged: there is no more sound to wait for
 
 
-def main():
-    global rec, mic
-    from faster_whisper import WhisperModel
-    from faster_whisper.vad import get_vad_model
+def load_model():
+    """The best of the backend's models that loads: a function that turns sound into text."""
     choices = audio.stt_models()
-    for name, device, kind in choices:
+    for choice in choices:
         try:
-            model = WhisperModel(name, device=device, compute_type=kind)
+            hear = audio.stt_load(*choice)
             break
         except Exception as e:
-            if (name, device, kind) == choices[-1]:
+            if choice == choices[-1]:
                 raise
             emit("error", text=f"GPU speech failed ({e}); using the CPU")
+    return lambda sound: " ".join(text.strip() for text, no_speech in hear(sound) if no_speech < 0.6).strip()
+
+
+def main():
+    global rec, mic
+    from faster_whisper.vad import get_vad_model
+    transcribe = load_model()
     vad = get_vad_model()
-
-    def transcribe(audio):
-        segs, _ = model.transcribe(audio, language="en", beam_size=1, without_timestamps=True,
-                                   condition_on_previous_text=False)
-        return " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.6).strip()
-
     transcribe(np.zeros(RATE, np.float32))
     threading.Thread(target=stdin_loop, daemon=True).start()
     threading.Thread(target=audio.follow, args=(check,), daemon=True).start()

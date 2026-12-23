@@ -35,5 +35,10 @@ def stt_models():
     """[(model, device, compute type)], the best first; the next is tried if one fails to load."""
 
 
+def stt_load(name, device, kind):
+    """Load one of stt_models(): a function that takes sound (32-bit floats, 16000 a second, mono) and returns
+    [(text, how likely it is no speech at all, 0 to 1), ...]. Only the recognition worker calls it."""
+
+
 def tts_providers():
     """ONNX Runtime providers for the voice, the best first."""

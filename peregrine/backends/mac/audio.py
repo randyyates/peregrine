@@ -38,5 +38,9 @@ def stt_models():
     _missing()
 
 
+def stt_load(name, device, kind):
+    _missing()
+
+
 def tts_providers():
     _missing()

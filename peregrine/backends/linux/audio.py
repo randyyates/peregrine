@@ -58,5 +58,16 @@ def stt_models():
             ("Systran/faster-whisper-small.en", "cpu", "int8")]
 
 
+def stt_load(name, device, kind):
+    from faster_whisper import WhisperModel
+    model = WhisperModel(name, device=device, compute_type=kind)
+
+    def transcribe(sound):
+        segs, _ = model.transcribe(sound, language="en", beam_size=1, without_timestamps=True,
+                                   condition_on_previous_text=False)
+        return [(s.text, s.no_speech_prob) for s in segs]
+    return transcribe
+
+
 def tts_providers():
     return ["CUDAExecutionProvider", "CPUExecutionProvider"]
