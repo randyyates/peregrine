@@ -1,5 +1,5 @@
 """The speech worker, with a stand-in for the voice model. It needs numpy, which the workers' Python has."""
-import os, sys, types, unittest
+import os, sys, threading, types, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 try:
     import numpy as np
@@ -51,6 +51,37 @@ class PhraseTest(unittest.TestCase):
 
     def test_only_when_asked(self):
         self.assertEqual(w.pieces(self.LONG, False), [self.LONG])
+
+
+@unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
+class SpeakTest(unittest.TestCase):
+    def setUp(self):
+        self.said, self.kokoro = [], Kokoro()
+        player = types.SimpleNamespace(stdin=types.SimpleNamespace(write=lambda b: None, flush=lambda: None, close=lambda: None),
+                                       wait=lambda: None, kill=lambda: None)
+        for name, to in (("play", lambda: player), ("wake", lambda end=None: None), ("emit", lambda ev, **kw: self.said.append(kw.get("text")))):
+            self.addCleanup(setattr, w, name, getattr(w, name))
+            setattr(w, name, to)
+        self.addCleanup(w.SPOKEN.clear)
+
+    def test_all_replies_are_made_in_one_thread(self):
+        """The voice model takes most of a second longer for the first sentence in a new one."""
+        threads, make = set(), self.kokoro.create_timed
+        def create_timed(*a, **kw):
+            threads.add(threading.current_thread())     # not its number, which the next one may get
+            return make(*a, **kw)
+        self.kokoro.create_timed = create_timed
+        for text in ("One. Two.", "Three."):
+            w.speak(self.kokoro, w.turn, {"say": text})
+        self.assertEqual((self.said, len(threads)), (["One.", "Two.", "Three."], 1))
+        self.assertNotIn(threading.current_thread(), threads)        # the next sentence is made while one plays
+
+    def test_a_voice_that_fails_is_told(self):
+        def create_timed(*a, **kw):
+            raise RuntimeError("no such voice")
+        self.kokoro.create_timed = create_timed
+        with self.assertRaisesRegex(RuntimeError, "no such voice"):
+            w.speak(self.kokoro, w.turn, {"say": "One."})
 
 
 if __name__ == "__main__":
