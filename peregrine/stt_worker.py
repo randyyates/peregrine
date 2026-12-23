@@ -23,8 +23,15 @@ lock, rec, mic = threading.Lock(), None, None       # the recorder and the micro
 moved = threading.Event()                           # the default microphone is now another one
 
 
+_said = threading.Lock()
+
+
 def emit(ev, **kw):
-    print(json.dumps({"ev": ev, **kw}), flush=True)
+    """One line, whole: print() writes the text and the newline apart, so two threads could merge their lines."""
+    line = json.dumps({"ev": ev, **kw}) + "\n"
+    with _said:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def command(line):

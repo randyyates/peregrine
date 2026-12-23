@@ -3,6 +3,24 @@ import difflib, json, os, re, subprocess, threading, time
 from . import actions, paths
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def events(line):
+    """The events in a line from a worker: one, but each of two lines merged into one is still read, and what is not
+    JSON is printed and skipped rather than ending the reading."""
+    out, at, decode = [], 0, json.JSONDecoder().raw_decode
+    line = line.strip()
+    while at < len(line):
+        try:
+            e, at = decode(line, at)
+        except ValueError:
+            print(f"not an event from a worker: {line[at:]!r}", flush=True)
+            break
+        if isinstance(e, dict):
+            out.append(e)
+        while at < len(line) and line[at].isspace():
+            at += 1
+    return out
 HUSH = re.compile(r"(please )?((be )?quiet|hush|shush|shut up|that's enough|enough|stop talking)( please| peregrine| now)?")
 WAKE = re.compile(r"\W*(?:(?:hey|hi|ok|okay|hello)\W+)?(?:peregrine?|perry|paragon|pelegrine)\b\W*(.*)", re.I | re.S)
 
@@ -206,7 +224,8 @@ class Voice:
 
     def _read(self, p):
         for line in p.stdout:
-            self._event(json.loads(line))
+            for e in events(line):
+                self._event(e)
         if self.p is p:
             self.speaking, self.ended = False, time.monotonic()
 

@@ -59,8 +59,15 @@ def play():
     return audio.play(24000)
 
 
+_said = threading.Lock()
+
+
 def emit(ev, **kw):
-    print(json.dumps({"ev": ev, **kw}), flush=True)
+    """One line, whole: print() writes the text and the newline apart, so two threads could merge their lines."""
+    line = json.dumps({"ev": ev, **kw}) + "\n"
+    with _said:
+        sys.stdout.write(line)
+        sys.stdout.flush()
 
 
 def stdin_loop():
