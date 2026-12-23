@@ -45,5 +45,9 @@ def stt_models():
     return [("fake", "cpu", "int8")]
 
 
+def stt_load(name, device, kind):
+    return lambda sound: []
+
+
 def tts_providers():
     return ["CPUExecutionProvider"]
