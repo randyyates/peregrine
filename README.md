@@ -113,7 +113,8 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
   cannot tell, it asks once more. It says in plain words what will happen; the window also shows the command itself. A yes to something
   risky counts only once the question has begun.
 - **To let it rest,** ask it in any words to stop listening, and later to come back. While it rests, a local model
-  ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening".
+  ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening", or
+  "Hey Peregrine" if `wake` is on.
 - **To have it keep watch,** say for example "tell me when Claude is done in my project", "let me know when the cmake build ends" or
   "keep an eye on Nova". It waits for a pause to report. If you must answer something, the microphone opens for 15 seconds. During a
   call, or with Do Not Disturb on, it sends a notification instead. The window lists what it watches, with a button to stop. A watch ends

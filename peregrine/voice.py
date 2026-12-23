@@ -22,10 +22,12 @@ def events(line):
             at += 1
     return out
 HUSH = re.compile(r"(please )?((be )?quiet|hush|shush|shut up|that's enough|enough|stop talking)( please| peregrine| now)?")
-WAKE = re.compile(r"\W*(?:(?:hey|hi|ok|okay|hello)\W+)?(?:peregrine?|perry|paragon|pelegrine)\b\W*(.*)", re.I | re.S)
+HEY, CALL = r"(?:hey|hi|okay|ok|hello)\W*", r"(?:peregrine?|perry|paragon|pelegrine)\b\W*(.*)"       # "HeyPeregrine" is heard too
+WAKE = re.compile(rf"\W*(?:{HEY})?{CALL}", re.I | re.S)
+GREETED = re.compile(rf"\W*{HEY}{CALL}", re.I | re.S)
 
 NAME = re.compile(r"\b(?:peregrine?|perry|perrin|pelegrine)\b", re.I)
-NAMED = r"(?:(?:hey |hi |ok |okay )?(?:peregrine?|perry|perrin|paragon|pelegrine) |please |you can |now )*"
+NAMED = r"(?:(?:hey ?|hi ?|ok ?|okay ?)?(?:peregrine?|perry|perrin|paragon|pelegrine) |please |you can |now )*"
 AFTER = r"(?: (?:to me|for now|for a while|now|again|please|peregrine?|perry|perrin))*"
 PAUSE = re.compile(rf"{NAMED}(?:(?:stop|pause|quit) listening|(?:turn|switch) (?:off )?(?:your |the )?(?:listening|microphone|mic)(?: off)?|"
                    rf"go to sleep){AFTER}")
@@ -41,6 +43,13 @@ def switch(text):
         return "pause"
     if RESUME.fullmatch(said) and (back or not re.search(r"\b(turn|switch)\b", said)):
         return "resume"
+
+
+def woken(text, resting=False):
+    """What follows its name, if that wakes it, else None. Resting, it must be greeted: the user asked it not to listen, so a
+    mention of the name is not a call."""
+    m = (GREETED if resting else WAKE).match(text)
+    return m[1].strip() if m else None
 
 
 MURMUR = re.compile(r"(?:(?:m+(?: h\w{1,2})?|m*h+m+|m+h+m*|uh|uh ?huh|huh|hum|ah+|aha|oh+|ooh|um|er|ye(?:ah?|p|s)|yup|ok|okay|right|sure|cool|nice|great|"
