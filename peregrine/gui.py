@@ -800,6 +800,8 @@ class Window(QtWidgets.QWidget):
         self.pages = QtWidgets.QStackedLayout(self)
         self.pages.addWidget(self._conversation(toggle))
         self.pages.addWidget(self._settings(conf, use, setting, clear, preview))
+        self.pages.addWidget(self._starting())
+        self.starting = False
         self.box.setFocus()
 
     def _conversation(self, toggle):
@@ -831,6 +833,29 @@ class Window(QtWidgets.QWidget):
         layout.addWidget(self.chat, 1)
         layout.addLayout(bottom)
         return page
+
+    def _starting(self):
+        logo = QtWidgets.QLabel(alignment=T.AlignCenter)
+        logo.setPixmap(icon().pixmap(128, 128))
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.addStretch(1)
+        layout.addWidget(logo)
+        layout.addWidget(QtWidgets.QLabel("<b style='font-size:20pt'>Peregrine</b>", alignment=T.AlignCenter))
+        layout.addWidget(QtWidgets.QLabel("Getting ready to listen…", alignment=T.AlignCenter))
+        layout.addWidget(QtWidgets.QProgressBar(minimum=0, maximum=0, textVisible=False, maximumWidth=220), 0, T.AlignHCenter)
+        layout.addStretch(2)
+        return page
+
+    def wait_for_ears(self):
+        """Show that it is starting until opened(), or until it turns out that it cannot listen."""
+        self.starting = True
+        self.pages.setCurrentIndex(2)
+
+    def opened(self):
+        if self.starting:
+            self.starting = False
+            self.show_conversation()
 
     def _settings(self, conf, use, setting, clear, preview):
         self.options = {}
@@ -872,6 +897,8 @@ class Window(QtWidgets.QWidget):
         for title, parts in (
                 ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")), self.voices]),
                 ("Listening", [
+                    check("listen_at_start", "Start listening when Peregrine opens", "Off: Peregrine opens without listening, until you "
+                          "press Listen or the shortcut"),
                     check("wake", "Wake on “Hey Peregrine”", "Keeps the microphone open. Audio stays on this computer"),
                     check("sleep", "Stop listening after 2 quiet minutes", "Off: Peregrine keeps listening until you turn this on "
                           "again, or say “you can stop listening by yourself”. Speech is recognised on this computer either way"),
@@ -903,6 +930,8 @@ class Window(QtWidgets.QWidget):
         return page
 
     def show_conversation(self):
+        if self.starting:
+            return
         self.pages.setCurrentIndex(0)
         self.box.setFocus()
 
@@ -939,6 +968,8 @@ class Window(QtWidgets.QWidget):
     def change(self, state, text):
         if state == "finished":
             return
+        if state in ("error", "off"):
+            self.opened()                   # there is nothing to wait for
         if state in ("listening", "off"):
             self.listening = state == "listening"
             self.button.setText("Stop listening" if self.listening else "Listen")

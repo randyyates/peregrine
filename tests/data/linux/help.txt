@@ -16,6 +16,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
   peregrine --use openai:ID           switch, now and from now on
 
   peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
+                                      listen_at_start=on|off (listen as soon as Peregrine opens),
                                       history=on|off (save conversations),
                                       lock=on|off (whether the screen may lock while Peregrine runs),
                                       sleep=on|off (stop listening after 2 minutes of quiet; off: keep listening),

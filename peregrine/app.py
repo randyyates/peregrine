@@ -16,6 +16,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
   peregrine --use openai:ID           switch, now and from now on
 
   peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
+                                      listen_at_start=on|off (listen as soon as Peregrine opens),
                                       history=on|off (save conversations),
                                       lock=on|off (whether the screen may lock while Peregrine runs),
                                       sleep=on|off (stop listening after 2 minutes of quiet; off: keep listening),
@@ -83,7 +84,7 @@ def parse_setting(text):
     name, _, value = text.partition("=")
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
-        raise ValueError("Settings: voice, subtitles, wake, history, lock, sleep, wait, voice_name, voice_speed")
+        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, voice_name, voice_speed")
     if kind is bool:
         if value not in ("on", "off"):
             raise ValueError(f"{name} is on or off")
@@ -243,6 +244,8 @@ def main():
             if not a.request.strip():
                 sys.exit("the request is empty")
             return sys.exit(ask(link, a.request))
+        if not up and a.listen and keys.settings()["listen_at_start"]:
+            return                          # it listens already: this would end it
         link.send("Toggle" if a.listen else "Window")
     except desk.ERRORS as e:                # it quit, perhaps as it started: its log says why
         sys.exit(f"{e}. See {LOG}")
@@ -318,6 +321,7 @@ def serve(a):
         status = QtCore.Signal(str, str)
         said = QtCore.Signal(str)
         window = QtCore.Signal()
+        hears = QtCore.Signal()
         subtitle = QtCore.Signal(str, bool)
         quiet = QtCore.Signal(str, str)
         watches = QtCore.Signal(list)
@@ -326,7 +330,7 @@ def serve(a):
         cleared = QtCore.Signal()
         draw = QtCore.Signal(object)        # a mark on the screen, or "clear": see Overlay
 
-    bridge, st = Bridge(), {"on": False, "paused": False, "ready": False, "heard": time.monotonic(), "used": time.monotonic(),
+    bridge, st = Bridge(), {"on": False, "paused": False, "ready": False, "open": False, "heard": time.monotonic(), "used": time.monotonic(),
                                 "talking": 0.0,         # when the microphone last picked up a voice
                                 "typed": False,         # the last request, not spoken
                                 "brief": False, "reply": False}     # listening for an answer to a report only; about to
@@ -698,11 +702,14 @@ def serve(a):
         kind, text = e["ev"], e.get("text") or ""
         if kind == "ready":
             st["ready"] = True
-            if st["on"]:
-                show("silent", SILENT) if silence.on else show("listening", "Listening")
             return
+        if kind == "open":
+            if not st["open"] and st["on"]:
+                show("silent", SILENT) if silence.on else show("listening", "Listening")
+            st["open"] = True
+            return bridge.hears.emit()
         if kind == "died":                  # for example, another program took the GPU's memory
-            st["ready"] = False
+            st["ready"] = st["open"] = False
             if voice.hold:
                 carry_on()
             show("error", "Speech recognition stopped. Starting it again")
@@ -842,6 +849,8 @@ def serve(a):
             return no_speech(e, show, bridge.quiet.emit)
         st["speech"] = True
         speak_and_hear()
+        if conf["listen_at_start"]:
+            listen(True)
 
     st["speech"] = prepare.ready()
     if st["speech"]:
@@ -865,6 +874,7 @@ def serve(a):
     bridge.said.connect(window.said)
     bridge.cleared.connect(window.chat.clear)
     bridge.window.connect(window.bring_up)
+    bridge.hears.connect(window.opened)
     bridge.setting.connect(window.set_option)
     bridge.setting.connect(tray.set_option)
     if st.get("problem"):
@@ -875,6 +885,10 @@ def serve(a):
     started.set()
     if not st["speech"]:
         run(set_up)()
+    elif conf["listen_at_start"]:
+        window.wait_for_ears()
+        QtCore.QTimer.singleShot(60000, window.opened)      # the first time, speech recognition is downloaded: type meanwhile
+        run(listen)(True)
     if a.window:
         window.bring_up()
 
