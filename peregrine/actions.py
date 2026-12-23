@@ -103,10 +103,10 @@ def parse(line):
             raise ValueError(f'board needs where in quotes, and maybe see-through: {line}')
         where = (m[1] if m[1] is not None else m[3]).strip()
         return verb, [where.lower() if where.lower() in BOARD else where, bool(m[2])]
-    if verb == "stay":
+    if verb in ("stay", "silent"):
         word = rest.strip().strip('"').strip().lower()
         if word not in ("on", "off"):
-            raise ValueError(f'stay needs "on" or "off": {line}')
+            raise ValueError(f'{verb} needs "on" or "off": {line}')
         return verb, [word == "on"]
     if verb == "teach":
         subject = rest.strip().strip('"').strip()

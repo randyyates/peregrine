@@ -118,6 +118,9 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 - **To let it rest,** ask it in any words to stop listening, and later to come back. While it rests, a local model
   ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening", or
   "Hey Peregrine" if `wake` is on.
+- **For a call,** say "silent mode", or tick **Silent** in the window or the menu of its icon. Peregrine goes on listening, but says and
+  does nothing until you call it: "Hey Peregrine, which date did they say?" It answers in writing, then is silent again. To approve
+  something, say its name too: "Peregrine, yes". Scheduled tasks wait, and reports are only shown. "Silent mode off" or Meta+Space ends it.
 - **To have it keep watch,** say for example "tell me when Claude is done in my project", "let me know when the cmake build ends" or
   "keep an eye on Nova". It waits for a pause to report. If you must answer something, the microphone opens for 15 seconds. During a
   call, or with Do Not Disturb on, it sends a notification instead. The window lists what it watches, with a button to stop. A watch ends
@@ -200,7 +203,8 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
   new conversation when it updates its notes on how you talk.
 - **Recordings of the screen** are never written to disk.
 - **The microphone** closes after two minutes without speech, unless `sleep` is off, `wake` is on or it is resting. What it hears then, before you
-  call it, is neither saved nor sent.
+  call it, is neither saved nor sent. In silent mode the last ten minutes are kept in memory, and go to your model with your request when you
+  call Peregrine. With loudspeakers that includes what others in the call said.
 - **API keys** are kept in the desktop keyring, never in this folder.
 - **Scheduled tasks** send their text and screenshots to your model like any request. Background tasks, and the writing of their
   scripts, go to Claude through the `claude` command, with whatever they read. A script runs on your computer, and only what it

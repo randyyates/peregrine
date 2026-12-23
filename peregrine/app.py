@@ -30,6 +30,7 @@ from . import actions, backends, keys, local, logs, paths, planner, prepare, sch
 from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
+from .silence import Silence, wish
 from .watcher import Reporter, Watcher
 from .voice import NAME, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
 
@@ -39,8 +40,10 @@ SLEEP_AFTER = 120                           # seconds without speech until the m
 REPLY_WITHIN = 15                           # the same, when it opened by itself for an answer to a report
 WARN = 10                                   # seconds of warning on the pill before it stops listening
 COLORS = {"off": "#7d8597", "listening": "#3ddc84", "hearing": "#3ddc84", "thinking": "#ffb02e", "acting": "#4c9aff",
-          "recording": "#ff2d2d", "say": "#c58bff", "confirm": "#ff5c5c", "held": "#ff5c5c", "error": "#ff5c5c", "idle": "#3ddc84"}
+          "recording": "#ff2d2d", "say": "#c58bff", "confirm": "#ff5c5c", "held": "#ff5c5c", "error": "#ff5c5c", "idle": "#3ddc84",
+          "silent": "#7d8597"}
 
+SILENT = "Silent. Say “Hey Peregrine” when you need me"
 
 class Speech:
     """The speech worker. It starts on first use: it takes about 2 GB of GPU memory."""
@@ -299,8 +302,9 @@ def serve(a):
 
     bridge, st = Bridge(), {"on": False, "paused": False, "ready": False, "heard": time.monotonic(), "used": time.monotonic(),
                                 "talking": 0.0,         # when the microphone last picked up a voice
+                                "typed": False,         # the last request, not spoken
                                 "brief": False, "reply": False}     # listening for an answer to a report only; about to
-    conf = keys.settings()
+    conf, silence = keys.settings(), Silence()
     history = History(conf["history"])
     personality, apps = Personality(history), Apps(history)
     lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
@@ -310,6 +314,8 @@ def serve(a):
     def show(state, text):
         if state == "pause":                # the model understood that it should stop listening
             return run(pause)()
+        if state == "silent-mode":
+            return run(silent)(text == "on")
         if state == "hush":
             return voice.stop()
         if state == "continue":
@@ -334,16 +340,19 @@ def serve(a):
         desktop.status(state, text)
         bridge.status.emit(state, text)
         if state in ("say", "confirm"):
-            if conf["voice"] and st["speech"]:
+            if aloud():
                 if st["on"] and time.monotonic() - st["talking"] < 0.4:
                     voice.wait()            # never start while the user is talking
                 voice.say(text, conf["voice_name"], conf["voice_speed"])
                 speech.tell("partials")     # so that the user can cut in
-            elif conf["subtitles"]:
+            elif conf["subtitles"] and not (silence.on and st["typed"]):
                 bridge.subtitle.emit(text, False)
         elif state == "thinking":
-            if conf["voice"] and st["speech"]:
+            if aloud():
                 voice.wake()
+
+    def aloud():
+        return conf["voice"] and st["speech"] and not silence.on
 
     def on_voice(e):
         if e["ev"] == "start" and st.get("voiced"):
@@ -359,7 +368,7 @@ def serve(a):
 
     def carry_on():
         rest = voice.rest()
-        if rest and conf["voice"] and st["speech"]:
+        if rest and aloud():
             print(f"carrying on: {rest}", flush=True)
             voice.say(rest, conf["voice_name"], conf["voice_speed"])
             speech.tell("partials")
@@ -384,6 +393,8 @@ def serve(a):
         return ""
 
     def setting(text):
+        if text in ("silent=on", "silent=off"):         # for now only: never saved
+            return silent(text == "silent=on")
         try:
             name, value = parse_setting(text)
         except ValueError as e:
@@ -443,6 +454,8 @@ def serve(a):
             return voice.stop()
         if agent.acting or agent.question:
             return agent.stop("Stopped")
+        if silence.on:
+            return silent(False)
         listen(not st["on"])
 
     def pause():
@@ -450,11 +463,48 @@ def serve(a):
         The microphone stays open; nothing leaves this machine."""
         if not st["on"]:
             return                          # a typed request: the microphone is closed already
+        loud()
         st.update(on=False, paused=True)    # first, so that nothing said meanwhile counts
         show("say", "I'll rest, then. Just ask when you want me back.")
         show("off", "Resting. Ask me back, or say “start listening”")
         if not local.warm():
             show("off", "Resting. Say “Hey Peregrine” or “start listening”" if conf["wake"] else "Resting. Say “start listening”")
+
+    def loud():
+        """No longer silent, whatever comes instead."""
+        silence.stop()
+        bridge.setting.emit("silent", False)
+
+    def silent(on):
+        """Hear, but say and do nothing until called by name: for calls."""
+        if not on:
+            return listen(True) if silence.on else loud()
+        if not st["speech"]:
+            loud()
+            return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
+        if not silence.on:
+            agent.stop("")
+            silence.start()
+            voice.stop()
+            voice.release()
+            st.update(on=True, paused=False, brief=False, reply=False, heard=time.monotonic())
+            speech.listen(True)
+        bridge.setting.emit("silent", True)
+        show("silent", SILENT)
+
+    def overhear(text):
+        """Silent, and something was said."""
+        if wish(text) is False:
+            return silent(False)
+        asked = silence.hear(text)
+        if asked is None:
+            return
+        st["typed"] = False
+        if not asked:
+            return show("say", "Yes?")
+        if not agent.question and (told := silence.told()):
+            agent.missed.append(told)
+        request(asked)
 
     def called(text):
         """Resting, and something was said. Only this computer looks at it."""
@@ -468,6 +518,9 @@ def serve(a):
     def request(text, early=False):
         """Something the user said to it, or typed."""
         what = switch(text)
+        if wish(text) is not None:
+            show("said", text)
+            return silent(wish(text))
         if not what:
             return agent.final(text, early)
         show("said", text)
@@ -486,7 +539,7 @@ def serve(a):
     def report(text, needs_answer):
         """Something that it kept an eye on has happened."""
         agent.missed[:] = [*agent.missed[-20:], f"You reported, about what you keep an eye on: {text}"]
-        if not desktop.engaged(speech.p and speech.p.pid):
+        if not silence.on and not desktop.engaged(speech.p and speech.p.pid):
             show("say", text)
             st["reply"] = needs_answer      # the microphone opens when it has been said: see tick()
             return
@@ -526,6 +579,8 @@ def serve(a):
 
     def begin(task, finish):
         """A scheduled task is due. Returns why it cannot begin now, or None."""
+        if silence.on:
+            return "I was in silent mode"
         if task["background"]:
             how = f"the script {task['script']}" if task.get("script") else "Claude Code"
             print(f"scheduled, in the background, by {how}: {task['text']}", flush=True)
@@ -555,6 +610,8 @@ def serve(a):
         """brief: for an answer to a report. The screen is shared only if there is one. why: said on the pill when it stops."""
         if on and not st["speech"]:
             return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
+        if silence.on:
+            loud()
         st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
         speech.listen(on or conf["wake"])
         voice.release()
@@ -577,7 +634,7 @@ def serve(a):
         if kind == "ready":
             st["ready"] = True
             if st["on"]:
-                show("listening", "Listening")
+                show("silent", SILENT) if silence.on else show("listening", "Listening")
             return
         if kind == "died":                  # for example, another program took the GPU's memory
             st["ready"] = False
@@ -600,6 +657,10 @@ def serve(a):
             print(f"end of speech after {e['waited']} ms of silence", flush=True)
         if kind == "level":
             st["talking"] = time.monotonic()
+            return
+        if silence.on:                      # nothing is planned ahead, printed or saved
+            if kind == "final" and text and not phantom(text):
+                overhear(text)
             return
         own = voice.recent(e.get("since", 0)) if kind in ("partial", "maybe", "final") else ""
         if kind == "partial":               # only while Peregrine is talking
@@ -661,7 +722,7 @@ def serve(a):
                 show("said", heard)
                 return show("say", "Yes?")
         st["heard"] = time.monotonic()
-        if kind == "maybe" and switch(text):
+        if kind == "maybe" and (switch(text) or wish(text) is not None):
             return                          # nothing to plan
         if kind == "maybe":
             print(f"heard in {e['ms']} ms: {text}", flush=True)
@@ -678,7 +739,11 @@ def serve(a):
     desk.start()
     started = threading.Event()
     later = lambda f: run(when(started, f))
-    desktop = desk.Desktop({"Ask": later(request), "Toggle": later(toggle), "Use": later(use), "Set": later(setting),
+    def typed(text):
+        st["typed"] = True
+        request(text)
+
+    desktop = desk.Desktop({"Ask": later(typed), "Toggle": later(toggle), "Use": later(use), "Set": later(setting),
                        "Stop": later(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": later(clear_history),
                        "Quit": lambda: st.update(quit=True), "takeover": later(lambda: agent.takeover())})
     try:
@@ -689,7 +754,7 @@ def serve(a):
     agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
                   screens=lambda: overlay.named, lessons=lessons, setting=setting)
-    reporter = Reporter(quiet, lambda prompt, text: planner.once(keys.settings()["model"], prompt, text), report)
+    reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, watches_file)
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
@@ -721,10 +786,10 @@ def serve(a):
     bridge.subtitle.connect(subtitles.change)
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
-    window = Window(COLORS, run(request), run(toggle), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
+    window = Window(COLORS, run(typed), run(toggle), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
                     run(scheduler.remove))
     window.restore(earlier)
-    tray = Tray(window, run(toggle), app.quit, COLORS)
+    tray = Tray(window, run(toggle), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):
         bridge.status.connect(part.change)
     bridge.quiet.connect(window.change)
@@ -734,6 +799,7 @@ def serve(a):
     bridge.cleared.connect(window.chat.clear)
     bridge.window.connect(window.bring_up)
     bridge.setting.connect(window.set_option)
+    bridge.setting.connect(tray.set_option)
     if st.get("problem"):
         show("error", st["problem"])
     watcher.start()
@@ -761,7 +827,9 @@ def serve(a):
                 run(listen)(True, True)
         if st["brief"] and not st["ready"]:
             st["heard"] = now               # speech recognition is still loading
-        due = sleep_due(now, st, conf["sleep"], bool(voice.speaking or agent.job or agent.acting))
+        if silence.on and pill.isVisible() and not agent.job and not agent.question and now - st["used"] > 8:
+            pill.hide()                     # others may see the screen
+        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting))
         if due == "warn":
             st["warned"] = st["heard"]
             pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")

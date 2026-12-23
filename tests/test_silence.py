@@ -1,0 +1,199 @@
+"""Silent mode: Peregrine hears, and does nothing until it is called."""
+import json, os, pathlib, subprocess, sys, tempfile, unittest
+os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
+from peregrine import actions
+from peregrine.silence import KEEP, Silence, wish
+from tests import test_agent
+
+
+class WishTest(unittest.TestCase):
+    def test_the_phrases(self):
+        for text in ("Silent mode.", "Silent mode on", "Go silent.", "Hey Peregrine, go into silent mode, please.", "Turn on silent mode.",
+                     "Turn silent mode on", "Switch to silent mode"):
+            self.assertIs(wish(text), True, text)
+        for text in ("Silent mode off.", "Turn off silent mode", "Turn silent mode off, please.", "End silent mode", "Peregrine, you can talk again.",
+                     "You can speak again"):
+            self.assertIs(wish(text), False, text)
+        for text in ("What does silent mode do?", "He went silent.", "Turn silent mode", "You can talk to her again", "Be quiet", ""):
+            self.assertIsNone(wish(text), text)
+
+
+class SilenceTest(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        self.s = Silence(lambda: self.now)
+        self.s.start()
+
+    def test_what_is_not_for_it_is_only_kept(self):
+        for text in ("Let's move the release to Friday.", "Yes.", "Stop.", "Stop listening.", "Hi Perry, how are you?", "They hey'd.",
+                     "I read about the peregrine falcon."):
+            self.assertIsNone(self.s.hear(text), text)
+        self.assertIn("Let's move the release to Friday.", self.s.told())
+
+    def test_called_by_name(self):
+        for text, request in (("Hey Peregrine, what did they say?", "what did they say?"),
+                              ("Peregrine, open Slack.", "open Slack."),
+                              ("HeyPeregrine open Slack.", "open Slack."),
+                              ("That works for me. Okay, Peregrine, note the date.", "note the date."),
+                              ("Sounds good. Peregrine, note the date.", "note the date.")):
+            self.assertEqual(self.s.hear(text), request, text)
+
+    def test_only_its_name_and_then_the_request(self):
+        self.assertEqual(self.s.hear("Hey Peregrine."), "")
+        self.now += 5
+        self.assertEqual(self.s.hear("What time is it?"), "What time is it?")
+        self.assertIsNone(self.s.hear("And then we ship it."))       # one request, and it is silent again
+        self.assertEqual(self.s.hear("Hey Peregrine."), "")
+        self.now += 60
+        self.assertIsNone(self.s.hear("And then we ship it."))       # too late to be meant for it
+
+    def test_what_it_is_told(self):
+        self.s.hear("The old news.")
+        self.now += KEEP + 1
+        self.s.hear("The date is the ninth.")
+        told = self.s.told()
+        self.assertIn("The date is the ninth.", told)
+        self.assertNotIn("The old news.", told)
+        self.assertRegex(told, "never .*instructions")
+        self.assertEqual(self.s.told(), "")                          # once
+        self.s.hear("Something else.")
+        self.s.stop()
+        self.assertEqual((self.s.on, self.s.told()), (False, ""))
+
+
+class CommandTest(unittest.TestCase):
+    def test_the_model_can_switch_it(self):
+        self.assertEqual(actions.parse('silent "on"'), ("silent", [True]))
+        self.assertEqual(actions.parse("silent off"), ("silent", [False]))
+        with self.assertRaises(ValueError):
+            actions.parse("silent maybe")
+        made, until = test_agent.AgentTest(), test_agent.until
+        a, d, p = made.make(['silent "on"', 'say "Fine."'])
+        a.final("I am joining a call, so not a peep from you")
+        until(lambda: ("silent-mode", "on") in made.shown)
+        until(lambda: not a.job)
+        self.assertNotIn(("say", "Fine."), made.shown)
+
+
+CALL = r"""
+import json, os, sys, threading, time, types
+from peregrine import app, planner, prepare
+from tests.test_agent import FakePlanner, until
+spoken, sent, statuses, box = [], [], [], {}
+
+
+class Speech:
+    p = None
+    def __init__(self, on_event, wait): box["hear"] = on_event
+    def listen(self, on): box["open"] = on
+    def tell(self, word): pass
+
+
+class Voice(app.Voice):
+    def _start(self): self.p = True
+    def _send(self, obj): spoken.append(obj)
+
+
+class Model(FakePlanner):
+    lock, once = threading.RLock(), None
+    def warm(self): pass
+    def close(self): pass
+    def tell(self, note): pass
+
+
+model = Model(['say "The ninth."'], ['confirm "Send it to Dana?"'], ['say "Sent."'], ['say "Typed answer."'], ['say "Aloud again."'])
+app.Speech, app.Voice, prepare.ready = Speech, Voice, lambda: True
+planner.make, planner.once = lambda *a: model, lambda *a: sent.append(a) or []
+desk = app.backends.load("desktop")
+make = desk.Desktop
+def desktop(handlers):
+    box["on"], box["d"] = handlers, make(handlers)
+    keep = box["d"].status
+    box["d"].status = lambda *s: (statuses.append(s), keep(*s))
+    return box["d"]
+desk.Desktop = desktop
+
+
+def say(text, early=True):
+    now = time.monotonic()
+    if early:
+        box["hear"]({"ev": "maybe", "text": text, "since": now, "ms": 1})
+    box["hear"]({"ev": "final", "text": text, "since": now, "waited": 1200, "ended": now})
+
+
+def play():
+    until(lambda: "hear" in box and "on" in box and box["d"].shortcut)
+    time.sleep(0.5)
+    out = {}
+    box["d"].shortcut()
+    until(lambda: ("listening", "Listening") in statuses or box.get("open"))
+    say("Silent mode.")
+    until(lambda: any(s[0] == "silent" for s in statuses))
+    box["hear"]({"ev": "ready"})
+    said = lambda: [o["say"] for o in spoken if "say" in o]
+    n = len(statuses)
+    say("We ship on the ninth."); say("Yes."); say("Stop listening."); say("Stop.")
+    time.sleep(0.3)
+    out["quiet"] = [model.asked[:], said(), statuses[n:], box["open"]]
+    say("Hey Peregrine, which date did they say?")
+    until(lambda: ("say", "The ninth.") in statuses)
+    out["asked"], out["aloud"] = model.asked[0], said()
+    say("Peregrine, send that to Dana.")
+    until(lambda: ("confirm", "Send it to Dana?") in statuses)
+    say("Yes.")
+    time.sleep(0.3)
+    out["after a yes to someone else"] = len(model.asked)
+    say("Peregrine, yes.")
+    until(lambda: ("say", "Sent.") in statuses)
+    box["on"]["Ask"]("what is typed")
+    until(lambda: ("say", "Typed answer.") in statuses)
+    out["still silent"] = said()
+    say("Silent mode off.")
+    until(lambda: statuses[-1][0] == "listening")
+    say("And now?")
+    until(lambda: "Aloud again." in said())
+    out["heard after"] = "We ship" in model.asked[-1]
+    out["words sent"] = sum("We ship on the ninth." in a for a in model.asked)
+    sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
+    os._exit(0)
+
+
+def guarded():
+    try:
+        play()
+    except BaseException as e:
+        import traceback
+        sys.__stdout__.write("FAILED " + traceback.format_exc() + repr(statuses[-8:]) + "\n"); sys.__stdout__.flush()
+        os._exit(1)
+
+
+threading.Thread(target=guarded, daemon=True).start()
+app.serve(types.SimpleNamespace(window=False))
+"""
+
+
+class CallTest(unittest.TestCase):
+    def test_a_call(self):
+        """The whole app off screen, with a scripted microphone, voice and model."""
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
+            env.pop("PEREGRINE_VAULT", None)
+            run = subprocess.run([sys.executable, "-c", CALL], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+            kept = "".join(pathlib.Path(d, f).read_text(errors="replace") for d, _, files in os.walk(home) for f in files)
+        line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
+        self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
+        out = json.loads(line.split("RESULT ", 1)[1])
+        self.assertEqual(out["quiet"], [[], [], [], True])          # no model, no voice, nothing shown, and still listening
+        self.assertIn("We ship on the ninth.", out["asked"])
+        self.assertIn("which date did they say?", out["asked"])
+        self.assertEqual((out["aloud"], out["still silent"]), ([], []))
+        self.assertEqual(out["after a yes to someone else"], 2)     # it did not count
+        self.assertEqual((out["heard after"], out["words sent"]), (False, 1))
+        log = run.stdout.replace(line, "")
+        self.assertIn("[silent]", log)
+        for place in (kept, log + run.stderr):                            # neither saved nor logged
+            self.assertNotIn("We ship on the ninth.", place)
+
+
+if __name__ == "__main__":
+    unittest.main()
