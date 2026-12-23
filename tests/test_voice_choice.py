@@ -28,8 +28,25 @@ def play():
     time.sleep(0.5)
     out["during an answer"] = after("voice_name=bm_lewis")
     ev(ev="done")
+    def preview(name):
+        n = len(spoken)
+        box["window"].voices.rows[name][1].clicked.emit()
+        time.sleep(0.3)
+        return [[o["say"], o["voice"]] if "say" in o else "stop" for o in spoken[n:] if "wake" not in o]
+    out["preview"] = preview("af_heart")
+    out["another preview"] = preview("bf_lily")
+    ev(ev="done")
     out["speech off"] = after("voice=off", "voice_name=af_sky")
+    out["preview, speech off"] = preview("af_bella")
+    ev(ev="done")
+    voices[0].say("One two three.", "af_sky", 1)
+    ev(ev="start", text="One two three.", secs=60, marks=[[0, 0], [0.1, 4], [50, 8]])
+    time.sleep(0.5)
+    out["preview during an answer"] = preview("am_adam")
+    out["and another"] = preview("am_echo")
+    ev(ev="done")
     out["silent"] = after("voice=on", "silent=on", "voice_name=af_nova")
+    out["preview, silent"] = preview("af_bella")
     out["shown"] = [s for s in statuses if "how I sound" in s[1]]
     from peregrine import keys
     out["saved"] = keys.settings()["voice_name"]
@@ -37,6 +54,10 @@ def play():
     os._exit(0)
 
 
+from peregrine import gui
+class Window(gui.Window):
+    def __init__(self, *a, **k): super().__init__(*a, **k); box["window"] = self
+gui.Window = Window
 voices, plain = [], Voice
 class Voice(plain):
     def __init__(self, on_event): super().__init__(on_event); voices.append(self)
@@ -62,6 +83,12 @@ class ChoiceTest(unittest.TestCase):
         self.assertEqual(out["answer"], ["am_puck"])
         self.assertEqual(out["during an answer"], ["stop", ["ninth of March.", "bm_lewis"]])    # nothing of it is lost
         self.assertEqual((out["speech off"], out["silent"]), ([], []))
+        self.assertEqual(out["preview"], [[sample, "af_heart"]])
+        self.assertEqual(out["another preview"], ["stop", [sample, "bf_lily"]])
+        self.assertEqual(out["preview, speech off"], [[sample, "af_bella"]])                    # it was asked for
+        self.assertEqual(out["preview during an answer"], ["stop", [sample, "am_adam"], ["two three.", "af_sky"]])
+        self.assertEqual(out["and another"], ["stop", [sample, "am_echo"], ["two three.", "af_sky"]])
+        self.assertEqual(out["preview, silent"], [])
         self.assertEqual(out["shown"], [])                      # a sample is no part of the conversation
         self.assertEqual(out["saved"], "af_nova")
 

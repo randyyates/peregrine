@@ -119,7 +119,7 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 - **To let it rest,** ask it in any words to stop listening, and later to come back. While it rests, a local model
   ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening", or
   "Hey Peregrine" if `wake` is on.
-- **For a call,** say "silent mode", or tick **Silent** in the window or the menu of its icon. Peregrine goes on listening, but says and
+- **For a call,** say "silent mode", or tick **Silent mode** on the settings page (⚙ in the window) or the menu of its icon. Peregrine goes on listening, but says and
   does nothing until you call it: "Hey Peregrine, which date did they say?" It answers in writing, then is silent again. To approve
   something, say its name too: "Peregrine, yes". Scheduled tasks wait, and reports are only shown. "Silent mode off" or Meta+Space ends it.
 - **To have it keep watch,** say for example "tell me when Claude is done in my project", "let me know when the cmake build ends" or
@@ -133,7 +133,7 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 - **While it records the screen,** the pill at the top is red.
 
 ## Settings
-Change them in the window or with `peregrine --set NAME=VALUE`:
+Change them on the settings page (⚙ in the window) or with `peregrine --set NAME=VALUE`:
 
 | Name | Values | Normally |
 |---|---|---|
@@ -144,12 +144,12 @@ Change them in the window or with `peregrine --set NAME=VALUE`:
 | `lock` | `on`, `off` ("Screen lock" in the window): let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |
 | `sleep` | `on`, `off` ("Stop listening after 2 quiet minutes" in the window): stop listening after two minutes without speech, with a warning 10 seconds before. `off` keeps it listening until you turn this on again. Say "keep listening" or "you can stop listening by yourself" to switch it | `on` |
 | `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
-| `voice_name` | ("Voice" in the window, which plays a sample) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
+| `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
 
 Change the shortcut in KDE's System Settings. Peregrine follows the default microphone.
 
-**Models** are named `vendor:model`. Pick one in the window or with `peregrine --use claude:opus`. It must accept images.
+**Models** are named `vendor:model`. Pick one on the settings page or with `peregrine --use claude:opus`. It must accept images.
 
 - `claude:sonnet` (the default), `claude:opus`, `claude:haiku`: your Claude subscription, through the `claude` command
 - `anthropic:`, `openai:`, `gemini:`, `openrouter:`, `xai:`, `groq:`, `mistral:`, `deepseek:`: an API key, saved in the desktop
@@ -161,7 +161,7 @@ Change the shortcut in KDE's System Settings. Peregrine follows the default micr
 tested mainly against a stand-in server.
 
 ## Scheduled tasks
-Ask for something to be done later and Peregrine schedules it, says when, and lists it in its window with a **Cancel** button. Ask
+Ask for something to be done later and Peregrine schedules it, says when, and lists it on the settings page with a **Cancel** button. Ask
 "what have you got planned?" to hear the list, or tell it to cancel one.
 
 - **When.** In a while ("in 20 minutes", "in 1 hour 30"), at a time ("at 18:30", "tomorrow at 9", "on Friday at 9", a date), or

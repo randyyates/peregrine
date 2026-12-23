@@ -399,17 +399,30 @@ def serve(a):
             voice.say(rest, conf["voice_name"], conf["voice_speed"])
             speech.tell("partials")
 
+    def unsaid():
+        """Fall silent: what was left of an answer, without any sample before it, which is nothing that the model said."""
+        if not voice.speaking:
+            return ""
+        voice.stop()
+        rest, answer = voice.rest(), voice.text.removeprefix(SAMPLE).strip()
+        return min(rest, answer, key=len)
+
     def sample():
         """Another voice was chosen: let it be heard. What Peregrine is saying goes on in it; otherwise it says a few words."""
-        if not aloud() or voice.hold:
+        if aloud() and not voice.hold:
+            voice.say(unsaid() or SAMPLE, conf["voice_name"], conf["voice_speed"])
+            speech.tell("partials")
+
+    def preview(name):
+        """A few words in a voice that is not chosen. What Peregrine is saying waits for them."""
+        if not st["speech"]:
+            return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
+        if silence.on or voice.hold:
             return
-        rest = ""
-        if voice.speaking:
-            answer = voice.text != SAMPLE
-            voice.stop()
-            rest = voice.rest() if answer else ""
-            voice.cut = None                # a sample is nothing that the model said
-        voice.say(rest or SAMPLE, conf["voice_name"], conf["voice_speed"])
+        rest = unsaid()
+        voice.say(SAMPLE, name, conf["voice_speed"])
+        if rest:
+            voice.say(rest, conf["voice_name"], conf["voice_speed"])
         speech.tell("partials")
 
     def cut_in(text):
@@ -828,7 +841,7 @@ def serve(a):
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
     window = Window(COLORS, run(typed), run(toggle), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
-                    run(scheduler.remove))
+                    run(scheduler.remove), run(preview))
     window.restore(earlier)
     tray = Tray(window, run(toggle), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):

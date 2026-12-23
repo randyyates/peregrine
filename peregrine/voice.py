@@ -215,13 +215,6 @@ VOICES = """af_alloy af_aoede af_bella af_heart af_jessica af_kore af_nicole af_
 SAMPLE = "Hello. This is how I sound."
 
 
-def voice_label(voice):
-    """How the window calls it: George (British, male)."""
-    if voice not in VOICES:
-        return voice
-    return f"{voice[3:].capitalize()} ({'American' if voice[0] == 'a' else 'British'}, {'female' if voice[1] == 'f' else 'male'})"
-
-
 LAG = 0.1                                   # seconds from "start" until it is heard
 
 

@@ -3,7 +3,7 @@ import math, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import actions, backends, paths
 from .board import curve, samples, scale_for
-from .voice import VOICES, voice_label
+from .voice import VOICES
 
 T = QtCore.Qt
 ICONS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icons")
@@ -748,87 +748,168 @@ class Chat(QtWidgets.QScrollArea):
                 self._fit(label)
 
 
+class Voices(QtWidgets.QScrollArea):
+    """The voices to choose from, each with a button to hear it first. choose(voice), preview(voice)."""
+    def __init__(self, chosen, choose, preview):
+        super().__init__(widgetResizable=True, horizontalScrollBarPolicy=T.ScrollBarAlwaysOff)
+        self.choose, self.preview, self.rows = choose, preview, {}      # voice: (its radio button, its preview button)
+        self.grid = QtWidgets.QGridLayout()
+        self.grid.setColumnStretch(0, 1)
+        inside = QtWidgets.QWidget()
+        column = QtWidgets.QVBoxLayout(inside)
+        column.addLayout(self.grid)
+        column.addStretch(1)
+        self.setWidget(inside)
+        for accent, letter in (("British", "b"), ("American", "a")):
+            self.grid.addWidget(QtWidgets.QLabel(f"<b>{accent}</b>"), self.grid.rowCount(), 0)
+            for voice in VOICES:
+                if voice[0] == letter:
+                    self._add(voice, voice[3:].capitalize(), f"{accent}, {'female' if voice[1] == 'f' else 'male'}")
+        self.setFixedHeight(190)
+        self.show_chosen(chosen)
+
+    def _add(self, voice, name, kind=""):
+        radio, button, row = QtWidgets.QRadioButton(name), QtWidgets.QPushButton("▶ Preview"), self.grid.rowCount()
+        button.setAccessibleName(f"Preview {name}")
+        radio.clicked.connect(lambda: self.choose(voice))
+        button.clicked.connect(lambda: self.preview(voice))
+        for column, widget in enumerate((radio, QtWidgets.QLabel(kind), button)):
+            self.grid.addWidget(widget, row, column)
+        self.rows[voice] = radio, button
+
+    def show_chosen(self, voice):
+        if voice not in self.rows:          # one that the list does not have, set by name
+            self._add(voice, voice)
+        self.rows[voice][0].setChecked(True)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        chosen = next(radio for radio, _ in self.rows.values() if radio.isChecked())
+        QtCore.QTimer.singleShot(0, lambda: self.ensureWidgetVisible(chosen, 0, 60))
+
+
 class Window(QtWidgets.QWidget):
-    def __init__(self, colors, ask, toggle, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None):
+    """Two pages: the conversation, and the settings behind the gear."""
+    def __init__(self, colors, ask, toggle, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
+                 preview=lambda voice: None):
         super().__init__()
         self.stop_watching, self.unschedule = forget, unschedule
         self.colors, self.ask, self.listening = colors, ask, False
         self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
-        self.resize(460, 520)
+        self.resize(460, 560)
+        self.pages = QtWidgets.QStackedLayout(self)
+        self.pages.addWidget(self._conversation(toggle))
+        self.pages.addWidget(self._settings(conf, use, setting, clear, preview))
+        self.box.setFocus()
+
+    def _conversation(self, toggle):
         logo, name = QtWidgets.QLabel(), QtWidgets.QLabel("<b style='font-size:20pt'>Peregrine</b>")
         logo.setPixmap(icon().pixmap(72, 72))
         self.status = QtWidgets.QLabel(f"Press {backends.load('system').FACTS['shortcut']} and talk, or type below")
         self.status.setWordWrap(True)
+        self.gear = QtWidgets.QToolButton(text="⚙\ufe0e", toolTip="Settings", accessibleName="Settings", autoRaise=True)
+        font = self.gear.font()
+        font.setPointSizeF(font.pointSizeF() * 1.7)
+        self.gear.setFont(font)
+        self.gear.clicked.connect(lambda: self.pages.setCurrentIndex(1))
         self.chat, self.last = Chat(), None
         self.box = QtWidgets.QLineEdit(placeholderText="Ask Peregrine to do something…")
         self.box.returnPressed.connect(self.send)
         self.button = QtWidgets.QPushButton("Listen")
         self.button.clicked.connect(lambda: toggle())
-        self.model = QtWidgets.QComboBox(editable=True)
-        self.model.addItems(["claude:sonnet", "claude:haiku", "claude:opus"])
-        self.model.setToolTip("vendor:model, for example openai:ID. See peregrine --help for keys and model lists")
-        self.model.setCurrentText(conf["model"])
-        self.model.textActivated.connect(use)
-        self.options, row = {}, QtWidgets.QHBoxLayout()
-        for option, label in (("voice", "Speak"), ("subtitles", "Subtitles"), ("wake", "Wake on “Hey Peregrine”"),
-                              ("history", "Save history"), ("lock", "Screen lock")):
-            check = self.options[option] = QtWidgets.QCheckBox(label, checked=conf[option])
-            check.clicked.connect(lambda on, n=option: setting(f"{n}={'on' if on else 'off'}"))
-            row.addWidget(check)
-        self.options["history"].setToolTip("Conversations are kept on this computer. What Peregrine recalls goes to the model you chose")
-        self.wait = QtWidgets.QSpinBox(minimum=300, maximum=3000, singleStep=100, suffix=" ms", value=conf["wait"],
-                                       keyboardTracking=False)
-        self.wait.setToolTip("How long a silence ends what you say. After half a sentence it waits 0.6 s longer, after "
-                             "“yes”, “no” or “stop” no more than 0.65 s")
-        self.wait.valueChanged.connect(lambda ms: setting(f"wait={ms}"))
-        self.forget = QtWidgets.QPushButton("Clear history…")
-        self.forget.clicked.connect(lambda: self.sure() and clear())
-        self.options["wake"].setToolTip("Keeps the microphone open. Audio stays on this computer")
-        self.options["lock"].setToolTip("Let the screen lock when idle. While a task is scheduled it never locks, so that "
-                                        "Peregrine can use the screen")
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
         top, words, bottom = QtWidgets.QHBoxLayout(), QtWidgets.QVBoxLayout(), QtWidgets.QHBoxLayout()
         words.addWidget(name)
         words.addWidget(self.status)
         top.addWidget(logo)
         top.addLayout(words, 1)
+        top.addWidget(self.gear, 0, T.AlignTop)
         bottom.addWidget(self.box, 1)
         bottom.addWidget(self.button)
-        layout = QtWidgets.QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(self.chat, 1)
-        self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
-        layout.addLayout(self.watches)
-        layout.addLayout(self.schedules)
         layout.addLayout(bottom)
-        layout.addLayout(row)
-        pause = QtWidgets.QHBoxLayout()
-        pause.addWidget(QtWidgets.QLabel("Wait after you stop talking:"))
-        pause.addWidget(self.wait)
-        pause.addStretch(1)
-        sleep = self.options["sleep"] = QtWidgets.QCheckBox("Stop listening after 2 quiet minutes", checked=conf["sleep"])
-        sleep.setToolTip("Off: Peregrine keeps listening until you turn this on again, or say “you can stop listening by "
-                         "yourself”. Speech is recognised on this computer either way")
-        sleep.clicked.connect(lambda on: setting(f"sleep={'on' if on else 'off'}"))
-        pause.addWidget(sleep)
-        silent = self.options["silent"] = QtWidgets.QCheckBox("Silent")
-        silent.setToolTip("For calls: Peregrine hears, but says and does nothing until you say “Hey Peregrine”. What it heard in the "
-                          "last ten minutes goes to the model with what you then ask, and is not saved")
-        silent.clicked.connect(lambda on: setting(f"silent={'on' if on else 'off'}"))
-        pause.addWidget(silent)
-        layout.addLayout(pause)
-        last = QtWidgets.QHBoxLayout()
-        last.addWidget(self.model, 1)
-        self.voices = QtWidgets.QComboBox()
-        for voice in VOICES:
-            self.voices.addItem(voice_label(voice), voice)
-        self.voices.setToolTip("Peregrine's voice. Choosing one plays a sample, if Speak is on and Peregrine is not silent")
-        self.show_voice(conf["voice_name"])
-        self.voices.activated.connect(lambda at: setting(f"voice_name={self.voices.itemData(at)}"))
-        last.addWidget(QtWidgets.QLabel("Voice:"))
-        last.addWidget(self.voices)
-        last.addWidget(self.forget)
-        layout.addLayout(last)
+        return page
+
+    def _settings(self, conf, use, setting, clear, preview):
+        self.options = {}
+
+        def check(option, label, tip="", on=None):
+            box = self.options[option] = QtWidgets.QCheckBox(label, checked=conf[option] if on is None else on, toolTip=tip)
+            box.clicked.connect(lambda on: setting(f"{option}={'on' if on else 'off'}"))
+            return box
+
+        def line(*widgets):
+            row = QtWidgets.QHBoxLayout()
+            for widget in widgets:
+                row.addWidget(widget)
+            row.addStretch(1)
+            return row
+
+        self.back = QtWidgets.QPushButton("‹ Back")
+        self.back.clicked.connect(self.show_conversation)
+        self.voices = Voices(conf["voice_name"], lambda voice: setting(f"voice_name={voice}"), preview)
+        self.wait = QtWidgets.QSpinBox(minimum=300, maximum=3000, singleStep=100, suffix=" ms", value=conf["wait"],
+                                       keyboardTracking=False)
+        self.wait.setToolTip("How long a silence ends what you say. After half a sentence it waits 0.6 s longer, after "
+                             "“yes”, “no” or “stop” no more than 0.65 s")
+        self.wait.valueChanged.connect(lambda ms: setting(f"wait={ms}"))
+        self.model = QtWidgets.QComboBox(editable=True)
+        self.model.addItems(["claude:sonnet", "claude:haiku", "claude:opus"])
+        self.model.setToolTip("vendor:model, for example openai:ID. See peregrine --help for keys and model lists")
+        self.model.setCurrentText(conf["model"])
+        self.model.textActivated.connect(use)
+        self.forget = QtWidgets.QPushButton("Clear history…")
+        self.forget.clicked.connect(lambda: self.sure() and clear())
+        self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
+        self.busy = QtWidgets.QWidget(visible=False)            # shown only when there is something in it
+        busy = QtWidgets.QVBoxLayout(self.busy)
+        busy.setContentsMargins(0, 0, 0, 0)
+
+        inside = QtWidgets.QWidget()
+        column = QtWidgets.QVBoxLayout(inside)
+        for title, parts in (
+                ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")), self.voices]),
+                ("Listening", [
+                    check("wake", "Wake on “Hey Peregrine”", "Keeps the microphone open. Audio stays on this computer"),
+                    check("sleep", "Stop listening after 2 quiet minutes", "Off: Peregrine keeps listening until you turn this on "
+                          "again, or say “you can stop listening by yourself”. Speech is recognised on this computer either way"),
+                    check("silent", "Silent mode", "For calls: Peregrine hears, but says and does nothing until you say “Hey Peregrine”. "
+                          "What it heard in the last ten minutes goes to the model with what you then ask, and is not saved", False),
+                    line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait)]),
+                ("Model", [self.model]),
+                ("Privacy and screen", [
+                    line(check("history", "Save history", "Conversations are kept on this computer. What Peregrine recalls goes to the "
+                               "model you chose"), self.forget),
+                    check("lock", "Screen lock", "Let the screen lock when idle. While a task is scheduled it never locks, so that "
+                          "Peregrine can use the screen")]),
+                ("Watching and scheduled", [self.watches, self.schedules])):
+            into = busy if title.startswith("Watching") else column
+            into.addWidget(QtWidgets.QLabel(f"<b>{title}</b>"))
+            for part in parts:
+                into.addLayout(part) if isinstance(part, QtWidgets.QLayout) else into.addWidget(part)
+            into.addSpacing(10)
+        column.addWidget(self.busy)
+        column.addStretch(1)
+        scroll = QtWidgets.QScrollArea(widgetResizable=True, frameShape=QtWidgets.QFrame.NoFrame,
+                                       horizontalScrollBarPolicy=T.ScrollBarAlwaysOff)
+        scroll.setWidget(inside)
+        scroll.setMinimumWidth(inside.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width())
+        page = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(page)
+        layout.addLayout(line(self.back, QtWidgets.QLabel("<b style='font-size:16pt'>Settings</b>")))
+        layout.addWidget(scroll, 1)
+        return page
+
+    def show_conversation(self):
+        self.pages.setCurrentIndex(0)
         self.box.setFocus()
+
+    def keyPressEvent(self, event):
+        if event.key() == T.Key_Escape and self.pages.currentIndex():
+            return self.show_conversation()
+        super().keyPressEvent(event)
 
     def send(self):
         text = self.box.text().strip()
@@ -897,17 +978,13 @@ class Window(QtWidgets.QWidget):
                 button.clicked.connect(lambda _=False, key=key: end(key))
                 line.addWidget(button)
             column.addWidget(row)
-
-    def show_voice(self, voice):
-        if self.voices.findData(voice) < 0:         # one that the list does not have, set by name
-            self.voices.addItem(voice_label(voice), voice)
-        self.voices.setCurrentIndex(self.voices.findData(voice))
+        self.busy.setVisible(bool(self.watches.count() or self.schedules.count()))
 
     def set_option(self, name, value):
         if name in self.options:
             self.options[name].setChecked(value)
         if name == "voice_name":
-            self.show_voice(value)
+            self.voices.show_chosen(value)
         if name == "wait" and self.wait.value() != value:
             self.wait.blockSignals(True)    # set elsewhere: do not save it again
             self.wait.setValue(value)
@@ -922,6 +999,7 @@ class Window(QtWidgets.QWidget):
     def closeEvent(self, event):            # keep running in the tray
         event.ignore()
         self.hide()
+        self.show_conversation()
 
 
 class Tray(QtWidgets.QSystemTrayIcon):
