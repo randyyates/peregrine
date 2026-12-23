@@ -1,7 +1,7 @@
 """macOS: microphones through PortAudio (the sounddevice package), sound through CoreAudio, speech on the
-Mac's own graphics processor. Only the speech workers have those packages: the rest of Peregrine loads this file too, so they
+Mac's own graphics processor, or on the main one of an Intel Mac. Only the speech workers have those packages: the rest of Peregrine loads this file too, so they
 are imported where they are used."""
-import importlib, os, sys, threading, time
+import importlib, os, platform, sys, threading, time
 from .. import whisper
 from . import coreaudio
 
@@ -214,9 +214,17 @@ def play(rate):
         return Nothing()
 
 
+def intel():
+    return platform.machine() == "x86_64"
+
+
 def speech_packages():
-    return [(["install", "--python", "{python}", "faster-whisper==1.2.1", "kokoro-onnx==0.6.1", "onnxruntime==1.32.0", "sounddevice==0.5.6"],
-             "Setting up speech (2 of 4): downloading the voice's libraries"),
+    onnx = "1.23.2" if intel() else "1.32.0"        # the last one for Intel Macs
+    voice = (["install", "--python", "{python}", "faster-whisper==1.2.1", "kokoro-onnx==0.6.1", f"onnxruntime=={onnx}", "sounddevice==0.5.6"],
+             "Setting up speech (2 of 4): downloading the voice's libraries")
+    if intel():                             # MLX is for Apple silicon only: faster-whisper recognises speech instead
+        return [voice]
+    return [voice,
             (["install", "--python", "{python}", "mlx-whisper==0.4.3", "mlx==0.33.0"],
              "Setting up speech (3 of 4): downloading speech recognition's libraries, about 1 GB")]
 
@@ -226,8 +234,11 @@ def worker_env(python):
 
 
 def stt_models():
+    small = "Systran/faster-whisper-small.en"
+    if intel():
+        return [(os.environ.get("PEREGRINE_STT", small), "cpu", "int8")]
     return [(os.environ.get("PEREGRINE_STT", "mlx-community/whisper-large-v3-turbo"), "metal", "float16"),
-            ("Systran/faster-whisper-small.en", "cpu", "int8")]
+            (small, "cpu", "int8")]
 
 
 def stt_load(name, device, kind):

@@ -104,7 +104,8 @@ class StartTest(unittest.TestCase):
         with open(log, "w") as f:
             f.write("before")
         link = mock.Mock(running=mock.Mock(return_value=True))
-        with mock.patch.object(app, "LOG", log), mock.patch.object(app.subprocess, "Popen"), \
+        begin = lambda *_, stdout, **__: stdout.write(app.READY) and mock.Mock(**{"poll.return_value": None})
+        with mock.patch.object(app, "LOG", log), mock.patch.object(app.subprocess, "Popen", begin), \
                 mock.patch.object(app.logs, "set_aside", lambda path: seen.append((path, open(path).read()))):
             app.start_in_background(link, "--window")
         self.assertEqual(seen, [(log, "before")])

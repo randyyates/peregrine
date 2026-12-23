@@ -1,6 +1,7 @@
 """The Mac backend, as far as it can be tried without touching the desktop."""
 import json, os, socket, subprocess, sys, tempfile, threading, time, types, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
+from unittest import mock
 from peregrine import actions, backends, lessons, planner, schedule, sight
 from peregrine.backends import contract
 from peregrine.backends.mac import audio, coreaudio, desktop, keys, link, system
@@ -546,7 +547,8 @@ class SoundTest(unittest.TestCase):
 
 
 class SpeechSetupTest(unittest.TestCase):
-    def test_what_is_installed(self):
+    @mock.patch.object(audio.platform, "machine", return_value="arm64")
+    def test_what_is_installed(self, _):
         steps = audio.speech_packages()
         self.assertEqual([words[:3] for words, _ in steps], [["install", "--python", "{python}"]] * 2)
         packages = [w for words, _ in steps for w in words[3:]]
@@ -555,7 +557,19 @@ class SpeechSetupTest(unittest.TestCase):
                                     "mlx-whisper==0.4.3", "mlx==0.33.0"])      # those it was tried with
         self.assertEqual([text.split(":")[0] for _, text in steps], ["Setting up speech (2 of 4)", "Setting up speech (3 of 4)"])
 
-    def test_the_models(self):
+    def test_an_intel_mac(self):
+        """It has no Metal library for speech, and newer versions of ONNX Runtime do not run there."""
+        with mock.patch.object(audio.platform, "machine", return_value="x86_64"), mock.patch.dict(os.environ):
+            os.environ.pop("PEREGRINE_STT", None)
+            (words, text), = audio.speech_packages()
+            self.assertEqual(words[3:], ["faster-whisper==1.2.1", "kokoro-onnx==0.6.1", "onnxruntime==1.23.2", "sounddevice==0.5.6"])
+            self.assertTrue(text.startswith("Setting up speech (2 of 4)"))
+            self.assertEqual(audio.stt_models(), [("Systran/faster-whisper-small.en", "cpu", "int8")])
+            os.environ["PEREGRINE_STT"] = "other"
+            self.assertEqual(audio.stt_models()[0], ("other", "cpu", "int8"))
+
+    @mock.patch.object(audio.platform, "machine", return_value="arm64")
+    def test_the_models(self, _):
         self.addCleanup(os.environ.pop, "PEREGRINE_STT", None)
         os.environ.pop("PEREGRINE_STT", None)
         self.assertEqual(audio.stt_models(), [("mlx-community/whisper-large-v3-turbo", "metal", "float16"),

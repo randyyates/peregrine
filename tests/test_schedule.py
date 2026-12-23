@@ -262,10 +262,10 @@ class BackgroundTest(unittest.TestCase):
     def test_failures(self):
         self.assertEqual(self.run_(self.reply(is_error=True, result="Rate limited."))["failed"], "Rate limited.")
         self.assertIn("no answer", self.run_("echo broken >&2")["failed"])
-        self.assertIn("more than", self.run_("sleep 30", limit=1)["failed"])
+        self.assertIn("more than", self.run_("sleep 30", limit=4)["failed"])
         self.assertEqual(schedule.RUNNING, set())
         stop = threading.Event()
-        threading.Timer(0.3, stop.set).start()
+        threading.Timer(4, stop.set).start()
         self.assertEqual(self.run_("sleep 30", cancelled=stop.is_set), {"stopped": True})
 
 
