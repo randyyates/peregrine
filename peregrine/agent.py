@@ -445,6 +445,10 @@ class Agent:
                         shown["say"], state["end"] = True, (verb, args)
                         self.show("pause", "")
                         return False
+                    if verb == "silent":
+                        shown["say"], state["end"] = True, (verb, args)
+                        self.show("silent-mode", "on" if args[0] else "off")
+                        return False
                     if verb == "say":
                         shown["say"] = True
                         if auto:

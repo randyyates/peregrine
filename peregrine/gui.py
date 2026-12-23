@@ -809,6 +809,11 @@ class Window(QtWidgets.QWidget):
                          "yourself”. Speech is recognised on this computer either way")
         sleep.clicked.connect(lambda on: setting(f"sleep={'on' if on else 'off'}"))
         pause.addWidget(sleep)
+        silent = self.options["silent"] = QtWidgets.QCheckBox("Silent")
+        silent.setToolTip("For calls: Peregrine hears, but says and does nothing until you say “Hey Peregrine”. What it heard in the "
+                          "last ten minutes goes to the model with what you then ask, and is not saved")
+        silent.clicked.connect(lambda on: setting(f"silent={'on' if on else 'off'}"))
+        pause.addWidget(silent)
         layout.addLayout(pause)
         last = QtWidgets.QHBoxLayout()
         last.addWidget(self.model, 1)
@@ -847,6 +852,8 @@ class Window(QtWidgets.QWidget):
         if state in ("listening", "off"):
             self.listening = state == "listening"
             self.button.setText("Stop listening" if self.listening else "Listen")
+        if state == "silent":
+            self.button.setText("End silent mode")
         self.status.setText(f"<span style='color:{self.colors[state]}'>●</span> " +
                             (text or ("Not listening" if state == "off" else state.capitalize()))
                             .replace("&", "&amp;").replace("<", "&lt;"))
@@ -902,12 +909,15 @@ class Window(QtWidgets.QWidget):
 
 
 class Tray(QtWidgets.QSystemTrayIcon):
-    def __init__(self, window, toggle, quit_, colors):
+    def __init__(self, window, toggle, quit_, colors, setting=lambda text: None):
         super().__init__(icon())
         self.window, self.colors, self.state = window, colors, None
         self.menu = QtWidgets.QMenu()
         self.menu.addAction("Open Peregrine", window.bring_up)
         self.listen = self.menu.addAction("Start listening", lambda: toggle())
+        self.silent = self.menu.addAction("Silent mode")
+        self.silent.setCheckable(True)
+        self.silent.triggered.connect(lambda on: setting(f"silent={'on' if on else 'off'}"))
         self.menu.addSeparator()
         self.menu.addAction("Quit", quit_)
         self.setContextMenu(self.menu)
@@ -915,12 +925,16 @@ class Tray(QtWidgets.QSystemTrayIcon):
         self.activated.connect(lambda why: window.bring_up() if why == self.ActivationReason.Trigger else None)
         self.show()
 
+    def set_option(self, name, value):
+        if name == "silent":
+            self.silent.setChecked(value)
+
     def change(self, state, _text):
         if state in ("finished", self.state):
             return
         self.state = state
-        if state in ("listening", "off"):
-            self.listen.setText("Stop listening" if state == "listening" else "Start listening")
+        if state in ("listening", "off", "silent"):
+            self.listen.setText({"listening": "Stop listening", "silent": "End silent mode"}.get(state, "Start listening"))
         pic = icon().pixmap(64, 64)
         if state != "off":
             p = QtGui.QPainter(pic)

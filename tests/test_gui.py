@@ -220,6 +220,20 @@ class SleepSettingTest(unittest.TestCase):
         self.assertTrue(w.options["sleep"].isChecked())
 
 
+class SilentSettingTest(unittest.TestCase):
+    def test_the_checkbox_and_the_button(self):
+        nothing, changed = (lambda *_: None), []
+        w = Window(dict(COLORS, silent="#888888"), nothing, nothing, nothing, changed.append, dict(keys.DEFAULTS), nothing)
+        self.assertFalse(w.options["silent"].isChecked())       # never on after a restart
+        w.options["silent"].click()
+        self.assertEqual(changed, ["silent=on"])
+        w.change("silent", "Silent")
+        self.assertEqual(w.button.text(), "End silent mode")
+        w.set_option("silent", False)
+        w.change("listening", "Listening")
+        self.assertEqual((w.options["silent"].isChecked(), w.button.text()), (False, "Stop listening"))
+
+
 class BadgeTest(unittest.TestCase):
     def test_the_sign_can_be_dragged_and_stays_there(self):
         from PySide6 import QtGui
