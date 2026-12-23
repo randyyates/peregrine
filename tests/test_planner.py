@@ -55,6 +55,10 @@ class LinesTest(unittest.TestCase):
         Fake("x").ask("hi", None, got.append, lambda: False)
         return got
 
+    def test_it_never_marks_what_scrolls_in_its_own_window(self):
+        """Its next answer scrolls the conversation, and the mark is then on something else."""
+        self.assertRegex(planner.PROMPT, r"Never mark the conversation in your own window")
+
     def test_a_line_break_inside_quotes_stays_in_the_command(self):
         self.assertEqual(self.lines('write 1 2 "A line\nand ', 'more" large\nsay "ok"\ndone'),
                          ['write 1 2 "A line\\nand more" large', 'say "ok"', "done"])
