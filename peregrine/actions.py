@@ -248,6 +248,20 @@ def patience(text, normal=NORMAL):
     return normal + LONGER if not re.search(r"(?<!\.)[.?!][\"')]*$", text.strip()) or HANGING.search(said) else normal
 
 
+QUOTES = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "\u201e": "\u201c"}     # " ' “” ‘’ „“
+
+
+def quoted(text):
+    """What is inside the quotes when the whole text is in one pair of them (a full stop after them aside), else None:
+    'type "hello"' types hello, while 'type he said "hi"' keeps its quotes."""
+    text = text.strip()
+    if text.endswith("."):
+        text = text[:-1].rstrip()
+    if len(text) >= 2 and QUOTES.get(text[0]) == text[-1] and text[-1] not in text[1:-1] and text[0] not in text[1:-1]:
+        return text[1:-1]
+    return None
+
+
 def instant(text, find_app, shortcuts=None):
     """Command lines for a request simple enough to skip the model, else None. shortcuts: the backend's keys for
     what a shortcut does (contract.MEANINGS); without them the keys are "?", for when only a yes or no is wanted."""
@@ -260,6 +274,8 @@ def instant(text, find_app, shortcuts=None):
     if m and find_app(m[1]):
         return ["open " + json.dumps(m[1])]
     m = re.match(r"\s*type[,:]?\s+(.+)", text, re.I | re.S)
+    if m and quoted(m[1]) is not None:
+        return ["type " + json.dumps(quoted(m[1]))]
     if m and not re.search(r"\b(in|into|then|and press|and hit|to the)\b", m[1]):
         return ["type " + json.dumps(m[1].rstrip(".") if len(m[1].split()) < 6 else m[1])]
     return None

@@ -443,6 +443,17 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(d.ran, [("press", d.shortcuts["new_tab"])])
         self.assertEqual(p.asked, [])
 
+    def test_only_what_is_inside_the_quotes_is_typed(self):
+        no = lambda n: False
+        for text, typed in (('type "wörld ✓"', "wörld ✓"), ("type 'hello'", "hello"), ("type \u201chello there\u201d", "hello there"),
+                            ("type \u2018ok\u2019", "ok"), ('type "Dr. Smith".', "Dr. Smith"), ('type "log in"', "log in"),
+                            ('type ""', ""), ('Type: "a b"', "a b")):
+            self.assertEqual(actions.instant(text, no), ["type " + json.dumps(typed)], text)
+        for text, typed in (('type he said "hi"', 'he said "hi"'), ('type "a" or "b"', '"a" or "b"'), ("type it's", "it's"),
+                            ('type "hello', '"hello')):
+            self.assertEqual(actions.instant(text, no), ["type " + json.dumps(typed)], text)
+        self.assertIsNone(actions.instant('type "a" into the search box', no))
+
     def test_compound_requests_go_to_the_model(self):
         app = lambda n: n == "firefox"
         self.assertIsNone(actions.instant("open firefox and search for cats", app))
