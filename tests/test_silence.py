@@ -78,9 +78,13 @@ class CommandTest(unittest.TestCase):
 # The whole app off screen, with a scripted microphone, voice and model: SETUP, then a play() that fills in what it saw, then RUN.
 SETUP = r"""
 import json, os, sys, threading, time, types
-from peregrine import app, planner, prepare
+from peregrine import app, gui, keys, planner, prepare
 from tests.test_agent import FakePlanner, until
 spoken, sent, statuses, box = [], [], [], {}
+keys.DEFAULTS["listen_at_start"] = globals().get("AT_START", False)
+class Window(gui.Window):
+    def __init__(self, *a): super().__init__(*a); box["window"] = self
+gui.Window = Window
 
 
 class Speech:
@@ -188,6 +192,20 @@ def play():
     os._exit(0)
 
 """
+START = r"""
+def play():
+    until(lambda: "window" in box and "hear" in box)
+    time.sleep(1)
+    page = lambda: (time.sleep(0.2), box["window"].pages.currentIndex())[1]
+    out = {"open": box.get("open", False), "loading": page(), "said": statuses[:]}
+    box["hear"]({"ev": "ready"})
+    out["loaded"] = page(), ("listening", "Listening") in statuses
+    box["hear"]({"ev": "open"})
+    out["hears"] = page(), ("listening", "Listening") in statuses
+    sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
+    os._exit(0)
+
+"""
 RUN = r"""
 def guarded():
     try:
@@ -218,6 +236,26 @@ class CallTest(unittest.TestCase):
             self.assertIn(words, out[turn])
         self.assertEqual(out["said"], ["The build failed."] * 3)    # the last time because nobody had spoken to it
         self.assertNotIn("never heard", out["heard"])
+
+    def start(self, at_start):
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
+            env.pop("PEREGRINE_VAULT", None)
+            run = subprocess.run([sys.executable, "-c", f"AT_START = {at_start}\n" + SETUP + START + RUN], env=env, capture_output=True, text=True,
+                                 timeout=40, stdin=subprocess.DEVNULL)
+        line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
+        self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
+        return json.loads(line.split("RESULT ", 1)[1])
+
+    def test_it_listens_from_the_start(self):
+        out = self.start(True)
+        self.assertTrue(out["open"])
+        self.assertIn(["listening", "Loading speech recognition…"], out["said"])
+        self.assertEqual((out["loading"], out["loaded"], out["hears"]), (2, [2, False], [0, True]))     # only once the microphone is open
+
+    def test_it_can_start_without_listening(self):
+        out = self.start(False)
+        self.assertEqual((out["open"], out["loading"], out["hears"]), (False, 0, [0, False]))
 
     def test_a_call(self):
         """The whole app off screen, with a scripted microphone, voice and model."""

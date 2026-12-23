@@ -139,6 +139,7 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 |---|---|---|
 | `voice` | `on`, `off`: speak aloud | `on` |
 | `subtitles` | `on`, `off` | `on` |
+| `listen_at_start` | `on`, `off` ("Start listening when Peregrine opens" in the window): listen as soon as Peregrine opens. The window shows that it is starting until it can hear you | `on` |
 | `wake` | `on`, `off`: wake on "Hey Peregrine"; keeps the microphone open | `off` |
 | `history` | `on`, `off`: save conversations and learn from them | `on` |
 | `lock` | `on`, `off` ("Screen lock" in the window): let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |

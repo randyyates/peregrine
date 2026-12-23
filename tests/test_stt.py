@@ -90,4 +90,4 @@ class BeginTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual([stt_worker.begin() for _ in range(4)], [False, False, True, False])
         self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()],
-                         [{"ev": "error", "text": "not allowed"}] * 2)
+                         [{"ev": "error", "text": "not allowed"}, {"ev": "open"}, {"ev": "error", "text": "not allowed"}])

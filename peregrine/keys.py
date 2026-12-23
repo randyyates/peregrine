@@ -16,7 +16,7 @@ def set_key(vendor, key):
 
 
 DEFAULTS = {"model": "claude:sonnet", "voice": True, "subtitles": True, "wake": False, "history": True, "lock": True, "sleep": True, "wait": 1100,
-            "voice_name": "bm_george", "voice_speed": 1.25}
+            "listen_at_start": True, "voice_name": "bm_george", "voice_speed": 1.25}
 
 
 def settings():

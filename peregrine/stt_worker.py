@@ -2,9 +2,9 @@
 
 stdin:  "on" / "off" (microphone), "partials" / "whole" (report speech while it goes on), "cut" (forget
         all but the last seconds), "wait MS" (silence after a whole sentence that ends a request)
-stdout: JSON lines: {"ev": ready | level | maybe | resume | final | partial | mic | error, ...}
+stdout: JSON lines: {"ev": ready | level | maybe | resume | final | partial | mic | open | error, ...}
 
-"maybe" goes out after a short pause so the planner can start early; "final"
+"open": the microphone is on, so from now on it hears. "maybe" goes out after a short pause so the planner can start early; "final"
 follows if the silence lasts (longer after half a sentence, see actions.patience),
 "resume" if the speaker carried on. "since" is when
 the sound in a text began, on the clock that all programs share (time.monotonic).
@@ -107,6 +107,7 @@ def begin():
         if mic and new != mic:
             emit("mic", name=new[0])
         rec, mic, trouble = started, new, None
+        emit("open")
         return True
 
 

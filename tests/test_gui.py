@@ -220,6 +220,42 @@ class SleepSettingTest(unittest.TestCase):
         self.assertTrue(w.options["sleep"].isChecked())
 
 
+class StartingTest(unittest.TestCase):
+    def window(self, changed=None):
+        nothing = lambda *_: None
+        return Window(COLORS, nothing, nothing, nothing, (changed if changed is not None else []).append, dict(keys.DEFAULTS), nothing)
+
+    def test_the_checkbox(self):
+        changed = []
+        w = self.window(changed)
+        self.assertTrue(w.options["listen_at_start"].isChecked())
+        w.options["listen_at_start"].click()
+        self.assertEqual(changed, ["listen_at_start=off"])
+
+    def test_it_opens_once_it_can_hear(self):
+        w = self.window()
+        self.assertEqual(w.pages.currentIndex(), 0)         # nothing to wait for
+        w.wait_for_ears()
+        starting = w.pages.currentWidget()
+        self.assertNotEqual(w.pages.currentIndex(), 0)
+        w.change("listening", "Loading speech recognition…")
+        w.close()
+        w.show_conversation()
+        self.assertIs(w.pages.currentWidget(), starting)    # not before its time
+        w.opened()
+        self.assertEqual(w.pages.currentIndex(), 0)
+        w.gear.click()
+        w.opened()                                          # told again: the settings stay
+        self.assertEqual(w.pages.currentIndex(), 1)
+
+    def test_it_opens_when_it_cannot_listen(self):
+        for state in ("error", "off"):
+            w = self.window()
+            w.wait_for_ears()
+            w.change(state, "Peregrine may not use the microphone yet")
+            self.assertEqual(w.pages.currentIndex(), 0, state)
+
+
 class SilentSettingTest(unittest.TestCase):
     def test_the_checkbox_and_the_button(self):
         nothing, changed = (lambda *_: None), []
