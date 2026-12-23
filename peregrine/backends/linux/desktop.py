@@ -10,7 +10,7 @@ from .clipboard import Paster
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
-FPS = 10                                    # frames a second taken from the screen at most; pictures are made from them when asked
+FPS = 10                                    # frames a second asked of the screen (it gives a few more as it changes); pictures are made when asked
 QUALITY, GLIMPSE = 85, 160                  # JPEG quality (text suffers below), and the longest side of a glimpse
 BUS, OBJ = "io.github.peregrine.App", "/app"
 KLIPPER = "org.kde.klipper", "/klipper", "org.kde.klipper.klipper"
@@ -123,7 +123,7 @@ class Desktop:
                 f.write(r["restore_token"])
         self.node, props = r["streams"][0]
         self.size, self.origin = props["size"], props.get("position", (0, 0))
-        self.rect, self.frame_size = (*self.origin, *self.size), sight.fit(*self.size, sight.STANDARD[0])
+        self.rect, self.frame_size = (*self.origin, *self.size), sight.fit(*self.size, sight.OTHER[0])
         out, fds = self.bus.call_with_unix_fd_list_sync(
             PORTAL, PATH, "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
             V("(oa{sv})", (s, {})), None, 0, 5000, None, None)
@@ -138,7 +138,7 @@ class Desktop:
             time.sleep(0.02)
 
     def _play(self, source):
-        """Like OBS: the screen's frames as they come, at most FPS a second, kept as they are. Nothing is converted or
+        """Like OBS: the screen's frames as they come, about FPS a second, kept as they are. Nothing is converted or
         encoded until a picture is wanted: only the newest frame is kept."""
         Gst.init(None)
         self.pipe = Gst.parse_launch(

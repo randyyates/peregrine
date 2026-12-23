@@ -53,7 +53,7 @@ class CaptureTest(unittest.TestCase):
         self.assertNotIn(Gst.EventType.RECONFIGURE, self.asked)
         self.assertEqual(self.d.formats, 1)
 
-    def test_frames_come_at_most_ten_a_second(self):
+    def test_frames_come_about_ten_a_second(self):
         seen, start = [], time.monotonic()
         while time.monotonic() < start + 1.5:
             if not seen or self.d.raw is not seen[-1]:
