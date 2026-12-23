@@ -31,6 +31,10 @@ V = GLib.Variant
 ERRORS = (GLib.Error,)
 
 
+def _no_reconfigure(pad, info):
+    return Gst.PadProbeReturn.DROP if info.get_event().type == Gst.EventType.RECONFIGURE else Gst.PadProbeReturn.OK
+
+
 def parent(pid):
     try:
         with open(f"/proc/{pid}/stat") as f:
@@ -148,8 +152,25 @@ class Desktop:
         self.sink = self.pipe.get_by_name("sink")
         self.sink.connect("new-sample", self._frame)
         self.pipe.get_by_name("raw").connect("new-sample", self._full)
-        self.jpeg = None
+        # Opening or closing the tap asks the source to negotiate again, and pipewiresrc does that by leaving the
+        # screen's stream and joining it anew, twice a recording. Sometimes it never streamed again: the pictures
+        # stopped at the moment of a recording, or crept along a minute behind. The format never changes, so the
+        # tap's request goes no further.
+        self.pipe.get_by_name("tap").get_static_pad("sink").add_probe(Gst.PadProbeType.EVENT_UPSTREAM, _no_reconfigure)
+        source = self.pipe.get_by_name("t").get_static_pad("sink").get_peer()
+        source.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self._format)
+        self.formats, self.jpeg = 0, None
         self.pipe.set_state(Gst.State.PLAYING)
+
+    def _format(self, pad, info):
+        """Say in the log each time the screen's stream sets up its format, as that is when it went wrong before."""
+        event = info.get_event()
+        if event.type == Gst.EventType.CAPS:
+            self.formats += 1
+            caps = event.parse_caps().get_structure(0)
+            print(f"screen stream {'set up' if self.formats == 1 else 'set up again'}: "
+                  f"{caps.get_value('width')}x{caps.get_value('height')}", flush=True)
+        return Gst.PadProbeReturn.OK
 
     def _frame(self, sink):
         buf = sink.emit("pull-sample").get_buffer()
