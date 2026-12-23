@@ -3,7 +3,7 @@ import json, os, socket, subprocess, sys, tempfile, threading, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
 from peregrine import actions, backends, lessons, planner, schedule
 from peregrine.backends import contract
-from peregrine.backends.mac import audio, desktop, keys, link, system
+from peregrine.backends.mac import audio, coreaudio, desktop, keys, link, system
 from tests.test_contract import LinkChecks
 try:
     import Quartz
@@ -172,10 +172,262 @@ class SystemTest(unittest.TestCase):
         for spec in system.FACTS["example_keys"].split(", ") + [system.FACTS["address_key"], *system.SHORTCUTS.values()]:
             system.key_codes(actions.chord(spec))
 
-    def test_speech_is_not_there_yet(self):
-        with self.assertRaisesRegex(backends.Missing, "Type your requests"):
-            audio.speech_packages()
-        self.assertEqual(audio.worker_env("python"), {})
+
+class CoreAudioTest(unittest.TestCase):
+    """Devices 7 (a microphone, the default), 8 (speakers) and 9 (a headset); programs 50 and 51, of which 51 records."""
+    def setUp(self):
+        self.answers = {(1, "dIn "): [7], (1, "dev#"): [7, 8, 9], (7, "stm#"): [70], (8, "stm#"): [], (9, "stm#"): [90],
+                        (7, "lnam"): "Desk Mic", (8, "lnam"): "Speakers", (9, "lnam"): "Headset",
+                        (1, "prs#"): [50, 51], (50, "ppid"): [500], (50, "piri"): [0], (51, "ppid"): [510], (51, "piri"): [1]}
+        self.addCleanup(setattr, coreaudio, "get", coreaudio.get)
+        coreaudio.get = lambda thing, what: self.answers.get((thing, what))
+        self.addCleanup(os.environ.pop, "PEREGRINE_MIC", None)
+        os.environ.pop("PEREGRINE_MIC", None)
+
+    def test_the_microphone(self):
+        self.assertEqual(audio.microphone(), ("Desk Mic", 1))
+        os.environ["PEREGRINE_MIC"] = "Headset"
+        self.assertEqual(audio.microphone(), ("Headset", 1))
+
+    def test_no_microphone_at_all(self):
+        for none in ([0], [], None):
+            self.answers[1, "dIn "] = none
+            with self.assertRaises(ValueError):         # the worker waits and tries again
+                audio.microphone()
+
+    def test_every_microphone_is_between_tabs(self):
+        names = audio.microphones()
+        self.assertIn("\tDesk Mic\t", names)
+        self.assertIn("\tHeadset\t", names)
+        self.assertNotIn("Speakers", names)
+
+    def test_following_the_default(self):
+        self.addCleanup(setattr, audio, "LOOK", audio.LOOK)
+        audio.LOOK = 0.01
+        calls = []
+        threading.Thread(target=audio.follow, args=(lambda: calls.append(1),), daemon=True).start()
+        def settled(n):
+            end = time.monotonic() + 2
+            while len(calls) < n and time.monotonic() < end:
+                time.sleep(0.005)
+            time.sleep(0.05)
+            self.assertEqual(len(calls), n)
+        settled(0)
+        self.answers[1, "dIn "] = [9]                   # the headset was connected
+        settled(1)
+        self.answers[1, "dev#"] = [8, 9]                # the other one was unplugged
+        settled(2)
+
+    def test_in_a_call(self):
+        d = desktop.Desktop.__new__(desktop.Desktop)
+        self.assertTrue(d.engaged(None))
+        self.assertFalse(d.engaged(510))                # our own ears
+        self.answers[51, "ppid"] = [os.getpid()]
+        self.assertFalse(d.engaged(None))
+        self.answers[1, "prs#"] = None                  # an older macOS
+        self.assertFalse(d.engaged(None))
+
+
+class Sound:
+    """In place of sounddevice. The test says when the system hands over or fetches sound."""
+    class CallbackStop(Exception):
+        pass
+
+    class CallbackAbort(Exception):
+        pass
+
+    class PortAudioError(Exception):
+        pass
+
+    def __init__(self):
+        self.streams, self.looked, self.fails = [], 0, None
+        outer = self
+
+        class Stream:
+            def __init__(self, **options):
+                if outer.fails:
+                    raise outer.PortAudioError(outer.fails)
+                self.options, self.callback, self.closed = options, options["callback"], False
+                self.finished = options.get("finished_callback")
+                outer.streams.append(self)
+
+            def start(self):
+                pass
+
+            def abort(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+            def fetch(self, size):
+                """As the system does, on a thread of its own."""
+                out = bytearray(b"x" * size)
+                try:
+                    self.callback(memoryview(out), size // 2, None, None)
+                except (outer.CallbackStop, outer.CallbackAbort) as e:
+                    self.finished()
+                    return bytes(out), type(e).__name__
+                return bytes(out), None
+        self.RawInputStream = self.RawOutputStream = Stream
+
+    def query_devices(self):
+        return [{"name": "Speakers", "max_input_channels": 0}, {"name": "Desk Mic", "max_input_channels": 1}]
+
+    def _terminate(self):
+        self.looked += 1
+
+    def _initialize(self):
+        pass
+
+
+class SoundTest(unittest.TestCase):
+    def setUp(self):
+        self.sd = Sound()
+        self.addCleanup(sys.modules.pop, "sounddevice", None)
+        sys.modules["sounddevice"] = self.sd
+        audio.streams.clear()
+        for name, value in (("permission", lambda: 3), ("STUCK", 0.3)):
+            where = coreaudio if name == "permission" else audio
+            self.addCleanup(setattr, where, name, getattr(where, name))
+            setattr(where, name, value)
+
+    def later(self, f, *args):
+        """Run f on another thread: (the thread, what it returned or raised)."""
+        out = []
+        def go():
+            try:
+                out.append(f(*args))
+            except Exception as e:
+                out.append(e)
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        return t, out
+
+    def test_what_is_recorded_arrives_whole(self):
+        rec = audio.record("Desk Mic", 1, 16000)
+        stream = self.sd.streams[0]
+        self.assertEqual((stream.options["device"], stream.options["samplerate"], stream.options["channels"], stream.options["dtype"]),
+                         (1, 16000, 1, "int16"))
+        t, out = self.later(rec.stdout.read, 6)
+        for piece in (b"abcd", b"efgh"):
+            stream.callback(memoryview(piece), 2, None, None)
+        t.join(2)
+        self.assertEqual(out, [b"abcdef"])
+        stream.callback(memoryview(b"ij"), 1, None, None)
+        self.assertEqual(rec.stdout.read(4), b"ghij")
+        rec.kill()
+        rec.wait()
+        self.assertTrue(stream.closed)
+
+    def test_ending_a_recording_that_waits(self):
+        rec = audio.record("Desk Mic", 1, 16000)
+        t, out = self.later(rec.stdout.read, 100)
+        rec.kill()
+        t.join(0.2)
+        self.assertEqual(out, [b""])
+        rec.kill()
+        rec.wait()
+
+    def test_a_microphone_that_falls_silent_for_good_ends(self):
+        """An unplugged one may just stop sending."""
+        t, out = self.later(audio.record("Desk Mic", 1, 16000).stdout.read, 100)
+        t.join(2)
+        self.assertEqual(out, [b""])
+
+    def test_the_microphone_is_not_allowed(self):
+        for refused in (1, 2):
+            coreaudio.permission = lambda: refused
+            with self.assertRaisesRegex(RuntimeError, "Privacy & Security, Microphone"):
+                audio.record("Desk Mic", 1, 16000)
+        self.assertEqual(self.sd.streams, [])
+        coreaudio.permission = lambda: 0                # not asked yet: opening it makes macOS ask
+        audio.record("Desk Mic", 1, 16000)
+
+    def test_a_microphone_that_does_not_open(self):
+        with self.assertRaisesRegex(RuntimeError, "Gone Mic"):
+            audio.record("Gone Mic", 1, 16000)
+        self.sd.fails = "busy"
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            audio.record("Desk Mic", 1, 16000)
+
+    def test_playing_a_sentence(self):
+        p = audio.play(1000)                            # 2000 bytes a second: 200 may be ahead
+        stream, sound = self.sd.streams[0], bytes(range(250)) * 2
+        t, out = self.later(p.stdin.write, sound)
+        self.assertEqual(stream.fetch(200), (sound[:200], None))
+        t.join(0.05)
+        self.assertTrue(t.is_alive())
+        self.assertEqual(stream.fetch(100), (sound[200:300], None))
+        t.join(2)
+        self.assertFalse(t.is_alive())
+        p.stdin.flush()
+        p.stdin.close()
+        t, out = self.later(p.wait)
+        self.assertEqual(stream.fetch(300), (sound[300:] + bytes(100), "CallbackStop"))
+        t.join(2)
+        self.assertEqual((t.is_alive(), stream.closed), (False, True))
+
+    def test_stopping_in_the_middle(self):
+        p, other = audio.play(1000), audio.play(1000)
+        t, out = self.later(p.stdin.write, bytes(9000))
+        time.sleep(0.02)
+        p.kill()
+        t.join(0.2)
+        self.assertIsInstance(out[0], BrokenPipeError)
+        self.assertEqual(self.sd.streams[0].fetch(10), (bytes(10), "CallbackAbort"))
+        p.wait()
+        other.stdin.write(b"ab")
+        self.assertEqual(self.sd.streams[1].fetch(2), (b"ab", None))
+
+    def test_a_speaker_that_goes_away_holds_nothing_up(self):
+        p = audio.play(1000)
+        t, out = self.later(p.stdin.write, bytes(9000))
+        t.join(2)
+        self.assertIsInstance(out[0], BrokenPipeError)
+        t, out = self.later(p.wait)
+        t.join(2)
+        self.assertFalse(t.is_alive())
+
+    def test_no_speaker_is_silence_and_not_a_crash(self):
+        self.sd.fails = "no device"
+        p = audio.play(1000)
+        with self.assertRaises(BrokenPipeError):
+            p.stdin.write(b"ab")
+        p.kill()
+        p.wait()
+
+    def test_new_devices_are_looked_for_when_nothing_is_open(self):
+        first = audio.play(1000)
+        self.assertEqual(self.sd.looked, 1)
+        second = audio.play(1000)                       # looking again would end the first
+        self.assertEqual(self.sd.looked, 1)
+        for p, stream in ((first, self.sd.streams[0]), (second, self.sd.streams[1])):
+            p.kill()
+            stream.fetch(2)
+            p.wait()
+        audio.play(1000)
+        self.assertEqual(self.sd.looked, 2)
+
+
+class SpeechSetupTest(unittest.TestCase):
+    def test_what_is_installed(self):
+        steps = audio.speech_packages()
+        self.assertEqual([words[:3] for words, _ in steps], [["install", "--python", "{python}"]] * 2)
+        packages = [w for words, _ in steps for w in words[3:]]
+        self.assertTrue(all("==" in p for p in packages), packages)
+        self.assertEqual({p.split("==")[0] for p in packages},
+                         {"faster-whisper", "kokoro-onnx", "onnxruntime", "sounddevice", "mlx-whisper", "mlx"})
+        self.assertEqual([text.split(":")[0] for _, text in steps], ["Setting up speech (2 of 4)", "Setting up speech (3 of 4)"])
+
+    def test_the_models(self):
+        self.addCleanup(os.environ.pop, "PEREGRINE_STT", None)
+        os.environ.pop("PEREGRINE_STT", None)
+        self.assertEqual(audio.stt_models(), [("mlx-community/whisper-large-v3-turbo", "metal", "float16"),
+                                              ("Systran/faster-whisper-small.en", "cpu", "int8")])
+        os.environ["PEREGRINE_STT"] = "other"
+        self.assertEqual(audio.stt_models()[0], ("other", "metal", "float16"))
+        self.assertEqual((audio.tts_providers(), audio.worker_env("python")), (["CPUExecutionProvider"], {}))
 
 
 class KeychainTest(unittest.TestCase):

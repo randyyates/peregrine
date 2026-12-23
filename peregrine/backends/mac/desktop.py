@@ -2,7 +2,7 @@
 which only talks to it, stays quick."""
 import os, threading, time
 from subprocess import DEVNULL, Popen
-from . import link, system
+from . import coreaudio, link, system
 
 ERRORS = (OSError,)
 AWAKE = {"sleep": "-i", "lock": "-d"}       # what caffeinate keeps off: idle sleep; the screen going dark, and so locking
@@ -100,7 +100,7 @@ class Desktop:
 
     # ---- speaking up unasked ----
     def engaged(self, own):
-        return False                        # not known here yet
+        return bool(set(coreaudio.recording()) - {own, os.getpid()})    # Do Not Disturb cannot be read
 
     def notify(self, text):
         Popen(["/usr/bin/osascript", *(word for line in SCRIPT for word in ("-e", line)), "Peregrine", text],

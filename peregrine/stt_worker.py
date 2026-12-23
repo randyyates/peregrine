@@ -21,6 +21,7 @@ listening, partials, cut = threading.Event(), threading.Event(), threading.Event
 wait = [actions.NORMAL]                             # seconds: see actions.patience
 lock, rec, mic = threading.Lock(), None, None       # the recorder and the microphone it was started on
 moved = threading.Event()                           # the default microphone is now another one
+trouble = None                                      # why the microphone cannot be used, once told
 
 
 _said = threading.Lock()
@@ -77,8 +78,29 @@ def load_model():
     return lambda sound: " ".join(text.strip() for text, no_speech in hear(sound) if no_speech < 0.6).strip()
 
 
+def begin():
+    """Start recording on the microphone to use now: whether it worked."""
+    global rec, mic, trouble
+    with lock:
+        moved.clear()
+        try:
+            new = audio.microphone()
+            started = audio.record(*new, RATE)
+        except (subprocess.CalledProcessError, IndexError, ValueError):
+            return False                    # the sound server is restarting
+        except RuntimeError as e:
+            if str(e) != trouble:
+                trouble = str(e)
+                emit("error", text=trouble)
+            return False
+        if mic and new != mic:
+            emit("mic", name=new[0])
+        rec, mic, trouble = started, new, None
+        return True
+
+
 def main():
-    global rec, mic
+    global rec
     from faster_whisper.vad import get_vad_model
     transcribe = load_model()
     vad = get_vad_model()
@@ -88,22 +110,11 @@ def main():
     emit("ready")
     while True:
         listening.wait()
-        with lock:
-            moved.clear()
-            try:
-                new = audio.microphone()
-            except (subprocess.CalledProcessError, IndexError, ValueError):
-                new = None              # the sound server is restarting
-            if new:
-                if mic and new != mic:
-                    emit("mic", name=new[0])
-                mic, (name, ch) = new, new
-                rec = audio.record(name, ch, RATE)
-        if not new:
+        if not begin():
             time.sleep(1)
             continue
         try:
-            listen(rec.stdout, ch, vad, transcribe)
+            listen(rec.stdout, mic[1], vad, transcribe)
         finally:
             with lock:
                 rec.kill()

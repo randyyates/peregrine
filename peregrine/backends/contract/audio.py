@@ -11,7 +11,8 @@ def microphones():
 
 
 def record(name, channels, rate):
-    """Start recording: an object with stdout (raw 16-bit little-endian sound), kill() and wait()."""
+    """Start recording: an object with stdout (raw 16-bit little-endian sound), kill() and wait(). Raises RuntimeError,
+    in words for the user, if the microphone cannot be used."""
 
 
 def follow(on_change):

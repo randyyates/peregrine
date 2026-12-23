@@ -15,6 +15,16 @@ class Audio:
     """The backend's audio part. broken: the models that do not load."""
     def __init__(self, *broken, heard=()):
         self.broken, self.heard, self.loaded = broken, heard, []
+        self.records = []                   # what record() does each time: raise, or return
+
+    def microphone(self):
+        return "mic", 1
+
+    def record(self, *args):
+        does = self.records.pop(0)
+        if isinstance(does, Exception):
+            raise does
+        return does
 
     def stt_models(self):
         return [("big", "gpu", "float16"), ("small", "cpu", "int8")]
@@ -57,3 +67,18 @@ class LoadTest(unittest.TestCase):
     def test_what_is_probably_no_speech_is_left_out(self):
         transcribe = self.load(Audio(heard=[(" Open Safari.", 0.1), (" you", 0.6), ("Then stop. ", 0.59)]))
         self.assertEqual(transcribe(np.zeros(10, np.float32)), "Open Safari. Then stop.")
+
+
+@unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
+class BeginTest(unittest.TestCase):
+    """Starting to record."""
+    def test_a_microphone_that_may_not_be_used_is_told_once(self):
+        audio, rec = Audio(), object()
+        audio.records = [RuntimeError("not allowed"), RuntimeError("not allowed"), rec, RuntimeError("not allowed")]
+        for name in ("audio", "rec", "mic", "trouble"):
+            self.addCleanup(setattr, stt_worker, name, getattr(stt_worker, name))
+        stt_worker.audio, out = audio, io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual([stt_worker.begin() for _ in range(4)], [False, False, True, False])
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()],
+                         [{"ev": "error", "text": "not allowed"}] * 2)

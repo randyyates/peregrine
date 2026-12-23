@@ -1,5 +1,6 @@
 """Sound through PulseAudio's commands (PipeWire answers them), speech on an NVIDIA GPU. Standard library only."""
 import os, subprocess, time
+from .. import whisper
 
 PACKAGES = ["faster-whisper", "kokoro-onnx", "nvidia-cublas-cu12", "nvidia-cudnn-cu12", "nvidia-cuda-runtime-cu12",
             "nvidia-cufft-cu12"]
@@ -59,14 +60,7 @@ def stt_models():
 
 
 def stt_load(name, device, kind):
-    from faster_whisper import WhisperModel
-    model = WhisperModel(name, device=device, compute_type=kind)
-
-    def transcribe(sound):
-        segs, _ = model.transcribe(sound, language="en", beam_size=1, without_timestamps=True,
-                                   condition_on_previous_text=False)
-        return [(s.text, s.no_speech_prob) for s in segs]
-    return transcribe
+    return whisper.load(name, device, kind)
 
 
 def tts_providers():
