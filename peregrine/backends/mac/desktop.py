@@ -54,6 +54,15 @@ class Desktop:
     def watch(self, seconds, area, cancelled):
         return self.screen.watch(seconds, area, cancelled)
 
+    def view(self, rect, frame):
+        self.screen.view(rect, frame)
+
+    def active(self):
+        return None                         # the view stays on the whole main display here for now
+
+    def glimpse(self, area):
+        return self.screen.glimpse(area)
+
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
         self.screen.settle(cancelled, start, still, most)
 

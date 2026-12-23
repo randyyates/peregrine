@@ -4,14 +4,14 @@ import gi
 gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import Gio, GLib, Gst, GstVideo
-from ... import actions
+from ... import actions, sight
 from . import keys, system
 from .clipboard import Paster
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
-EDGE = 1536                                 # longest side of the frames Claude sees
-CLIP, CLIP_EDGE = 12, 768                   # pictures in a recording, and their longest side: about 5000 tokens in all
+FPS = 10                                    # frames a second asked of the screen (it gives a few more as it changes); pictures are made when asked
+QUALITY, GLIMPSE = 85, 160                  # JPEG quality (text suffers below), and the longest side of a glimpse
 BUS, OBJ = "io.github.peregrine.App", "/app"
 KLIPPER = "org.kde.klipper", "/klipper", "org.kde.klipper.klipper"
 NOTES = "org.freedesktop.Notifications", "/org/freedesktop/Notifications"
@@ -29,10 +29,6 @@ BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
 META_SPACE = 0x10000000 | 0x20
 V = GLib.Variant
 ERRORS = (GLib.Error,)
-
-
-def _no_reconfigure(pad, info):
-    return Gst.PadProbeReturn.DROP if info.get_event().type == Gst.EventType.RECONFIGURE else Gst.PadProbeReturn.OK
 
 
 def parent(pid):
@@ -53,7 +49,9 @@ class Desktop:
         self.expected, self.moved_at, self.frame_at = None, 0.0, 0.0
         self.size = self.frame_size = (0, 0)
         self.origin, self.sink = (0, 0), None
-        self.raw = None                     # while recording: the newest picture, at full size
+        self.raw = None                     # the newest frame from the screen, at full size: a Gst.Sample
+        self.rect = (0, 0, 0, 0)            # the view: what the screenshots show, on the desktop
+        self.made, self.made_lock = None, threading.Lock()     # the last screenshot made: (what it was made of, JPEG)
         self.holds, self.hold_lock = {}, threading.Lock()      # what: (cookie, why)
         self.paster = Paster(lambda: self._call(*KLIPPER, "getClipboardContents")[0],
                              lambda text: self._call(*KLIPPER, "setClipboardContents", V("(s)", (text,))))
@@ -125,8 +123,7 @@ class Desktop:
                 f.write(r["restore_token"])
         self.node, props = r["streams"][0]
         self.size, self.origin = props["size"], props.get("position", (0, 0))
-        scale = min(1, EDGE / max(self.size))
-        self.frame_size = tuple(round(n * scale) // 2 * 2 for n in self.size)
+        self.rect, self.frame_size = (*self.origin, *self.size), sight.fit(*self.size, sight.OTHER[0])
         out, fds = self.bus.call_with_unix_fd_list_sync(
             PORTAL, PATH, "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
             V("(oa{sv})", (s, {})), None, 0, 5000, None, None)
@@ -134,32 +131,24 @@ class Desktop:
         self._play(f"pipewiresrc fd={self.fd} path={self.node} do-timestamp=true")
         self.session = s
         end = time.monotonic() + 5
-        while self.jpeg is None:
+        while self.raw is None:
             if time.monotonic() > end:
                 self.close()
                 raise RuntimeError("no picture arrived from the screen")
             time.sleep(0.02)
 
     def _play(self, source):
+        """Like OBS: the screen's frames as they come, about FPS a second, kept as they are. Nothing is converted or
+        encoded until a picture is wanted: only the newest frame is kept."""
         Gst.init(None)
-        w, h = self.frame_size
         self.pipe = Gst.parse_launch(
-            f"{source} ! tee name=t ! videorate drop-only=true max-rate=20 ! "
-            f"videoconvert ! videoscale ! video/x-raw,width={w},height={h} ! videoconvert ! jpegenc quality=75 ! "
-            "appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false "
-            "t. ! valve name=tap drop=true ! videoconvert ! video/x-raw,format=BGRx ! "     # open only while recording
-            "appsink name=raw emit-signals=true max-buffers=1 drop=true sync=false async=false enable-last-sample=false")
+            f"{source} ! videorate drop-only=true max-rate={FPS} ! videoconvert ! video/x-raw,format=BGRx ! "
+            "appsink name=sink emit-signals=true max-buffers=1 drop=true sync=false enable-last-sample=false")
         self.sink = self.pipe.get_by_name("sink")
         self.sink.connect("new-sample", self._frame)
-        self.pipe.get_by_name("raw").connect("new-sample", self._full)
-        # Opening or closing the tap asks the source to negotiate again, and pipewiresrc does that by leaving the
-        # screen's stream and joining it anew, twice a recording. Sometimes it never streamed again: the pictures
-        # stopped at the moment of a recording, or crept along a minute behind. The format never changes, so the
-        # tap's request goes no further.
-        self.pipe.get_by_name("tap").get_static_pad("sink").add_probe(Gst.PadProbeType.EVENT_UPSTREAM, _no_reconfigure)
-        source = self.pipe.get_by_name("t").get_static_pad("sink").get_peer()
-        source.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self._format)
-        self.formats, self.jpeg = 0, None
+        _, first = self.pipe.iterate_sources().next()      # the screen itself
+        first.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self._format)
+        self.formats, self.raw = 0, None
         self.pipe.set_state(Gst.State.PLAYING)
 
     def _format(self, pad, info):
@@ -173,71 +162,107 @@ class Desktop:
         return Gst.PadProbeReturn.OK
 
     def _frame(self, sink):
-        buf = sink.emit("pull-sample").get_buffer()
-        self.jpeg = buf.extract_dup(0, buf.get_size())
+        self.raw = sink.emit("pull-sample")
         self.frame_at = time.monotonic()
         return Gst.FlowReturn.OK
 
-    def _full(self, sink):
-        sample = sink.emit("pull-sample")
-        self.raw = None if self.pipe.get_by_name("tap").get_property("drop") else sample    # may come just too late
-        return Gst.FlowReturn.OK
+    @property
+    def jpeg(self):
+        """The view as it is now, made only when asked for, and once for each frame."""
+        sample, rect, size = self.raw, self.rect, self.frame_size
+        if sample is None:
+            return None
+        with self.made_lock:
+            if self.made and self.made[0] == (id(sample), rect, size):
+                return self.made[1]
+            picture = self._cut(sample, rect, size)
+            self.made = (id(sample), rect, size), picture
+            return picture
 
-    def watch(self, seconds, area, cancelled):
-        """Record the screen, or the area (x, y, w, h) of it. Returns [(seconds, JPEG)], with None for a picture that
-        is the same as the one before. It is only ever in memory."""
-        if area:
-            (x, y, w, h), (fw, fh) = area, self.frame_size
-            x, y, right, bottom = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h)
-            if right - x < 8 or bottom - y < 8:
-                raise ValueError(f"{area} is not a part of the screen")
-            area = x / fw, y / fh, (right - x) / fw, (bottom - y) / fh
-        even = CLIP - 2
-        times = [seconds * i / (even - 1) for i in range(even)]
-        # Two more straight after the middle one. Evenly spaced pictures alone can hide flicker, or take it for movement.
-        times = sorted(times + [times[even // 2] + 0.035, times[even // 2] + 0.07])
-        tap, clip, last = self.pipe.get_by_name("tap"), [], None
-        tap.set_property("drop", False)
-        try:
-            time.sleep(0.15)                # the sign that it is recording shows first
-            start = time.monotonic()
-            for t in times:
-                while time.monotonic() < start + t:
-                    if cancelled():
-                        return []
-                    time.sleep(0.005)
-                at, jpeg = time.monotonic() - start, self._picture(area)
-                clip.append((at, None if jpeg == last else jpeg))
-                last = jpeg
-            return clip
-        finally:
-            tap.set_property("drop", True)
-            self.raw = None
-
-    def _picture(self, area):
+    def _cut(self, sample, rect, size, quality=QUALITY):
+        """A JPEG of rect (on the desktop) of a frame, at size. Only the rows that are needed are copied: a frame of two
+        monitors is 30 MB."""
         from PySide6 import QtCore, QtGui
-        sample = self.raw
-        if sample:
-            buf, caps = sample.get_buffer(), sample.get_caps().get_structure(0)
-            w, h = caps.get_value("width"), caps.get_value("height")
-            meta = GstVideo.buffer_get_video_meta(buf)
-            data = buf.extract_dup(0, buf.get_size())       # the image does not copy it: keep it until the end
-            image = QtGui.QImage(data, w, h, meta.stride[0] if meta else w * 4, QtGui.QImage.Format_RGB32)
-        else:                               # nothing has changed on the screen since the start
-            image = QtGui.QImage.fromData(self.jpeg)
-        if area:
-            w, h = image.width(), image.height()
-            image = image.copy(*(round(a * n) for a, n in zip(area, (w, h, w, h))))
-        if max(image.width(), image.height()) > CLIP_EDGE:
-            image = image.scaled(CLIP_EDGE, CLIP_EDGE, QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
+        buf, caps = sample.get_buffer(), sample.get_caps().get_structure(0)
+        width, height = caps.get_value("width"), caps.get_value("height")
+        meta = GstVideo.buffer_get_video_meta(buf)
+        stride, start = (meta.stride[0], meta.offset[0]) if meta else (width * 4, 0)
+        kx, ky = width / self.size[0], height / self.size[1]          # the frame's pixels for each unit of the desktop
+        x = max(0, min(width - 1, round((rect[0] - self.origin[0]) * kx)))
+        y = max(0, min(height - 1, round((rect[1] - self.origin[1]) * ky)))
+        w, h = max(1, min(width - x, round(rect[2] * kx))), max(1, min(height - y, round(rect[3] * ky)))
+        step = max(1, h // (2 * size[1]))   # rows to skip: twice as many as the picture has are kept, then smoothed
+        rows = b"".join(buf.extract_dup(start + r * stride + x * 4, w * 4) for r in range(y, y + h, step))
+        image = QtGui.QImage(rows, w, len(rows) // (w * 4), w * 4, QtGui.QImage.Format_RGB32)
+        if (image.width(), image.height()) != tuple(size):
+            image = image.scaled(*size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
         out = QtCore.QBuffer()
         out.open(QtCore.QIODevice.WriteOnly)
-        image.save(out, "JPG", 80)
+        image.save(out, "JPG", quality)
         return out.data().data()
 
+    def view(self, rect, frame):
+        ox, oy, (sw, sh) = *self.origin, self.size
+        if rect is None:
+            rect = (ox, oy, sw, sh)
+        x, y = max(ox, rect[0]), max(oy, rect[1])
+        right, bottom = min(ox + sw, rect[0] + rect[2]), min(oy + sh, rect[1] + rect[3])
+        if right - x < 8 or bottom - y < 8:
+            raise ValueError(f"{tuple(rect)} is not a part of the screen")
+        self.rect, self.frame_size = (x, y, right - x, bottom - y), tuple(frame)
+
+    def _area(self, area):
+        """An area (x, y, w, h) in screenshot pixels of the view, on the desktop."""
+        if not area:
+            return self.rect
+        (x, y, w, h), (fw, fh), (vx, vy, vw, vh) = area, self.frame_size, self.rect
+        x, y, right, bottom = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h)
+        if right - x < 8 or bottom - y < 8:
+            raise ValueError(f"{area} is not a part of the screen")
+        return vx + x * vw / fw, vy + y * vh / fh, (right - x) * vw / fw, (bottom - y) * vh / fh
+
+    def glimpse(self, area):
+        rect = self._area(area)
+        size = sight.fit(rect[2], rect[3], GLIMPSE)
+        return self._cut(self.raw, rect, size, 60) if self.raw else None
+
+    def watch(self, seconds, area, cancelled):
+        """Record the view, or the area (x, y, w, h) of it. Returns [(seconds, JPEG)], with None for a picture that
+        is the same as the one before. It is only ever in memory."""
+        rect = self._area(area)
+        kx = (self.raw.get_caps().get_structure(0).get_value("width") / self.size[0]) if self.raw else 1
+        size = sight.fit(rect[2] * kx, rect[3] * kx, sight.CLIP_EDGE)
+        clip, last = [], None
+        time.sleep(0.15)                    # the sign that it is recording shows first
+        start = time.monotonic()
+        for t in sight.times(seconds):
+            while time.monotonic() < start + t:
+                if cancelled():
+                    return []
+                time.sleep(0.005)
+            sample, at = self.raw, time.monotonic() - start
+            if sample is last:              # nothing on the screen changed since
+                clip.append((at, None))
+                continue
+            clip.append((at, self._cut(sample, rect, size, 80)))
+            last = sample
+        return clip
+
+    def active(self):
+        found = self._kwin("""const w=workspace.activeWindow;
+            reply(w&&!w.desktopWindow?JSON.stringify([w.caption,w.frameGeometry.x,w.frameGeometry.y,
+                                                       w.frameGeometry.width,w.frameGeometry.height]):"");""")
+        if not found:
+            return None
+        title, *rect = json.loads(found)
+        return (title, *rect)
+
     def place(self):
-        """Where the screenshots come from: the monitor's position and size on the desktop, and the screenshots' size."""
-        return {"origin": tuple(self.origin), "size": tuple(self.size), "frame": tuple(self.frame_size)}
+        """Where the screenshots come from: the view's position and size on the desktop, the screenshots' size, and the
+        whole of what is shared."""
+        x, y, w, h = self.rect
+        return {"origin": (x, y), "size": (w, h), "frame": tuple(self.frame_size),
+                "stream": (tuple(self.origin), tuple(self.size))}
 
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
         """Wait until the screen stops changing, but never long."""
@@ -252,7 +277,7 @@ class Desktop:
         self.paster.finish()
         if self.sink:
             self.pipe.set_state(Gst.State.NULL)
-            self.sink = None
+            self.sink = self.raw = None
         if self.session:
             try:
                 self._call(PORTAL, self.session, "org.freedesktop.portal.Session", "Close")
@@ -266,11 +291,12 @@ class Desktop:
                    V(f"(oa{{sv}}{sig})", (self.session, {}, *args)))
 
     def _move(self, x, y):
-        fx, fy = x * self.size[0] / self.frame_size[0], y * self.size[1] / self.frame_size[1]
-        if not (0 <= fx < self.size[0] and 0 <= fy < self.size[1]):
-            raise ValueError(f"{x} {y} is outside the screen")
-        self.expected, self.moved_at = (self.origin[0] + fx, self.origin[1] + fy), time.monotonic()
-        self._notify("PointerMotionAbsolute", "udd", self.node, fx, fy)
+        (vx, vy, vw, vh), (fw, fh) = self.rect, self.frame_size
+        if not (0 <= x < fw and 0 <= y < fh):
+            raise ValueError(f"{x} {y} is outside the screenshot")
+        dx, dy = vx + x * vw / fw, vy + y * vh / fh             # on the desktop
+        self.expected, self.moved_at = (dx, dy), time.monotonic()
+        self._notify("PointerMotionAbsolute", "udd", self.node, dx - self.origin[0], dy - self.origin[1])
 
     def _button(self, code, down):
         self._notify("PointerButton", "iu", code, int(down))

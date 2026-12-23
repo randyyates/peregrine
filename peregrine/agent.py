@@ -1,8 +1,10 @@
 """Turns speech into actions: instant commands, early planning, steering, stopping."""
 import json, queue, re, sys, threading, time
-from . import actions
+from . import actions, sight
 
 MAX_TURNS = 25
+LIVE_CHECKS = 30                            # times a live watch may show the model a change, in one request
+LIVE_EVERY = 0.25                           # seconds between looks during a live watch
 
 
 class Job:
@@ -29,7 +31,10 @@ class Agent:
         self.draw = draw                    # marks on the screen: see mark()
         self.marked = None                  # the job whose marks are on the screen now
         self.screens = screens              # the monitors, as (name, x, y, w, h): see Overlay.named
-        self.board = None                   # the board, while it is open: {"name", "rect", "glass", "aside"}
+        self.board = None                   # the board, while it is open: {"name", "rect", "glass", "aside", "view"}
+        self.chosen = None                  # the view the model asked for in this request: see _look. None: the monitor in use
+        self.renew = False                  # the model wrote afresh: a new conversation once this request is done
+        self.shown = None                   # the view the model was last told of: (where, frame)
         self.lessons = lessons              # teaching guides: see lessons.py
         self.setting = setting              # changes one of the user's settings, as "name=value"
         self.hints, self.remember = hints, remember     # lasting notes on apps
@@ -154,13 +159,126 @@ class Agent:
             window = name and self.desktop.window(name)
             if not window:
                 raise ValueError(f"I can't find a window for “{name or where}” on the screen")
+        self.chosen = "whole"               # find it on all that is shared, then show the model only its monitor
+        self._look()
         place = self.desktop.place()
         rect, name = board.area(where, self.screens(), place, window)
-        self.board = {"name": name, "rect": rect, "glass": glass, "aside": False}
+        (ox, oy), (vw, vh), (fw, fh) = place["origin"], place["size"], place["frame"]
+        on = (ox + rect[0] * vw / fw, oy + rect[1] * vh / fh, rect[2] * vw / fw, rect[3] * vh / fh)
+        monitor = sight.monitor_of(on, self._monitors(place))
+        inside = monitor and on[0] >= monitor[1] - 2 and on[1] >= monitor[2] - 2 and \
+            on[0] + on[2] <= monitor[1] + monitor[3] + 2 and on[1] + on[3] <= monitor[2] + monitor[4] + 2
+        view = ("monitor", tuple(monitor[1:])) if inside else "whole"
+        if view != "whole":
+            self.chosen = view
+            self._look()
+            place = self.desktop.place()
+            rect, name = board.area(where, self.screens(), place, window)
+        self.board = {"name": name, "rect": rect, "glass": glass, "aside": False, "view": view}
         self.draw({"kind": "board", "rect": rect, "name": name, "glass": glass, **place})
         return f"The board is up over {name}, at {rect[0]} {rect[1]} {rect[2]} {rect[3]} (X Y W H) in the screenshot" + \
             (", see-through over what is there" if glass else "") + ". Write and draw inside it: what you put there stays " \
             "until you clear it or close the board."
+
+    def _monitors(self, place):
+        """The monitors as (name, x, y, w, h) in the units of place(): the screen is shared in those, Qt counts in its own."""
+        from .board import scale_for
+        (sx, sy), (sw, sh) = place.get("stream", (place["origin"], place["size"]))
+        screens = list(self.screens())
+        k = scale_for([g[1:] for g in screens], (sx, sy), (sw, sh)) or 1.0
+        out = []
+        for name, x, y, w, h in screens:
+            x, y, w, h = x / k, y / k, w / k, h / k
+            left, top = max(x, sx), max(y, sy)
+            right, bottom = min(x + w, sx + sw), min(y + h, sy + sh)
+            if right - left >= 8 and bottom - top >= 8:
+                out.append((name, round(left), round(top), round(right - left), round(bottom - top)))
+        return out
+
+    def _look(self):
+        """Point the view before a screenshot goes to the model: what it asked for, else the board while it is up, else
+        the monitor with the window in use. Returns what to tell the model about it, or "" if nothing changed."""
+        desktop = self.desktop
+        place = desktop.place()
+        (sx, sy), (sw, sh) = place.get("stream", (place["origin"], place["size"]))
+        screens = self._monitors(place)
+        chosen = self.chosen or (self.board["view"] if self.board and not self.board["aside"] else None)
+        rect, area = None, False
+        if chosen is None and len(screens) > 1:
+            try:
+                window = desktop.active()
+            except Exception:               # KWin may be restarting: the whole desktop will do
+                window = None
+            monitor = window and sight.monitor_of(window[1:], screens)
+            rect = tuple(monitor[1:]) if monitor else None
+        elif isinstance(chosen, tuple):
+            rect, area = chosen[1], chosen[0] == "area"
+        limit = getattr(self.planner, "limits", sight.OTHER)
+        try:
+            desktop.view(rect, sight.frame(rect or (sx, sy, sw, sh), limit, area))
+        except ValueError:                  # gone, or this system shows only all of it
+            rect = None
+            desktop.view(None, sight.frame((sx, sy, sw, sh), limit))
+        frame = tuple(desktop.frame_size)
+        if (rect, frame) == self.shown:
+            return ""
+        first, self.shown = self.shown is None, (rect, frame)
+        if first and rect is None and len(screens) < 2:
+            return ""                       # one screen, all of it: nothing to tell
+        where = sight.describe(rect, screens) if len(screens) > 1 or rect else "the whole screen"
+        names = ", ".join(f'"{s[0]}"' for s in screens)
+        return f"[The screenshot shows {where}, at {frame[0]}x{frame[1]}" + (
+            f'. To see another part, write view "left", "right", "whole", a monitor ({names}), or X Y W H' if len(screens) > 1
+            else ". To see a part of it larger, write view X Y W H") + ".]"
+
+    def _choose(self, args):
+        """The view the model asked for: words, or an area of the screenshot it has. Raises ValueError."""
+        place = self.desktop.place()
+        screens = self._monitors(place)
+        if len(args) == 4:
+            (ox, oy), (vw, vh), (fw, fh) = place["origin"], place["size"], place["frame"]
+            x, y, w, h = args
+            rect = (round(ox + x * vw / fw), round(oy + y * vh / fh), max(8, round(w * vw / fw)), max(8, round(h * vh / fh)))
+            self.chosen = ("area", rect)
+            return
+        word = args[0]
+        if word in ("auto", "in use", "active"):
+            self.chosen = None
+        elif word in ("whole", "all", "both", "everything", "desktop"):
+            self.chosen = "whole"
+        else:
+            monitor = sight.pick(word, screens)
+            if not monitor:
+                raise ValueError(f"there is no monitor “{word}”: there are {', '.join(s[0] for s in screens) or 'none to choose'}")
+            self.chosen = ("monitor", tuple(monitor[1:]))
+
+    def _live(self, seconds, what, area, cancelled):
+        """Watch the view, or an area of it, until it changes, for at most seconds. Peregrine looks itself, at no cost;
+        the model sees only a change. Returns (seconds it took, the pictures for the model), or None if nothing changed."""
+        self.acting = True                  # speech, "stop" and Meta+Space end it
+        self.desktop.watch_pointer(False)
+        self.show("acting", f"Watching for {what}")
+        start = time.monotonic()
+        try:
+            before = self.desktop.glimpse(area or None)
+            while time.monotonic() - start < seconds:
+                if cancelled():
+                    return None
+                time.sleep(LIVE_EVERY)
+                now = self.desktop.glimpse(area or None)
+                if sight.changed(before, now):
+                    took = time.monotonic() - start
+                    frames = self.desktop.watch(1.0, area or None, cancelled)    # the change as it goes on
+                    if cancelled():
+                        return None
+                    return took, self._pictures(frames)
+            return None
+        finally:
+            self.acting = False
+
+    def _pictures(self, frames):
+        return [(f"Frame {i + 1} of {len(frames)}, at {t:.2f} s" + (":" if jpeg else ": no change since the frame before"), jpeg)
+                for i, (t, jpeg) in enumerate(frames)] + [("The screenshot now:", self.desktop.jpeg)]
 
     def _aside_for(self, verb):
         """The board hides the apps below it: put it aside before using them. The model brings it back."""
@@ -210,7 +328,8 @@ class Agent:
                 if job.auto:
                     self._report(job)
             if self.jobs.empty():
-                self.planner.recycle_if_long()
+                renew, self.renew = self.renew, False
+                self.planner.recycle_if_long(renew)
 
     def _report(self, job):
         a = job.auto
@@ -264,7 +383,9 @@ class Agent:
                 f"Finish with a short say on what you did or found; it is passed on to them.]\nThe task: {job.text}"
         answered = False                    # the user just replied to a question
         shown, clip = {"say": False}, None
-        for turn in range(MAX_TURNS):
+        self.chosen, checks, turn = None, 0, -1             # each request starts on the monitor in use
+        while turn < MAX_TURNS - 1:
+            turn += 1
             state = {"end": None, "did": 0, "errors": []}
 
             def on_line(line):
@@ -290,7 +411,7 @@ class Agent:
                     if verb == "unschedule":
                         n = self.scheduler.remove(*args)
                         return self.show("acting", f"Cancelled {n} scheduled task{'s' if n != 1 else ''}")
-                    if verb in ("done", "ignore", "confirm", "recall", "watch", "lookouts", "schedules"):
+                    if verb in ("done", "ignore", "confirm", "recall", "watch", "lookouts", "schedules", "view", "live"):
                         state["end"] = (verb, args)
                         return False
                     if verb == "remember":
@@ -312,6 +433,9 @@ class Agent:
                     if verb == "forget":
                         self.watcher.forget(*args)
                         return self.show("acting", "No longer keeping an eye on " + (args[0] or "anything"))
+                    if verb == "afresh":
+                        self.renew = True
+                        return self.show("acting", "A new conversation after this")
                     if verb == "hush":
                         return self.show("hush", "")
                     if verb == "continue":
@@ -346,15 +470,23 @@ class Agent:
             note = self.speaking() if turn == 0 or answered else ""
             if note and note != self.told:
                 prompt = f"[{note}]\n{prompt}"
+            size = self.planner.context() if turn == 0 and hasattr(self.planner, "context") else ""
+            if size:
+                prompt = f"{size}\n{prompt}"
             if self.dropped:
                 prompt, self.dropped = f"[{self.dropped}]\n{prompt}", ""
             if self.missed:
                 prompt, self.missed = "[Also said since your last reply:\n" + "\n".join(self.missed) + f"]\n{prompt}", []
             if turn == 0:
                 self.show("thinking", job.text)
+            seen = self._look()
+            if seen:
+                prompt = f"{seen}\n{prompt}"
             first = self.planner.ask(prompt, clip or self.desktop.jpeg, on_line, cancelled)
             clip = None                     # the recording is gone once the model has had it
-            print(f"turn {turn + 1}: first text {first or 0:.2f}s, {state['did']} actions", flush=True)
+            used = getattr(self.planner, "used", None)
+            print(f"turn {turn + 1}: first text {first or 0:.2f}s, {state['did']} actions" +
+                  (f", conversation {used:,} tokens" if isinstance(used, int) else ""), flush=True)
             if cancelled():
                 return
             self.told, answered = note or self.told, False
@@ -439,6 +571,37 @@ class Agent:
             if end and end[0] == "lookouts":
                 prompt = f"[{self.watcher.told()}]\nNow answer or continue: {job.text}"
                 continue
+            if end and end[0] == "view":
+                try:
+                    self._choose(end[1])
+                except ValueError as e:
+                    prompt = f"The view did not change: {e}. Continue: {job.text}"
+                    continue
+                prompt = f"New screenshot. Continue: {job.text}"
+                continue
+            if end and end[0] == "live":
+                seconds, what, *area = end[1]
+                if checks >= LIVE_CHECKS:
+                    prompt = f"You have looked often enough. Tell the user that you stopped watching for {what}, then done."
+                    continue
+                try:
+                    found = self._live(seconds, what, tuple(area), cancelled)
+                except ValueError as e:
+                    prompt = f"Nothing was watched: {e}. Continue: {job.text}"
+                    continue
+                if cancelled():
+                    return
+                checks += 1
+                turn -= 1                   # watching is not a step of the task
+                if found is None:
+                    prompt = f"Nothing changed in the {seconds:g} seconds you watched for {what}. Tell the user, or continue: {job.text}"
+                    continue
+                took, clip = found
+                left = max(0, seconds - took)
+                prompt = f"Live: the screen changed {took:.0f} s into your watch for {what}. Those are the frames of the change, " \
+                    f"in order. If it is what you watch for, act on it or tell the user. If not, write live {left:.0f} " \
+                    f'"{what}" again (with the same area, if you gave one) to go on watching. The request: {job.text}'
+                continue
             if end and end[0] == "watch":
                 try:
                     clip = self._record(*end[1], cancelled=cancelled)
@@ -477,8 +640,7 @@ class Agent:
             return None
         print(f"recorded {len(frames)} frames, {sum(len(j or b'') for _, j in frames) // 1024} KB", flush=True)
         self.show("thinking", "Recording finished. Looking at it")
-        return [(f"Frame {i + 1} of {len(frames)}, at {t:.2f} s" + (":" if jpeg else ": no change since the frame before"), jpeg)
-                for i, (t, jpeg) in enumerate(frames)] + [("The whole screen now:", self.desktop.jpeg)]
+        return self._pictures(frames)
 
     def _confirm(self, what, line=None, cancelled=lambda: False):
         """Ask, and work out from the meaning of the answer whether it is a yes. line: what was held back, if the model did

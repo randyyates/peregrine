@@ -26,7 +26,14 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model.
 - **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
   in, and then picks up at the word where it stopped.
-- **Watch movement:** asked to ("watch how he walks"), it records up to 10 seconds of the screen and describes what changed.
+- **See clearly:** each screenshot shows the monitor you are using, at its real size with the newer Claude models. To read small
+  text such as a terminal's tab names, it looks at that part alone, enlarged, and can click on what it sees there.
+- **Watch movement:** asked to ("watch how he walks"), it records up to 10 seconds of the screen, ten pictures a second, and
+  describes what changed.
+- **Know how much it remembers:** it knows how large your conversation has grown ("how full is your memory?"), and starts
+  afresh when you ask, keeping only a short note of it.
+- **Wait for something on the screen:** "tell me when this page has loaded", "click Continue when the download finishes". It
+  watches the screen itself, at no cost, and shows the model only what changed. Say anything, or "stop", to end it.
 - **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the
   microphone off, and speaks up by itself.
 - **Do things later, on its own:** "in an hour, …", "tomorrow at 9, …", "every weekday at 8, …". It carries the task out
@@ -182,7 +189,8 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
 ## Privacy
 - **Sound stays on your computer.** Speech is recognised and spoken there.
 - **Your words and your screen go to the model you chose** (Anthropic, unless you change it): each request sends its text and a
-  screenshot of the shared monitor, then one more per step, or 12 small pictures if you asked it to watch something. With a
+  screenshot of the monitor in use, then one more per step, or up to 30 small pictures if you asked it to watch something or to
+  wait for something on the screen. With a
   model on your own computer they stay there.
 - **What it keeps an eye on** is checked on your computer: the status files of Claude Code, Nova Control's local pages (set
   `PEREGRINE_NOVA` if they are not at port 8790) and the list of your programs. Only when something has happened does the end of that
@@ -224,7 +232,8 @@ deletes those folders.
   Shift+Delete, are always held back.
 - It can tell that you are in a call only if another app uses the microphone. Keeping watch needs Peregrine running; how a build ended is
   known from Linux 6.15 on, if Peregrine was running at the time.
-- It sees one monitor, in still pictures. Very fast flicker can escape it even when it watches.
+- It sees one monitor or part of one at a time, in still pictures: at most ten a second when it watches, so very fast flicker can
+  escape it. On a Mac it sees the whole main display, at the old size, for now.
 - It hears everyone: speech from a video or another person can be taken for yours.
 - Faint, noisy speakers can make it take its own voice for yours and stop. Some murmurs are misheard and stop it too.
 - A pause of more than about a second can be taken for the end of a request.

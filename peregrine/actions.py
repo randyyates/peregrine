@@ -7,7 +7,8 @@ except ImportError:                         # the speech workers load this file 
 
 TEXT = ("type", "open", "say", "confirm")
 COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
-          "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0)}
+          "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0),
+          "afresh": (0, 0)}
 # Marks Peregrine draws on the screen to point things out. Each kind: what its numbers are (x and y count across and down
 # the screenshot, r across, n is a plain number; "+" repeats the pair, for 2 to 16 points), and whether a text follows.
 DRAW = {"circle": ("xyr", True), "arrow": ("xyxy", True), "highlight": ("xyxy", True), "rect": ("xyxy", True),
@@ -19,6 +20,7 @@ INKS = ("amber", "red", "green", "blue", "purple", "white")
 BRUSHES = ("solid", "dashed", "dotted", "marker", "glow")
 WIDTHS = ("thin", "thick")
 SIZES = ("small", "large", "title")
+LIVE_MOST = 3600                            # seconds a live watch may last
 LABEL_MAX = 60                              # characters: a label is a few words, never a paragraph
 TEXT_MAX = 600                              # what write puts on the board at once
 BOARD = ("off", "aside", "back")            # board "where" opens it there; these close it, put it aside, bring it back
@@ -76,6 +78,23 @@ def parse(line):
         if len(n) not in (1, 5) or not all(map(math.isfinite, n)):
             raise ValueError(f"watch needs seconds, or seconds X Y W H: {line}")
         return verb, [max(1.0, min(10.0, n[0])), *map(round, n[1:])]
+    if verb == "view":
+        words = rest.strip().strip('"').strip()
+        try:
+            n = [float(a) for a in rest.split()]
+        except ValueError:
+            n = None
+        if n and len(n) == 4 and all(map(math.isfinite, n)) and n[2] > 0 and n[3] > 0:
+            return verb, [round(a) for a in n]
+        if not words or n is not None or len(words) > 40:
+            raise ValueError(f'view needs "left", "right", "whole", "auto", a monitor\'s name, or X Y W H: {line}')
+        return verb, [words.lower()]
+    if verb == "live":
+        m = re.fullmatch(r'(\d+(?:\.\d+)?)\s+"([^"]+)"((?:\s+-?\d+(?:\.\d+)?){4})?', rest)
+        if not m or not m[2].strip():
+            raise ValueError(f'live needs seconds, what to watch for in quotes, and maybe X Y W H: {line}')
+        area = [round(float(a)) for a in m[3].split()] if m[3] else []
+        return verb, [max(5.0, min(LIVE_MOST, float(m[1]))), m[2].strip(), *area]
     if verb in DRAW:
         return verb, mark(verb, rest, line)
     if verb == "board":
@@ -169,6 +188,10 @@ def from_grid(verb, args, size):
         return [round(a * scale[k] / 1000) for a, k in zip(args[:-2], axes)] + args[-2:]
     if verb == "watch":
         return args[:1] + [round(a * size[i % 2] / 1000) for i, a in enumerate(args[1:])]
+    if verb == "live":
+        return args[:2] + [round(a * size[i % 2] / 1000) for i, a in enumerate(args[2:])]
+    if verb == "view" and len(args) == 4:
+        return [round(a * size[i % 2] / 1000) for i, a in enumerate(args)]
     pairs = {"click": 2, "move": 2, "scroll": 2, "drag": 4}.get(verb, 0)
     return [round(a * size[i % 2] / 1000) for i, a in enumerate(args[:pairs])] + args[pairs:]
 

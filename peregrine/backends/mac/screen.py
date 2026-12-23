@@ -4,6 +4,7 @@ import objc, Quartz, CoreMedia
 import ApplicationServices
 import ScreenCaptureKit as SC
 from Foundation import NSObject
+from ... import sight
 
 EDGE = 1536                                 # longest side of the frames Claude sees
 CLIP, CLIP_EDGE = 12, 768                   # pictures in a recording, and their longest side: about 5000 tokens in all
@@ -42,11 +43,8 @@ def fit(size):
 
 
 def times(seconds):
-    """When to take a recording's pictures."""
-    even = CLIP - 2
-    out = [seconds * i / (even - 1) for i in range(even)]
-    # Two more straight after the middle one. Evenly spaced pictures alone can hide flicker, or take it for movement.
-    return sorted(out + [out[even // 2] + 0.035, out[even // 2] + 0.07])
+    """When to take a recording's pictures: ten a second, as on every system."""
+    return sight.times(seconds)
 
 
 def jpeg(image, quality=QUALITY):
@@ -222,7 +220,24 @@ class Screen:
         self._drop()
 
     def place(self):
-        return {"origin": tuple(self.origin), "size": tuple(self.size), "frame": tuple(self.frame_size)}
+        return {"origin": tuple(self.origin), "size": tuple(self.size), "frame": tuple(self.frame_size),
+                "stream": (tuple(self.origin), tuple(self.size))}
+
+    def view(self, rect, frame):
+        """Only the whole main display can be shown here for now: the stream is made at the screenshots' size."""
+        if rect is not None and tuple(rect) != (*self.origin, *self.size):
+            raise ValueError("this Mac shows only the whole screen for now")
+
+    def glimpse(self, area):
+        """A small picture of the screen, or of the area of it, to tell whether it changes."""
+        picture = self.jpeg
+        if not picture or not area:
+            return picture
+        (x, y, w, h), (fw, fh) = area, self.frame_size
+        x, y, right, bottom = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h)
+        if right - x < 8 or bottom - y < 8:
+            raise ValueError(f"{area} is not a part of the screen")
+        return self._cut(Quartz.CIImage.imageWithData_(picture), (x / fw, y / fh, (right - x) / fw, (bottom - y) / fh))
 
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
         begin = time.monotonic()

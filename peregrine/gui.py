@@ -231,7 +231,7 @@ class Overlay(QtCore.QObject):
         self.remember_screens()
         named = [(s.name(), s.geometry()) for s in self.app.screens()]
         screens = [g for _, g in named]
-        (ox, oy), (sw, sh), (fw, fh) = mark["origin"], mark["size"], mark["frame"]
+        (ox, oy), (sw, sh) = mark.get("stream", (mark["origin"], mark["size"]))     # all that is shared, not only the view
         k = scale_for([g.getRect() for g in screens], (ox, oy), (sw, sh)) or 1.0
         region = QtCore.QRectF(ox * k, oy * k, sw * k, sh * k)
         if self.marks and region != self.region:

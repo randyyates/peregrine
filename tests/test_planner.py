@@ -9,6 +9,11 @@ class Server(BaseHTTPRequestHandler):
     protocol_version, disable_nagle_algorithm = "HTTP/1.1", True
     seen, ports = [], set()
     def log_message(self, *a): pass
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            pass                        # a turn ended early hangs up on the rest of the reply
     def chunk(self, obj, end=False):
         data = b"data: " + (obj if isinstance(obj, bytes) else json.dumps(obj).encode()) + b"\n\n"
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) + (b"0\r\n\r\n" if end else b""))
@@ -23,15 +28,20 @@ class Server(BaseHTTPRequestHandler):
             return self.wfile.write(data)
         self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
         if self.path.endswith("/messages"):
+            asked = 1000 * len(body["messages"])
+            self.chunk({"type": "message_start", "message": {"usage": {
+                "input_tokens": 5, "cache_read_input_tokens": asked - 5, "cache_creation_input_tokens": 0, "output_tokens": 1}}})
             self.chunk({"type": "content_block_start", "content_block": {"type": "thinking", "thinking": ""}})
             self.chunk({"type": "content_block_delta", "delta": {"type": "signature_delta", "signature": "sig"}})
             self.chunk({"type": "content_block_start", "content_block": {"type": "text", "text": ""}})
             for t in ("click 1", " 2\ndo", "ne"):
                 self.chunk({"type": "content_block_delta", "delta": {"type": "text_delta", "text": t}})
+            self.chunk({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 20}})
             self.chunk({"type": "message_stop"}, end=True)
         else:
             for t in ("click 1", " 2\ndo", "ne"):
                 self.chunk({"choices": [{"delta": {"content": t}}]})
+            self.chunk({"choices": [], "usage": {"prompt_tokens": 700, "completion_tokens": 9}})
             self.chunk(b"[DONE]", end=True)
 
 
@@ -49,6 +59,20 @@ class LinesTest(unittest.TestCase):
         self.assertEqual(self.lines('write 1 2 "A line\nand ', 'more" large\nsay "ok"\ndone'),
                          ['write 1 2 "A line\\nand more" large', 'say "ok"', "done"])
         self.assertEqual(actions.parse(self.lines('write 1 2 "A\nB" white\n')[0])[1][2], "A\nB")
+
+    def test_a_new_conversation_starts_from_nothing(self):
+        class Fake(planner.Planner):
+            def _open(self): pass
+            def _shut(self): pass
+            def _send(self, text, jpeg, ended):
+                self._usage({"input_tokens": 900, "output_tokens": 3})
+                yield "done"
+        p = Fake("x")
+        p.ask("hi", None, lambda l: True, lambda: False)
+        self.assertEqual(p.used, 903)
+        p.close()
+        p._ensure()
+        self.assertEqual((p.used, p.context()), (None, ""))
 
     def test_a_stray_quote_does_not_swallow_everything(self):
         got = self.lines('say "oops\nclick 1 2\nclick 3 4\nclick 5 6\nclick 7 8\nclick 9 9\ndone\n')
@@ -81,6 +105,36 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual([m["role"] for m in body["messages"]], ["user", "assistant", "user"])
         self.assertEqual(body["messages"][1]["content"][0], {"type": "thinking", "thinking": "", "signature": "sig"})
         self.assertEqual(len(Server.ports), 1)      # one connection, reused
+
+    def test_it_knows_how_large_the_conversation_is(self):
+        p = planner.Anthropic("m", self.url, "k")
+        self.assertEqual(p.context(), "")                       # nothing known before the first reply
+        self.ask(p)
+        self.assertEqual(p.used, 1020)                          # all it read, and all it wrote: output counted once
+        self.ask(p, "again")
+        self.assertEqual(p.used, 3020)
+        p.window = 200000
+        self.assertIn("3,020 tokens of the 200,000 that fit (1%)", p.context())
+        o = planner.OpenAICompatible("m", self.url, "k", "ollama")
+        self.ask(o)
+        self.assertEqual(o.used, 709)
+        self.assertIn("709 tokens.", o.context())               # no window known: only the size
+
+    def test_the_claude_command_tells_the_window_too(self):
+        class Pipe:
+            def __init__(self, events): self.lines = [json.dumps(e) + "\n" for e in events]
+            def __iter__(self): return iter(self.lines)
+        p = planner.ClaudeCLI.__new__(planner.ClaudeCLI)
+        p.used = p.window = None
+        p.p = type("P", (), {"stdin": type("S", (), {"write": lambda s, x: None, "flush": lambda s: None})(),
+                             "stdout": Pipe([
+            {"type": "stream_event", "event": {"type": "message_start", "message": {"usage": {
+                "input_tokens": 2, "cache_creation_input_tokens": 3482, "cache_read_input_tokens": 10000, "output_tokens": 1}}}},
+            {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "done"}}},
+            {"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 4}}},
+            {"type": "result", "modelUsage": {"claude-sonnet-5-6": {"contextWindow": 1000000}}}])})()
+        self.assertEqual("".join(p._send("hi", None, None)), "done")
+        self.assertEqual((p.used, p.window), (13488, 1000000))
 
     def test_openai_compatible_retries_without_effort(self):
         p = planner.OpenAICompatible("plain", self.url, "k", "openai")
