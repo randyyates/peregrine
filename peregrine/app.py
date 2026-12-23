@@ -549,7 +549,7 @@ def serve(a):
     def listen(on, brief=False, why=""):
         """brief: for an answer to a report. The screen is shared only if there is one. why: said on the pill when it stops."""
         if on and not st["speech"]:
-            return show("error", "Speech is still being set up. Type your request meanwhile")
+            return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
         st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
         speech.listen(on or conf["wake"])
         voice.release()
@@ -703,6 +703,7 @@ def serve(a):
         try:
             prepare.run(lambda text: show("idle", text))
         except Exception as e:
+            st["no_speech"] = str(e)
             return no_speech(e, show, bridge.quiet.emit)
         st["speech"] = True
         speak_and_hear()
