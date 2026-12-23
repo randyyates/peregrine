@@ -34,8 +34,28 @@ class Desktop:
     def connect(self):
         self.connected = True
 
+    rect = (0, 0, 2560, 1440)               # the view: all of one monitor that is shared
+    shared = (0, 0, 2560, 1440)             # all that is shared: two monitors would be (0, 0, 5120, 1440)
+    window_in_use = None                    # what active() gives: (title, x, y, w, h)
+    seen = b"g"                             # what glimpse() gives: a picture, or a function that makes one
+
     def place(self):
-        return {"origin": (0, 0), "size": (2560, 1440), "frame": self.frame_size}
+        return {"origin": self.rect[:2], "size": self.rect[2:], "frame": self.frame_size,
+                "stream": (self.shared[:2], self.shared[2:])}
+
+    def view(self, rect, frame):
+        x, y, w, h = self.shared
+        rect = rect or self.shared
+        if rect[0] >= x + w or rect[1] >= y + h or rect[0] + rect[2] <= x or rect[1] + rect[3] <= y:
+            raise ValueError(f"{rect} is not a part of the screen")
+        self.rect, self.frame_size = tuple(rect), tuple(frame)
+        self.views = getattr(self, "views", []) + [(self.rect, self.frame_size)]
+
+    def active(self):
+        return self.window_in_use
+
+    def glimpse(self, area):
+        return self.seen() if callable(self.seen) else self.seen
 
     def watch(self, seconds, area, cancelled):
         self.watched = seconds, *area

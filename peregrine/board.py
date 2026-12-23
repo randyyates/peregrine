@@ -41,7 +41,7 @@ def area(where, screens, place, window=None):
     (window: its (title, x, y, w, h) in portal pixels, found by the caller). Returns (rect in screenshot pixels, a name
     for it). Raises ValueError, in words for the user."""
     geometries = [s[1:] for s in screens]
-    k = scale_for(geometries, place["origin"], place["size"]) or 1.0
+    k = scale_for(geometries, *place.get("stream", (place["origin"], place["size"]))) or 1.0
     whole = [place["origin"][0] * k, place["origin"][1] * k, place["size"][0] * k, place["size"][1] * k]
     shown = [s for s in screens if to_frame(s[1:], place, k)]
     said = where.lower().strip()

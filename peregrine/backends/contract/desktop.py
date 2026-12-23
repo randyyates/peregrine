@@ -6,7 +6,7 @@ ERRORS: tuple = ()                          # what a failed call to the link or 
 class Desktop:
     """What the agent drives. One per running Peregrine."""
     shortcuts: dict                         # contract.MEANINGS -> keys, such as "ctrl+t"
-    jpeg: bytes                             # the newest screenshot, longest side 1536, or None before connect()
+    jpeg: bytes                             # a screenshot of the view, made when asked for, or None before connect()
     frame_size: tuple                       # the screenshots' size in pixels
     frame_at: float                         # time.monotonic() when the screen last changed
     connected: bool                         # connect() has succeeded and close() has not been called since
@@ -20,13 +20,25 @@ class Desktop:
         Raises RuntimeError, in words for the user, if permission is missing or no picture arrives."""
 
     def place(self):
-        """{"origin": (x, y), "size": (w, h), "frame": (w, h)}: the monitor's position and size on the desktop in
-        the units Qt counts in, and the screenshots' size."""
+        """{"origin": (x, y), "size": (w, h), "frame": (w, h), "stream": ((x, y), (w, h))}: the view's position and size
+        on the desktop in the units the screen is shared in, the screenshots' size, and all that is shared."""
+
+    def view(self, rect, frame):
+        """Show rect (x, y, w, h), in the units of place(), in the screenshots from now on, at frame (w, h) pixels; rect
+        None: all that is shared. Coordinates in screenshot pixels count in it from then on. Raises ValueError if rect
+        is not a part of what is shared."""
+
+    def active(self):
+        """The window in use as (title, x, y, w, h) in the units of place(), or None."""
+
+    def glimpse(self, area):
+        """A small JPEG of the view, or of the area (x, y, w, h) of it in screenshot pixels, made now: to tell whether
+        it changes, cheaply."""
 
     def watch(self, seconds, area, cancelled):
-        """Record the screen, or the area (x, y, w, h) of it in screenshot pixels: 12 pictures, in memory only.
-        Returns [(seconds, JPEG or None if the same as the one before)], or [] if cancelled() became true.
-        Raises ValueError if the area is not a part of the screen."""
+        """Record the view, or the area (x, y, w, h) of it in screenshot pixels, at the times sight.times gives: in
+        memory only. Returns [(seconds, JPEG or None if the same as the one before)], or [] if cancelled() became true.
+        Raises ValueError if the area is not a part of the view."""
 
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
         """Wait until the screen stops changing, but never longer than most seconds."""

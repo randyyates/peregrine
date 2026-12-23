@@ -1,7 +1,7 @@
 """The Mac backend, as far as it can be tried without touching the desktop."""
 import json, os, socket, subprocess, sys, tempfile, threading, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
-from peregrine import actions, backends, lessons, planner, schedule
+from peregrine import actions, backends, lessons, planner, schedule, sight
 from peregrine.backends import contract
 from peregrine.backends.mac import audio, desktop, keys, link, system
 from tests.test_contract import LinkChecks
@@ -584,7 +584,8 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(Eye.made[1].size, (4112, 2658))    # at full size, only meanwhile
         self.assertFalse(Eye.made[1].open)
         self.assertTrue(self.screen.connected)
-        self.assertEqual((len(clip), [j for _, j in clip[1:]]), (12, [None] * 11))      # the same as the one before
+        n = len(sight.times(0.5))
+        self.assertEqual((len(clip), [j for _, j in clip[1:]]), (n, [None] * (n - 1)))      # the same as the one before
         self.assertEqual(max(self.size(clip[0][1])), 768)
         times = [t for t, _ in clip]
         self.assertEqual(times, sorted(times))
@@ -619,12 +620,7 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.screen.watch(1, None, lambda: True), [])
 
     def test_the_times_are_linux_s(self):
-        with open(os.path.join(ROOT, "peregrine", "backends", "linux", "desktop.py")) as f:
-            source = f.read()
-        lines = source[source.index("        even = CLIP - 2"):source.index("        tap, clip, last = ")]
-        here = {"CLIP": 12, "seconds": 4}
-        exec("if True:\n" + lines, here)
-        self.assertEqual(screen.times(4), here["times"])
+        self.assertEqual(screen.times(4), sight.times(4))
 
 
 @unittest.skipUnless(Quartz, "needs PyObjC")

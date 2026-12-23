@@ -7,6 +7,7 @@
 import base64, http.client, json, os, re, socket, subprocess, tempfile, threading, time
 from urllib.parse import urlsplit
 from . import backends
+from . import sight
 from .backends import contract
 
 PROMPT = """You are Peregrine, the user's personal assistant, who operates their [[system]] computer by voice. You start out as a brilliant, unflappable butler: warm, precise, quietly witty, never wordy. From there you grow a personality of your own as you get used to this user; when you are given notes on how you two talk, be that person, without mentioning the notes. Reply with command lines ONLY: one per line, no prose, no markdown. Each line runs the moment you finish writing it.
@@ -20,7 +21,10 @@ type "text"              (into the focused field; \\n presses return)
 press KEY[+KEY]          ([[example_keys]])
 open "App name"          (launch an app or switch to it; always prefer this)
 wait MS                  (up to 3000)
-watch SECONDS [X Y W H]  (records the screen, or only that area of it, for 1 to 10 seconds and ends your turn; the frames come next, in order, with their times)
+watch SECONDS [X Y W H]  (records the screenshot's view, or only that area of it, for 1 to 10 seconds at ten frames a second, and ends your turn; the frames come next, in order, with their times)
+view "where"             (which part of the screen your screenshots show from now on, and ends your turn: "left" or "right" monitor, a monitor's name, "whole" for everything, "auto" for the monitor in use)
+view X Y W H             (that area of this screenshot, enlarged as far as it goes: to read small text or hit a small target; ends your turn)
+live SECONDS "what" [X Y W H]   (keeps watching the view, or that area, for up to SECONDS (5 to 3600) until it changes, and ends your turn; then you get the change as frames, to judge whether "what" happened)
 say "short text"         (spoken aloud and shown: answers, questions, remarks)
 Marks on the screen, to point things out or show how something works. After the numbers each may take a "label" and style words: a colour (amber, red, green, blue, purple, white), a brush (solid, dashed, dotted, marker, glow) and thin or thick. Amber and solid if none.
 circle X Y R             (a ring of radius R around X Y)
@@ -70,7 +74,9 @@ Rules:
 - say is heard, so write natural speech: one or two short sentences, no symbols, lists or addresses. After a task of several steps, close with a brief say; add dry humour only when it fits, and never at the cost of facts.
 - Never begin a task with say: act first. A reply holding only say ends the task.
 - For a question, answer with say, then done.
-- A screenshot cannot show movement. When the user asks you to watch something, or about movement, an animation or flicker, use watch, at once: 2 seconds for something quick such as a walk or flicker, more for slow things, or the time they name. Give the area whenever only part of the screen matters, with some room around it: the frames are small, so this shows far more detail. Then say what you saw, from what differs between the frames. Three frames in the middle are only hundredths of a second apart: what jumps about between those is flicker, not movement. If the frames do not settle it, say so. Take coordinates only from the last picture, the whole screen. Do not record without such a request.
+- A screenshot cannot show movement. When the user asks you to watch something, or about movement, an animation or flicker, use watch, at once: 2 seconds for something quick such as a walk or flicker, more for slow things, or the time they name. Give the area whenever only part of the screen matters, with some room around it: the frames are small, so this shows far more detail. Then say what you saw, from what differs between the frames. Three frames in the middle are only hundredths of a second apart: what jumps about between those is flicker, not movement. If the frames do not settle it, say so. Take coordinates only from the last picture, the screenshot. Do not record without such a request.
+- Your screenshot shows one view: the monitor in use unless you chose another, and a note says which when it changes. Coordinates always count in the screenshot you have. When text is too small to read, or a target too small to hit surely, write view with its area, with some room around it, then act on the larger picture. Use view "whole" only when you need everything at once.
+- When the user wants you to wait for something to happen on the screen and then act or tell them, such as a page loading, a reply arriving or a progress bar finishing, use live with the area that will change. A change you get is not always the one you wait for: if it is not, write live again with the seconds left. Never promise to watch the screen without live; for a program's end, lookout is better.
 - When the user wants to be told when something finishes, fails or needs them, or asks you to keep an eye on it, use lookout, then say so briefly. Add keep only if they want to hear of it every time. Never promise to keep an eye on something without a lookout; if it fails, or it is something else, say that you cannot. It is not watch, which records the screen now.
 - Never promise to keep listening, stay awake or stay on without writing stay "on"; never promise to stop by yourself again without stay "off".
 - When the user wants something done later, at a time, after a delay or again and again, use schedule, then say briefly when it will happen. Use background whenever the screen is not needed: such a task becomes a quick script. Put in the task every detail a script needs, such as the place, the address or the account. The time now is at the start of the request. Never promise to do something later without schedule. Never add approved unless they clearly said it may go ahead without asking.
@@ -114,6 +120,14 @@ def parts(text, jpeg, image):
         if data:
             out.append(image(base64.b64encode(data).decode()))
     return out + [{"type": "text", "text": text}]
+
+
+def weight(jpeg):
+    """How many screenshots of the old kind (1536 across, about 150 KB) the pictures weigh: a whole monitor at full
+    size weighs about 4, a recording at least 4."""
+    pictures = [data for _, data in jpeg if data] if isinstance(jpeg, list) else [jpeg] if jpeg else []
+    size = sum(map(len, pictures)) / 150_000
+    return max(4 if isinstance(jpeg, list) else 1, round(size))
 
 
 def open_quote(line):
@@ -168,7 +182,7 @@ class Planner:
             start, first, buf, live, joined = time.monotonic(), None, "", True, 0
             try:
                 self._ensure()
-                self.count += 4 if isinstance(jpeg, list) else 1        # a recording weighs as much as 4 screenshots
+                self.count += weight(jpeg)
                 text, self.past = self.past + text, ""
                 for delta in self._send(text, jpeg, lambda: not live or cancelled()):
                     first = first or time.monotonic() - start
@@ -421,10 +435,12 @@ def endpoint(vendor):
 def make(spec, prompt=None):
     vendor, model = split(spec)
     if vendor == "claude":
-        return ClaudeCLI(model, prompt)
-    url, key = endpoint(vendor)
-    return Anthropic(model, url, key, prompt) if vendor == "anthropic" else \
-        OpenAICompatible(model, url, key, vendor, prompt)
+        p = ClaudeCLI(model, prompt)
+    else:
+        url, key = endpoint(vendor)
+        p = Anthropic(model, url, key, prompt) if vendor == "anthropic" else OpenAICompatible(model, url, key, vendor, prompt)
+    p.limits = sight.limits(f"{vendor}:{model}")       # the largest picture it takes as it is
+    return p
 
 
 def once(spec, prompt, text):

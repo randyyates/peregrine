@@ -6,7 +6,7 @@ app and shows a notification, so it runs only when asked:
 Quit Peregrine first: only one may run. PEREGRINE_LIVE_APP names the app it opens (otherwise that test is skipped)."""
 import os, subprocess, sys, time, unittest
 from concurrent.futures import ThreadPoolExecutor
-from peregrine import backends
+from peregrine import backends, sight
 from peregrine.backends import contract
 from tests.test_contract import LinkChecks
 
@@ -48,7 +48,21 @@ class LiveTest(LinkChecks, unittest.TestCase):
         self.assertEqual((image.width(), image.height()), tuple(self.desktop.frame_size))
         self.assertLessEqual(max(self.desktop.frame_size), 1536)
         place = self.desktop.place()
-        self.assertEqual((sorted(place), tuple(place["frame"])), (["frame", "origin", "size"], tuple(self.desktop.frame_size)))
+        self.assertEqual((sorted(place), tuple(place["frame"])), (["frame", "origin", "size", "stream"], tuple(self.desktop.frame_size)))
+
+    def test_a_view_of_part_of_the_screen_at_full_size(self):
+        from PySide6 import QtGui
+        (x, y), (w, h) = self.desktop.place()["stream"]
+        part = (x, y, min(w, 1200), min(h, 600))
+        try:
+            self.desktop.view(part, part[2:])
+        except ValueError as e:
+            self.skipTest(str(e))           # a system that shows only all of it
+        self.addCleanup(self.desktop.view, None, sight.fit(w, h, sight.OTHER[0]))
+        image = QtGui.QImage.fromData(self.desktop.jpeg)
+        self.assertEqual((image.width(), image.height()), part[2:])
+        self.assertEqual(self.desktop.place()["origin"], (x, y))
+        self.assertIsNotNone(self.desktop.glimpse((0, 0, 100, 100)))
 
     def test_it_is_connected_until_closed(self):
         self.assertTrue(self.desktop.connected)
@@ -60,7 +74,7 @@ class LiveTest(LinkChecks, unittest.TestCase):
 
     def test_a_short_recording(self):
         clip = self.desktop.watch(1, None, lambda: False)
-        self.assertEqual(len(clip), 12)
+        self.assertEqual(len(clip), len(sight.times(1)))
         self.assertTrue(clip[0][1])
 
     def test_typing_into_a_window_of_our_own(self):

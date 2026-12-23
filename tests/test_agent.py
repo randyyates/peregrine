@@ -192,10 +192,103 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((d.watched, d.ran), ((2, 10, 20, 300, 200), []))
         self.assertIn(("recording", "Recording part of the screen for 2 seconds"), self.shown)
         self.assertEqual(p.pics[1], [("Frame 1 of 3, at 0.00 s:", b"a"), ("Frame 2 of 3, at 0.50 s: no change since the frame before", None),
-                                     ("Frame 3 of 3, at 1.00 s:", b"b"), ("The whole screen now:", b"x")])
+                                     ("Frame 3 of 3, at 1.00 s:", b"b"), ("The screenshot now:", b"x")])
         a.final("and what is that")
         until(lambda: len(p.asked) == 3)
         self.assertEqual(p.pics[2], b"x")
+
+    def two(self, *replies, planner_limits=(2576, 4784)):
+        """An agent on two monitors side by side, 2560x1440 each, and a model that takes large pictures."""
+        self.shown, self.drawn = [], []
+        d, p = FakeDesktop(), FakePlanner(*replies)
+        d.shared = d.rect = (0, 0, 5120, 1440)
+        p.limits = planner_limits
+        a = Agent(d, p, lambda *s: self.shown.append(s), draw=self.drawn.append,
+                  screens=lambda: [("DP-2", 0, 0, 2560, 1440), ("DP-3", 2560, 0, 2560, 1440)])
+        return a, d, p
+
+    def test_the_screenshot_shows_the_monitor_in_use_at_full_size(self):
+        a, d, p = self.two(["click 100 50"], ["done"])
+        d.window_in_use = ("Konsole", 2700, 100, 1200, 800)
+        a.final("close that tab")
+        until(lambda: a.job is None and len(p.asked) == 2)
+        self.assertEqual(d.views[0], ((2560, 0, 2560, 1440), (2560, 1440)))
+        self.assertIn('[The screenshot shows the right monitor DP-3, at 2560x1440. To see another part, write view "left"', p.asked[0])
+        self.assertNotIn("[The screenshot shows", p.asked[1])          # told once, while it stays
+        self.assertEqual(d.ran, [("click", 100, 50)])
+        self.assertEqual(d.place()["origin"], (2560, 0))               # where the click lands: the backend counts from there
+
+    def test_the_model_can_view_an_area_larger(self):
+        a, d, p = self.two(["view 100 40 400 100"], ["click 10 10"], ["done"])
+        d.window_in_use = ("Konsole", 2700, 100, 1200, 800)
+        a.final("what are the tab names")
+        until(lambda: a.job is None and len(p.asked) == 3)
+        self.assertEqual(d.views[1], ((2660, 40, 400, 100), (800, 200)))          # twice its size: it is small
+        self.assertIn("[The screenshot shows part of the desktop, 400x100 at 2660 40, at 800x200.", p.asked[1])
+        a.final("and now")
+        until(lambda: len(p.asked) == 4)
+        self.assertEqual(d.views[-1][0], (2560, 0, 2560, 1440))        # a new request starts on the monitor in use
+
+    def test_the_model_can_choose_a_monitor_or_all(self):
+        a, d, p = self.two(['view "left"'], ['view "whole"'], ['view "DP-9"'], ["done"])
+        a.final("look around")
+        until(lambda: a.job is None and len(p.asked) == 4)
+        self.assertEqual([v[0] for v in d.views[:3]], [(0, 0, 5120, 1440), (0, 0, 2560, 1440), (0, 0, 5120, 1440)])
+        self.assertEqual(d.views[2][1], (2576, 724))
+        self.assertIn("The view did not change: there is no monitor “dp-9”: there are DP-2, DP-3", p.asked[3])
+
+    def test_one_screen_is_not_mentioned(self):
+        a, d, p = self.make(["done"])
+        a.final("hello")
+        until(lambda: a.job is None and p.asked)
+        self.assertNotIn("[The screenshot shows", p.asked[0])
+
+    def test_live_waits_for_a_change_and_shows_it(self):
+        a, d, p = self.two(['live 60 "the build finishes" 0 0 500 300'], ['say "It finished"'])
+        looks = iter([b"1", b"1", b"1", b"2"])
+        d.seen = lambda: next(looks, b"2")
+        import peregrine.agent as agent_module
+        changed, agent_module.sight.changed = agent_module.sight.changed, lambda x, y: x != y
+        self.addCleanup(setattr, agent_module.sight, "changed", changed)
+        agent_module.LIVE_EVERY, every = 0.01, agent_module.LIVE_EVERY
+        self.addCleanup(setattr, agent_module, "LIVE_EVERY", every)
+        a.final("tell me when the build finishes")
+        until(lambda: ("say", "It finished") in self.shown)
+        self.assertIn(("acting", "Watching for the build finishes"), self.shown)
+        self.assertEqual(d.watched, (1.0, 0, 0, 500, 300))
+        self.assertIn("Live: the screen changed", p.asked[1])
+        self.assertIn('write live 60 "the build finishes" again', p.asked[1])
+        self.assertEqual(p.pics[1][-1], ("The screenshot now:", b"x"))
+
+    def test_live_ends_when_nothing_changes(self):
+        a, d, p = self.two(['live 5 "a reply"'], ["done"])
+        import peregrine.agent as agent_module
+        agent_module.LIVE_EVERY, every = 0.5, agent_module.LIVE_EVERY
+        self.addCleanup(setattr, agent_module, "LIVE_EVERY", every)
+        a.final("wait for the reply")
+        end = time.monotonic() + 8                  # longer than until() waits
+        while len(p.asked) < 2 and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertIn("Nothing changed in the 5 seconds you watched for a reply", p.asked[1])
+
+    def test_stop_ends_a_live_watch(self):
+        a, d, p = self.two(['live 600 "anything"'])
+        a.final("watch the screen")
+        until(lambda: ("acting", "Watching for anything") in self.shown)
+        a.final("stop")
+        until(lambda: a.job is None)
+        self.assertEqual(len(p.asked), 1)
+
+    def test_the_board_s_monitor_is_shown_while_it_is_up(self):
+        a, d, p = self.two(['board "the left monitor"'], ["done"])
+        d.window_in_use = ("Konsole", 2700, 100, 1200, 800)       # the user works on the right one meanwhile
+        a.final("teach me on the left monitor")
+        until(lambda: a.job is None and len(p.asked) == 2)
+        self.assertEqual(d.rect, (0, 0, 2560, 1440))
+        self.assertEqual(a.board["rect"], [0, 0, 2560, 1440])
+        a.final("next")
+        until(lambda: len(p.asked) == 3)
+        self.assertEqual(d.rect, (0, 0, 2560, 1440))
 
     def test_stop_ends_a_recording(self):
         a, d, p = self.make(["watch 10"])
