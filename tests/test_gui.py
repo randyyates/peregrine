@@ -146,6 +146,62 @@ class WaitSettingTest(unittest.TestCase):
         self.assertEqual((w.wait.minimum(), w.wait.maximum()), (300, 3000))
 
 
+LIVE = [{"spec": "claude:opus", "name": "Opus 5.6", "model": "claude-opus-5-6"},
+        {"spec": "claude:fable", "name": "Fable 5.2", "model": "claude-fable-5-2"},
+        {"spec": "claude:sonnet", "name": "Sonnet 5.6", "model": "claude-sonnet-5-6"},
+        {"spec": "claude:claude-opus-5-5", "name": "Opus 5.5", "model": "claude-opus-5-5"},
+        {"spec": "ollama:qwen3:14b", "name": "ollama:qwen3:14b", "model": "qwen3:14b"}]
+
+
+def spin(check, seconds=3):
+    """Until check(), with Qt's events delivered: the list arrives from a thread as a signal."""
+    import time
+    end = time.monotonic() + seconds
+    while not check():
+        if time.monotonic() > end:
+            raise AssertionError("timed out")
+        app.processEvents()
+        time.sleep(0.01)
+
+
+class ModelListTest(unittest.TestCase):
+    def make(self, current, fetch):
+        used, asked = [], []
+        w = Window(COLORS, *(lambda *_: None,) * 2, used.append, lambda *_: None, dict(keys.DEFAULTS, model=current),
+                   lambda *_: None, models=lambda: asked.append(1) or fetch())
+        spin(lambda: w.model.count() > 0 or not w.model.busy)
+        app.processEvents()
+        return w, used, asked
+
+    def test_the_list_is_what_the_accounts_offer(self):
+        w, used, asked = self.make("claude:sonnet", lambda: (LIVE, []))
+        spin(lambda: w.model.count() == len(LIVE))
+        self.assertEqual([w.model.itemData(i) for i in range(w.model.count())], [m["spec"] for m in LIVE])
+        self.assertEqual(w.model.itemText(0), "Opus 5.6 — claude:opus (default)")      # the newest Opus
+        self.assertEqual(w.model.itemText(4), "ollama:qwen3:14b")
+        self.assertEqual(w.model.itemData(w.model.currentIndex()), "claude:sonnet")     # the user's own stays chosen
+        w.model.textActivated.emit(w.model.itemText(1))
+        w.model.textActivated.emit("openai:gpt-5")                                     # typed
+        self.assertEqual(used, ["claude:fable", "openai:gpt-5"])
+
+    def test_it_is_fetched_again_each_time_the_list_opens(self):
+        w, used, asked = self.make("claude:opus", lambda: (LIVE, []))
+        spin(lambda: not w.model.busy)
+        w.show()
+        w.pages.setCurrentIndex(1)
+        w.model.showPopup()
+        spin(lambda: len(asked) == 2 and not w.model.busy)
+        w.model.hidePopup()
+        self.assertEqual(len(asked), 2)
+
+    def test_a_list_that_cannot_be_fetched_keeps_the_model(self):
+        w, used, asked = self.make("claude:opus", lambda: ([], ["claude: not signed in"]))
+        spin(lambda: not w.model.busy)
+        app.processEvents()
+        self.assertEqual(w.model.currentText(), "claude:opus")
+        self.assertIn("not signed in", w.model.toolTip())
+
+
 class OverlayTest(unittest.TestCase):
     TWO = [(0, 0, 2560, 1440), (2560, 0, 2560, 1440)]
 

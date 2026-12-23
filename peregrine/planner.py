@@ -250,12 +250,91 @@ class Planner:
         self._shut()
 
 
+def subscription_env():
+    """The environment for the claude command, so that it uses the signed-in subscription, not an API key."""
+    return {k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDECODE", "CLAUDE_CODE_"))}
+
+
+def claude_models(command=("claude",), timeout=20):
+    """The models this subscription can use, as the claude command's /model picker lists them: dicts with "value" (what
+    --model takes, such as "opus" or "claude-opus-5-5"), "displayName" ("Opus 5.6") and "resolvedModel". The command
+    answers its control request "initialize" with them; no model is asked anything."""
+    p = subprocess.Popen([*command, "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
+                          "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                         env=subscription_env(), cwd=tempfile.gettempdir())
+    timer = threading.Timer(timeout, p.kill)
+    timer.start()
+    try:
+        p.stdin.write(json.dumps({"type": "control_request", "request_id": "models",
+                                  "request": {"subtype": "initialize"}}) + "\n")
+        p.stdin.flush()
+        for line in p.stdout:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            reply = ev.get("response") or {}
+            if ev.get("type") == "control_response" and reply.get("request_id") == "models":
+                if reply.get("subtype") != "success":
+                    raise RuntimeError(str(reply.get("error") or "the claude command gave no model list"))
+                return [m for m in (reply.get("response") or {}).get("models", [])
+                        if isinstance(m, dict) and m.get("value") and m["value"] != "default"]
+        raise RuntimeError("the claude command gave no model list")
+    finally:
+        timer.cancel()
+        p.kill()
+        p.wait()
+
+
+def version(name):
+    """(5, 6) from "Opus 5.6" or "claude-opus-5-6", () if it has none."""
+    m = re.search(r"(\d+)(?:[.-](\d{1,2}))?(?!\d)", name.lower().replace("claude-", ""))
+    return (int(m[1]), int(m[2] or 0)) if m else ()
+
+
+def newest_opus(models):
+    """The spec of the Opus with the highest version among models (as available() gives them), or None. An alias that
+    means it, such as claude:opus, is taken before the same model by its full name."""
+    opus = [m for m in models if "opus" in (m.get("model") or m["spec"]).lower()]
+    if not opus:
+        return None
+    best = max(version(m.get("model") or m["spec"]) for m in opus)
+    return min((m for m in opus if version(m.get("model") or m["spec"]) == best), key=lambda m: len(m["spec"]))["spec"]
+
+
+def available(vendors=None, claude=claude_models):
+    """Every model the user's accounts can use now, fetched afresh: dicts with "spec" (vendor:model), "name" to show and
+    "model" (the model an alias means). The subscription's first, then each vendor that has a key or runs here. A
+    vendor that cannot be reached is left out. Returns (models, problems)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from .keys import get_key
+    asked = ["claude"] + [v for v, (url, env) in VENDORS.items()
+                          if (vendors is None or v in vendors) and v != "custom" and (not env or get_key(v, env))]
+    if vendors is None and os.environ.get("PEREGRINE_CUSTOM_URL"):
+        asked.append("custom")
+
+    def one(vendor):
+        if vendor == "claude":
+            return [{"spec": f"claude:{m['value']}", "name": m.get("displayName") or m["value"],
+                     "model": m.get("resolvedModel") or m["value"]} for m in claude()]
+        return [{"spec": f"{vendor}:{m}", "name": f"{vendor}:{m}", "model": m} for m in list_models(vendor, timeout=5)]
+    models, problems = [], []
+    with ThreadPoolExecutor(len(asked)) as pool:
+        for vendor, job in [(v, pool.submit(one, v)) for v in asked]:
+            try:
+                models += job.result()
+            except Exception as e:
+                if vendor not in ("ollama", "lmstudio"):     # not running is no problem
+                    problems.append(f"{vendor}: {e}")
+    return models, problems
+
+
 class ClaudeCLI(Planner):
     p = None
 
     def _open(self):
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("ANTHROPIC_", "CLAUDECODE", "CLAUDE_CODE_"))}   # use the subscription
+        env = subscription_env()
         self.p = subprocess.Popen(
             ["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
              "--model", self.model, "--effort", "low", "--system-prompt", self.prompt, "--input-format",
@@ -518,9 +597,9 @@ def once(spec, prompt, text):
     return lines
 
 
-def list_models(vendor):
+def list_models(vendor, timeout=60):
     if vendor == "claude":
-        return ["haiku", "sonnet", "opus"]
+        return [m["value"] for m in claude_models()]
     if vendor not in VENDORS:
         raise ValueError(f"Vendors: claude, {', '.join(VENDORS)}")
     url, key = endpoint(vendor)
@@ -528,6 +607,7 @@ def list_models(vendor):
         Anthropic if vendor == "anthropic" else OpenAICompatible)
     probe.url, probe.key = urlsplit(url), key
     probe._connect()
+    probe.conn.sock.settimeout(timeout)
     probe.conn.request("GET", probe.url.path + "/models" + ("?limit=1000" if vendor == "anthropic" else ""),
                        headers=probe._headers())
     r = probe.conn.getresponse()

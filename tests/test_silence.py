@@ -83,7 +83,7 @@ from tests.test_agent import FakePlanner, until
 spoken, sent, statuses, box = [], [], [], {}
 keys.DEFAULTS["listen_at_start"] = globals().get("AT_START", False)
 class Window(gui.Window):
-    def __init__(self, *a): super().__init__(*a); box["window"] = self
+    def __init__(self, *a, **k): super().__init__(*a, **k); box["window"] = self
 gui.Window = Window
 
 

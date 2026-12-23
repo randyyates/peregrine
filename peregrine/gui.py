@@ -1,5 +1,5 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
-import math, os, time
+import math, os, threading, time
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import actions, backends, paths
 from .board import curve, samples, scale_for
@@ -788,11 +788,81 @@ class Voices(QtWidgets.QScrollArea):
         QtCore.QTimer.singleShot(0, lambda: self.ensureWidgetVisible(chosen, 0, 60))
 
 
+class Models(QtWidgets.QComboBox):
+    """The models to choose from, fetched afresh each time the list opens (and once at the start), in a thread: every
+    model the accounts can use now. Each shows its name and its vendor:model; a vendor:model can also be typed."""
+    fetched = QtCore.Signal(object)
+
+    def __init__(self, current, use, fetch):
+        super().__init__(editable=True, insertPolicy=QtWidgets.QComboBox.NoInsert)
+        self.fetch, self.busy, self.default = fetch, False, None
+        self.setToolTip("Every model your accounts can use, fetched when the list opens. Or type vendor:model, for example "
+                        "openai:ID: see peregrine --help for keys")
+        self.setMinimumContentsLength(24)
+        self.fetched.connect(self._fill)
+        self.textActivated.connect(lambda text: use(self.spec(text)))
+        self.setCurrentText(current)
+        self.refresh()
+
+    def spec(self, text):
+        """What to use for a line of the list or a typed text: "Opus 5.6 — claude:opus" is claude:opus."""
+        i = self.findText(text)
+        return self.itemData(i) if i >= 0 and self.itemData(i) else text.strip()
+
+    def refresh(self):
+        if self.busy:
+            return
+        self.busy = True
+
+        def run():
+            try:
+                found = self.fetch()
+            except Exception as e:
+                found = ([], [str(e)])
+            self.fetched.emit(found)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _fill(self, found):
+        self.busy = False
+        models, problems = found
+        if not models:
+            if problems:
+                self.setToolTip("The list could not be fetched: " + "; ".join(problems))
+            return
+        from . import planner
+        self.default = planner.newest_opus(models)
+        current, was_open = self.currentText(), self.view().isVisible()
+        shown = self.spec(current)
+        self.blockSignals(True)
+        self.clear()
+        for m in models:
+            label = m["spec"] if m["name"] == m["spec"] else f"{m['name']} — {m['spec']}"
+            if m["spec"] == self.default:
+                label += " (default)"
+            self.addItem(label, m["spec"])
+        i = self.findData(shown)
+        if i >= 0:
+            self.setCurrentIndex(i)
+        else:
+            self.setCurrentText(current)        # typed, or not offered now: kept as it is
+        self.blockSignals(False)
+        if problems:
+            self.setToolTip(self.toolTip().split("\n")[0] + "\nNot reached: " + "; ".join(problems))
+        if was_open:                            # the open list grows to its new length, without fetching again
+            self.hidePopup()
+            super().showPopup()
+
+    def showPopup(self):
+        self.refresh()
+        super().showPopup()
+
+
 class Window(QtWidgets.QWidget):
     """Two pages: the conversation, and the settings behind the gear."""
     def __init__(self, colors, ask, toggle, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
-                 preview=lambda voice: None):
+                 preview=lambda voice: None, models=lambda: ([], [])):
         super().__init__()
+        self.models = models                # fetches the live model list: see Models
         self.stop_watching, self.unschedule = forget, unschedule
         self.colors, self.ask, self.listening = colors, ask, False
         self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
@@ -880,11 +950,7 @@ class Window(QtWidgets.QWidget):
         self.wait.setToolTip("How long a silence ends what you say. After half a sentence it waits 0.6 s longer, after "
                              "“yes”, “no” or “stop” no more than 0.65 s")
         self.wait.valueChanged.connect(lambda ms: setting(f"wait={ms}"))
-        self.model = QtWidgets.QComboBox(editable=True)
-        self.model.addItems(["claude:sonnet", "claude:haiku", "claude:opus"])
-        self.model.setToolTip("vendor:model, for example openai:ID. See peregrine --help for keys and model lists")
-        self.model.setCurrentText(conf["model"])
-        self.model.textActivated.connect(use)
+        self.model = Models(conf["model"], use, self.models)
         self.forget = QtWidgets.QPushButton("Clear history…")
         self.forget.clicked.connect(lambda: self.sure() and clear())
         self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()

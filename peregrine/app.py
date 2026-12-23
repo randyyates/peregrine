@@ -819,6 +819,13 @@ def serve(a):
     desktop = desk.Desktop({"Ask": later(typed), "Toggle": later(toggle), "Use": later(use), "Set": later(setting),
                        "Stop": later(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": later(clear_history),
                        "Quit": lambda: st.update(quit=True), "takeover": later(lambda: agent.takeover())})
+    try:                                    # without a model of the user's own: the Opus with the highest version
+        newest = planner.newest_opus(planner.available([])[0])
+        if newest:
+            keys.DEFAULTS["model"] = newest
+            conf = keys.settings()
+    except Exception as e:
+        print(f"no live model list: {e}", flush=True)
     try:
         first = planner.make(conf["model"])
     except Exception as e:                  # a missing key must not stop the app from opening
@@ -863,7 +870,7 @@ def serve(a):
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
     window = Window(COLORS, run(typed), run(toggle), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
-                    run(scheduler.remove), run(preview))
+                    run(scheduler.remove), run(preview), models=planner.available)
     window.restore(earlier)
     tray = Tray(window, run(toggle), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):
