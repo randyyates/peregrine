@@ -1,6 +1,6 @@
 """macOS: sound through PortAudio (the sounddevice package), speech on the Mac's own graphics processor. Only the speech
 workers have those packages: the rest of Peregrine loads this file too, so they are imported where they are used."""
-import os, sys, threading, time
+import importlib, os, sys, threading, time
 from .. import whisper
 from . import coreaudio
 
@@ -181,12 +181,12 @@ def stt_load(name, device, kind):
     if device == "cpu":
         return whisper.load(name, device, kind)
     import mlx.core
-    from mlx_whisper import transcribe
-    transcribe.ModelHolder.get_model(name, getattr(mlx.core, kind))     # now, so that a failure is seen here
+    whole = importlib.import_module("mlx_whisper.transcribe")       # the package has a function of the same name in its place
+    whole.ModelHolder.get_model(name, getattr(mlx.core, kind))     # now, so that a failure is seen here
 
     def hear(sound):
-        said = transcribe.transcribe(sound, path_or_hf_repo=name, language="en", temperature=0.0, without_timestamps=True,
-                                     condition_on_previous_text=False, verbose=None)
+        said = whole.transcribe(sound, path_or_hf_repo=name, language="en", temperature=0.0, without_timestamps=True,
+                                condition_on_previous_text=False, verbose=None)
         return [(s["text"], s["no_speech_prob"]) for s in said["segments"]]
     return hear
 

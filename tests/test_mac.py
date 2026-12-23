@@ -1,5 +1,5 @@
 """The Mac backend, as far as it can be tried without touching the desktop."""
-import json, os, socket, subprocess, sys, tempfile, threading, time, unittest
+import json, os, socket, subprocess, sys, tempfile, threading, time, types, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
 from peregrine import actions, backends, lessons, planner, schedule
 from peregrine.backends import contract
@@ -428,6 +428,30 @@ class SpeechSetupTest(unittest.TestCase):
         os.environ["PEREGRINE_STT"] = "other"
         self.assertEqual(audio.stt_models()[0], ("other", "metal", "float16"))
         self.assertEqual((audio.tts_providers(), audio.worker_env("python")), (["CPUExecutionProvider"], {}))
+
+
+    def test_recognition_on_the_graphics_processor(self):
+        """As in the package: mlx_whisper.transcribe is a module, but the package has a function of that name in its place."""
+        package, module, mlx, core = (types.ModuleType(n) for n in ("mlx_whisper", "mlx_whisper.transcribe", "mlx", "mlx.core"))
+        loaded, asked = [], []
+
+        class ModelHolder:
+            @staticmethod
+            def get_model(name, kind):
+                loaded.append((name, kind))
+
+        def transcribe(sound, **options):
+            asked.append((sound, options))
+            return {"segments": [{"text": " Hello.", "no_speech_prob": 0.2, "start": 0}]}
+        module.ModelHolder, module.transcribe, package.transcribe, package.__path__ = ModelHolder, transcribe, transcribe, []
+        mlx.core, mlx.__path__, core.float16 = core, [], "half"
+        for m in (package, module, mlx, core):
+            self.addCleanup(sys.modules.pop, m.__name__, None)
+            sys.modules[m.__name__] = m
+        hear = audio.stt_load("big", "metal", "float16")
+        self.assertEqual(loaded, [("big", "half")])     # already, so that a failure leads to the next model
+        self.assertEqual(hear("sound"), [(" Hello.", 0.2)])
+        self.assertEqual((asked[0][0], asked[0][1]["path_or_hf_repo"], asked[0][1]["language"]), ("sound", "big", "en"))
 
 
 class KeychainTest(unittest.TestCase):
