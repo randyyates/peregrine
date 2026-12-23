@@ -6,6 +6,33 @@ LINUX = backends.load("audio", "linux")       # what these tests install is Linu
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+class StartScriptTest(unittest.TestCase):
+    """run-peregrine, with a stand-in for uname that names the system."""
+    def start(self, system, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in (("uname", f"echo {system}"), ("python", 'echo "own python: $@"')):
+                with open(f"{tmp}/{name}", "w") as f:
+                    f.write(f"#!/bin/sh\n{text}\n")
+                os.chmod(f"{tmp}/{name}", 0o755)
+            env = {k: v.format(tmp=tmp) for k, v in env.items()}
+            return subprocess.run(["sh", "-x", f"{HERE}/run-peregrine", "--version"], capture_output=True, text=True,
+                                  env={**os.environ, "HOME": tmp, "PATH": f"{tmp}:{os.environ['PATH']}", **env})
+
+    def test_linux_runs_the_systems_python(self):
+        self.assertIn("exec /usr/bin/python3 -c", self.start("Linux", PEREGRINE_PYTHON="{tmp}/python").stderr)
+
+    def test_a_mac_runs_its_own_python(self):
+        out = self.start("Darwin", PEREGRINE_PYTHON="{tmp}/python")
+        self.assertEqual(out.returncode, 0)
+        self.assertTrue(out.stdout.startswith("own python: -c "))
+        self.assertTrue(out.stdout.strip().endswith("--version"))
+
+    def test_a_mac_without_it_says_what_to_run(self):
+        out = self.start("Darwin", PEREGRINE_PYTHON="")
+        self.assertEqual((out.returncode, out.stdout), (1, ""))
+        self.assertIn("./install-mac.sh", out.stderr)
+
+
 class PathsTest(unittest.TestCase):
     def test_everything_of_the_users_is_in_their_home(self):
         home = os.path.expanduser("~")

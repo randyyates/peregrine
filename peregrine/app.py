@@ -219,6 +219,22 @@ def main():
 
 
 # ---- the desktop side ----
+def no_speech(e, show, quietly):
+    """Say that speech could not be set up. A system that has none yet is no error, and only the window says so: a status
+    would end the request that the terminal is following."""
+    if isinstance(e, backends.Missing):
+        return quietly("idle", str(e))
+    show("error", f"{e}. Then start Peregrine again, or run: peregrine --setup")
+
+
+def when(ready, f):
+    """f, but not before Peregrine has started: the link is up a little earlier."""
+    def later(*args):
+        ready.wait()
+        f(*args)
+    return later
+
+
 def sleep_due(now, st, sleep, busy):
     """Whether to stop listening now ("sleep"), to warn that it will ("warn"), or neither (None). st: on, brief, heard,
     talking, warned. sleep: the user's setting; off keeps it listening. A short listen for a reply to a report always ends."""
@@ -258,6 +274,7 @@ class Stamped:
 def serve(a):
     sys.stdout, sys.stderr = Stamped(sys.stdout), Stamped(sys.stderr)
     desk = backends.load("desktop")
+    shortcut = words()["shortcut"]
     app = desk.application()                # before Qt is loaded here: a backend may have to prepare for that
     from PySide6 import QtCore, QtWidgets
     from .agent import Agent
@@ -535,7 +552,7 @@ def serve(a):
     def listen(on, brief=False, why=""):
         """brief: for an answer to a report. The screen is shared only if there is one. why: said on the pill when it stops."""
         if on and not st["speech"]:
-            return show("error", "Speech is still being set up. Type your request meanwhile")
+            return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
         st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
         speech.listen(on or conf["wake"])
         voice.release()
@@ -659,9 +676,11 @@ def serve(a):
             request(text, early=early)
 
     desk.start()
-    desktop = desk.Desktop({"Ask": run(request), "Toggle": run(toggle), "Use": run(use), "Set": run(setting),
-                       "Stop": run(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": run(clear_history),
-                       "Quit": lambda: st.update(quit=True), "takeover": run(lambda: agent.takeover())})
+    started = threading.Event()
+    later = lambda f: run(when(started, f))
+    desktop = desk.Desktop({"Ask": later(request), "Toggle": later(toggle), "Use": later(use), "Set": later(setting),
+                       "Stop": later(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": later(clear_history),
+                       "Quit": lambda: st.update(quit=True), "takeover": later(lambda: agent.takeover())})
     try:
         first = planner.make(conf["model"])
     except Exception as e:                  # a missing key must not stop the app from opening
@@ -687,7 +706,8 @@ def serve(a):
         try:
             prepare.run(lambda text: show("idle", text))
         except Exception as e:
-            return show("error", f"{e}. Then start Peregrine again, or run: peregrine --setup")
+            st["no_speech"] = str(e)
+            return no_speech(e, show, bridge.quiet.emit)
         st["speech"] = True
         speak_and_hear()
 
@@ -719,6 +739,7 @@ def serve(a):
     watcher.start()
     reporter.start()
     scheduler.start()
+    started.set()
     if not st["speech"]:
         run(set_up)()
     if a.window:
@@ -736,7 +757,7 @@ def serve(a):
             st["reply"] = False
             if st["on"]:
                 st["heard"] = max(st["heard"], now - SLEEP_AFTER + REPLY_WITHIN)
-            elif not st["paused"]:          # resting: it hears when it is called anyway
+            elif st["speech"] and not st["paused"]:     # resting: it hears when it is called anyway
                 run(listen)(True, True)
         if st["brief"] and not st["ready"]:
             st["heard"] = now               # speech recognition is still loading
@@ -745,7 +766,7 @@ def serve(a):
             st["warned"] = st["heard"]
             pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")
         if due == "sleep":
-            wake = "Say “Hey Peregrine” or press Meta+Space" if conf["wake"] else "Press Meta+Space"
+            wake = f"Say “Hey Peregrine” or press {shortcut}" if conf["wake"] else f"Press {shortcut}"
             run(listen)(False, False, "" if st["brief"] else f"Stopped listening after {SLEEP_AFTER // 60} quiet minutes. {wake}")
         elif not st["on"] and not agent.job and not agent.acting and not agent.question:
             if personality.due() and now - st["used"] > 20:
@@ -761,7 +782,7 @@ def serve(a):
     timer.start(500)                        # also lets Python see Ctrl+C
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
-    print("Peregrine is ready. Press Meta+Space and talk.", flush=True)
+    print(f"Peregrine is ready. Press {shortcut} and talk.", flush=True)
     app.exec()
     desktop.watch_pointer(False)
     desktop.close()

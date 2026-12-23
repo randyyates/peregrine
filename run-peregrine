@@ -1,2 +1,8 @@
 #!/bin/sh
-cd "$(dirname "$(readlink -f "$0")")" && exec /usr/bin/python3 -c 'from peregrine.app import main; main()' "$@"
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+python=/usr/bin/python3
+if [ "$(uname)" = Darwin ]; then        # a Mac's own Python has none of what Peregrine needs: see install-mac.sh
+  python=${PEREGRINE_PYTHON:-$HOME/.local/share/peregrine/app/bin/python}
+  [ -x "$python" ] || { echo "Peregrine is not set up on this Mac yet. In $PWD, run: ./install-mac.sh" >&2; exit 1; }
+fi
+exec "$python" -c 'from peregrine.app import main; main()' "$@"
