@@ -64,6 +64,11 @@ def recording():
     return [pid[0] for p in get(SYSTEM, "prs#") or [] if (get(p, "piri") or [0])[0] and (pid := get(p, "ppid"))]
 
 
+def audible():
+    """Whether sound is switched on. It is off while the Mac sleeps, also when it wakes for a few seconds to do its own work."""
+    return bool(_library("IOKit").IOPMConnectionGetSystemCapabilities() & 4)        # kIOPMSystemCapabilityAudio
+
+
 def permission():
     """Whether macOS lets this program, or the app it was started from, use the microphone."""
     _library("AVFoundation")

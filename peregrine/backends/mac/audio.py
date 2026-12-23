@@ -42,9 +42,13 @@ class Stream:
         """Wait, holding self.changed, until ready() or the end: whether it is ready."""
         while not self.killed and not ready():
             if time.monotonic() - self.seen > STUCK:
-                self.killed = True
+                self.killed = self._gone()
             self.changed.wait(0.1)
         return not self.killed
+
+    def _gone(self):
+        """After STUCK seconds without a sign from the device: whether to give it up."""
+        return True
 
     def kill(self):
         with self.changed:
@@ -80,6 +84,12 @@ class Recorder(Stream):
             self.changed.notify_all()
         if self.killed:
             raise self.sd.CallbackAbort
+
+    def _gone(self):
+        if coreaudio.audible():
+            return True
+        self.seen = time.monotonic()        # the Mac sleeps: the microphone comes back when it wakes
+        return False
 
     @property
     def stdout(self):

@@ -320,7 +320,8 @@ class SoundTest(unittest.TestCase):
         self.addCleanup(sys.modules.pop, "sounddevice", None)
         sys.modules["sounddevice"] = self.sd
         audio.streams.clear()
-        for name, value in (("permission", lambda: 3), ("Queue", Speaker), ("STUCK", 0.3), ("LOOK", 0.02)):
+        self.audible = True
+        for name, value in (("permission", lambda: 3), ("audible", lambda: self.audible), ("Queue", Speaker), ("STUCK", 0.3), ("LOOK", 0.02)):
             where = audio if name.isupper() else coreaudio
             self.addCleanup(setattr, where, name, getattr(where, name, None))
             setattr(where, name, value)
@@ -367,6 +368,17 @@ class SoundTest(unittest.TestCase):
         t, out = self.later(audio.record("Desk Mic", 1, 16000).stdout.read, 100)
         t.join(2)
         self.assertEqual(out, [b""])
+
+    def test_a_microphone_without_sound_while_the_mac_sleeps_is_not_gone(self):
+        """A sleeping Mac wakes for a few seconds now and then, with its sound switched off."""
+        self.audible = False
+        t, out = self.later(audio.record("Desk Mic", 1, 16000).stdout.read, 2)
+        t.join(0.6)
+        self.assertEqual(out, [])
+        self.audible = True
+        self.sd.streams[0].callback(memoryview(b"ab"), 1, None, None)
+        t.join(2)
+        self.assertEqual(out, [b"ab"])
 
     def test_the_microphone_is_not_allowed(self):
         for refused in (1, 2):
