@@ -342,6 +342,26 @@ class AgentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             actions.parse('remember "only one"')
 
+    def test_what_a_question_is_about(self):
+        about = lambda heard, question: actions.told(question, heard)
+        q = "I'll send Sam a message saying the build is fixed, with how to check it."
+        self.assertTrue(about("Here it is. I'll send Sam a message", q))
+        self.assertFalse(about("Here it is. I'll send Sam", q))
+        q = "I'll send Sam this: The build is fixed. Please check it."       # the very words count
+        self.assertFalse(about("I'll send Sam this:", q))
+        self.assertTrue(about("I'll send Sam this: The build is fixed", q))
+        q = "I'll delete the old folder, then push the rest, all right?"      # all of what is risky
+        self.assertFalse(about("I'll delete the old folder, then", q))
+        self.assertTrue(about("I'll delete the old folder, then push the rest", q))
+        self.assertFalse(about("Shall I go", "Shall I go ahead?"))
+        self.assertTrue(about("Shall I go ahead?", "Shall I go ahead?"))
+
+    def test_it_tells_what_it_is_asking(self):
+        a, d, p = self.make(['confirm "Send it to Sam"'], ["done"])
+        a.final("send the draft to sam")
+        until(lambda: a.question)
+        self.assertEqual(a.asking, "Send it to Sam")
+
     def test_a_yes_to_something_risky_must_follow_the_question(self):
         self.assertEqual(self.confirm("Delete it", "yeah", "yeah", early=True)[:2], (False, 2))     # meant for what it was saying
         self.assertEqual(self.confirm("Open the second page", "yeah", early=True)[:2], (True, 1))

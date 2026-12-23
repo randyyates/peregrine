@@ -694,7 +694,8 @@ class Agent:
         return "I'm about to run a command that could change things on your computer. Shall I?"
 
     def _question(self, what):
-        q = self.question = [threading.Event(), "", False]
+        self.asking, q = what, [threading.Event(), "", False]
+        self.question = q
         self.show("confirm", what)
         q[0].wait(30)
         self.question = None

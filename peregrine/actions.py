@@ -254,6 +254,14 @@ GRAVE = re.compile(r"\b(delet\w*|eras\w*|remov\w*|wip\w*|overwrit\w*|format\w*|u
                    r"post\w*|publish\w*|shar\w*|upload\w*|push\w*|merg\w*|passwords?|sudo|shut\w*|reboot\w*|restart\w*)\b|[$€£]", re.I)
 
 
+def told(question, heard):
+    """Whether what was heard of a question for approval includes what it is about: all of it up to the first pause, or to
+    what a message says, after its last risky word. Without such a word, all of it."""
+    risky = [m.end() for m in GRAVE.finditer(question)]
+    pause = risky and re.search(r"[.,;!?](?!\w)|\s(?:saying|telling|asking)\b", question[risky[-1]:])
+    return question[:risky[-1] + pause.start() if pause else len(question)] in heard
+
+
 def plain(text):
     return re.sub(r"[^\w\s']", "", text.replace("’", "'")).lower().strip()
 

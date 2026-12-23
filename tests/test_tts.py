@@ -35,5 +35,23 @@ class PickUpTest(unittest.TestCase):
         self.assertEqual(k.made[1:], [("two three", "bf_emma")])
 
 
+@unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
+class PhraseTest(unittest.TestCase):
+    LONG = "That's the session closed, and it can be resumed if you ever want it back, with everything it knew."
+
+    def test_a_long_first_sentence_begins_with_its_first_phrase(self):
+        self.assertEqual(w.pieces(self.LONG + " Anything else, or shall I go on with the rest of the list now?", True),
+                         ["That's the session closed,", "and it can be resumed if you ever want it back, with everything it knew.",
+                          "Anything else, or shall I go on with the rest of the list now?"])
+
+    def test_what_is_short_or_has_no_phrase_stays_whole(self):
+        for text in ("Close, it's usually said the other way.", "Well, " + "word " * 20 + "end.", "word " * 25 + "end.",
+                     "It costs about 12,500 dollars " + "or so " * 12 + "today."):
+            self.assertEqual(w.pieces(text, True), [text])
+
+    def test_only_when_asked(self):
+        self.assertEqual(w.pieces(self.LONG, False), [self.LONG])
+
+
 if __name__ == "__main__":
     unittest.main()

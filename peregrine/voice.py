@@ -226,6 +226,7 @@ class Voice:
         self.played = []                    # (start, end, sentence) of the latest sentences
         self.marks = []                     # when each word of the current sentence begins: [second, position]
         self.at = self.next = 0             # where in the text the current sentence begins and ends
+        self.secs, self.silent = 0.0, float("inf")      # how long that sentence is, and when it was cut off
         self.hold = False                   # the user cut in and has not finished: say nothing
         self.n = 0                          # counts what it was given to say
         self.cut = None                     # (what the user had heard, what was left) at the last interruption
@@ -253,7 +254,7 @@ class Voice:
             if e["ev"] == "start" and self.speaking:
                 now = time.monotonic()
                 self.played = [*self.played[-30:], (now, now + e["secs"], e["text"])]
-                self.marks = e.get("marks") or []
+                self.marks, self.secs = e.get("marks") or [], e["secs"]
                 self.at = max(self.text.find(e["text"], self.next), self.next)
                 self.next = self.at + len(e["text"])
             elif e["ev"] == "done" and self.speaking:
@@ -267,7 +268,8 @@ class Voice:
         except (OSError, ValueError):
             self.speaking = False
 
-    def say(self, text, voice, speed):
+    def say(self, text, voice, speed, quick=False):
+        """quick: begin with the first phrase of a long sentence. Not for a question: an answer to it is timed by its sentence."""
         with self.lock:
             if self.hold:                   # the user is talking: this is left unsaid too
                 return self.cut[1].append(text)
@@ -275,10 +277,10 @@ class Voice:
             if self.speaking:
                 self.text += " " + text
             else:
-                self.text, self.at, self.next = text, 0, 0
+                self.text, self.at, self.next, self.silent = text, 0, 0, float("inf")
             self.speaking = True
             self.n += 1
-            self._send({"say": text, "voice": voice, "speed": speed, "n": self.n})
+            self._send({"say": text, "voice": voice, "speed": speed, "n": self.n, "quick": quick})
 
     def wake(self):
         """It will probably speak soon: get the headset ready."""
@@ -304,6 +306,14 @@ class Voice:
                 return False                # more is to come, and the question is always last
             return (asked or self.text.rstrip().endswith("?")) and since >= self.played[-1][0]
 
+    def answers(self, ended, question):
+        """Whether what the user finished saying then can approve this: by then they had heard what it is about."""
+        with self.lock:
+            if not self.next:
+                return False
+            at, _ = self._word(self.text[self.at:self.next], min(ended, self.silent) - self.played[-1][0] - LAG, self.secs)
+            return actions.told(question, self.text[:self.at + at])
+
     def stop(self, hold=False):
         """Fall silent. hold: until release(), because the user is talking."""
         with self.lock:
@@ -318,7 +328,7 @@ class Voice:
             rest = self.text[at:].strip()
             self.cut = (self.text[:at].strip(), [rest] if rest else [])
             self._send({"stop": True})
-            self.speaking, self.ended, self.hold = False, now, hold
+            self.speaking, self.ended, self.silent, self.hold = False, now, now, hold
 
     def release(self):
         self.hold = False

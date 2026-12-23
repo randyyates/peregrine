@@ -183,7 +183,8 @@ class Planner:
         """jpeg: see parts(). Call on_line for each command as it completes; False from it ends
         the turn. Returns seconds to the first text, or None."""
         with self.lock:
-            start, first, buf, live, joined = time.monotonic(), None, "", True, 0
+            start, first, buf, live, joined, begun = time.monotonic(), None, "", True, 0, False
+            self.dropped = lambda: cancelled() and not begun
             try:
                 self._ensure()
                 self.count += weight(jpeg)
@@ -200,7 +201,9 @@ class Planner:
                             continue
                         buf, joined = rest, 0
                         if live and line.strip():
+                            before, begun = begun, True     # it may be at it already
                             live = not cancelled() and on_line(line.strip()) is not False
+                            begun = before or live
                 if live and buf.strip() and not cancelled():
                     on_line(buf.strip())
             except Exception:
@@ -265,12 +268,34 @@ class ClaudeCLI(Planner):
     def _alive(self):
         return self.p.poll() is None
 
-    def _send(self, text, jpeg, _ended):
+    def _drop(self, over, lock):
+        """Interrupt the turn as soon as its request is dropped, so that the next one need not wait for a reply nobody wants.
+        Not once it has done or said something: the conversation must keep that."""
+        while not over.wait(0.02):
+            if self.dropped():
+                with lock:
+                    if not over.is_set():
+                        over.set()
+                        self.p.stdin.write(json.dumps({"type": "control_request", "request_id": f"drop-{time.monotonic()}",
+                                                       "request": {"subtype": "interrupt"}}) + "\n")
+                        self.p.stdin.flush()
+
+    def _send(self, text, jpeg, ended):
+        over, lock = threading.Event(), threading.Lock()
+        try:
+            yield from self._reply(text, jpeg, ended and (over, lock))
+        finally:
+            with lock:                      # an interruption after this would end the next turn
+                over.set()
+
+    def _reply(self, text, jpeg, drop):
         # Always read to the end: the next request needs a clean pipe.
         content = parts(text, jpeg, lambda data: {"type": "image", "source": {
             "type": "base64", "media_type": "image/jpeg", "data": data}})
         self.p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
         self.p.stdin.flush()
+        if drop:
+            threading.Thread(target=self._drop, args=drop, daemon=True).start()
         for line in self.p.stdout:
             ev = json.loads(line)
             if ev.get("type") == "stream_event":
@@ -285,7 +310,7 @@ class ClaudeCLI(Planner):
             elif ev.get("type") == "result":
                 windows = [m.get("contextWindow") for m in (ev.get("modelUsage") or {}).values() if isinstance(m, dict)]
                 self.window = max([w for w in windows if w] or [self.window or 0]) or None
-                if ev.get("is_error"):
+                if ev.get("is_error") and not (drop and drop[0].is_set()):
                     raise RuntimeError(str(ev.get("result") or ev.get("subtype")))
                 return
         raise RuntimeError("the claude command stopped")
