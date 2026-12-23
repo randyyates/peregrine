@@ -103,6 +103,10 @@ def log_of(pid):
     return next((line[1:] for line in said.splitlines() if line[:1] == "n" and os.path.isfile(line[1:])), "")
 
 
+def records(since, until):
+    return {}                               # macOS keeps its unified log, but nothing reads it for Peregrine yet
+
+
 class Holds:
     """macOS tells how a program ended, even though it is not ours, to whoever watched for it."""
     WATCH = select.KQ_NOTE_EXIT | 0x04000000 if hasattr(select, "kqueue") else 0        # NOTE_EXITSTATUS
