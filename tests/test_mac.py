@@ -284,16 +284,45 @@ class Sound:
         pass
 
 
+class Speaker:
+    """In place of the system's queue of sound. The test says when a piece has been taken and when the last is heard."""
+    all, fails = [], None
+
+    def __init__(self, rate, size, back):
+        if self.fails:
+            raise OSError(self.fails)
+        self.size, self.back, self.pieces, self.heard, self.did, self.on = size, back, [], b"", [], True
+        self.all.append(self)
+
+    def put(self, sound):
+        assert len(sound) <= self.size and "close" not in self.did
+        self.pieces.append(bytes(sound))
+
+    def take(self, n=1):
+        for _ in range(n):
+            self.heard += self.pieces[0]
+            self.back(len(self.pieces.pop(0)))
+
+    def finish(self):
+        self.did.append("finish")
+
+    def running(self):
+        return self.on
+
+    def close(self):
+        self.did.append("close")
+
+
 class SoundTest(unittest.TestCase):
     def setUp(self):
+        Speaker.all, Speaker.fails, self.real = [], None, getattr(coreaudio, "Queue", None)
         self.sd = Sound()
         self.addCleanup(sys.modules.pop, "sounddevice", None)
         sys.modules["sounddevice"] = self.sd
         audio.streams.clear()
-        self.speaker = 8
-        for name, value in (("permission", lambda: 3), ("default_output", lambda: self.speaker), ("STUCK", 0.3), ("LOOK", 0.02)):
+        for name, value in (("permission", lambda: 3), ("Queue", Speaker), ("STUCK", 0.3), ("LOOK", 0.02)):
             where = audio if name.isupper() else coreaudio
-            self.addCleanup(setattr, where, name, getattr(where, name))
+            self.addCleanup(setattr, where, name, getattr(where, name, None))
             setattr(where, name, value)
 
     def later(self, f, *args):
@@ -365,35 +394,22 @@ class SoundTest(unittest.TestCase):
         audio.record("Desk Mic", 1, 16000)              # and now it is not looked at again
 
     def test_a_device_that_takes_long_to_open_is_not_gone(self):
-        start = self.sd.RawOutputStream.start
-        self.sd.RawOutputStream.start = lambda stream: time.sleep(0.4)
-        p = audio.play(1000)
-        t, out = self.later(p.stdin.write, bytes(300))
-        self.sd.streams[0].fetch(200)
+        self.sd.RawInputStream.start = lambda stream: time.sleep(0.4)
+        rec = audio.record("Desk Mic", 1, 16000)
+        t, out = self.later(rec.stdout.read, 2)
+        time.sleep(0.02)
+        self.sd.streams[0].callback(memoryview(b"ab"), 1, None, None)
         t.join(2)
-        self.assertEqual(out, [None])
+        self.assertEqual(out, [b"ab"])
 
     def test_a_device_that_does_not_start_is_closed(self):
         def start(stream):
             raise self.sd.PortAudioError("busy")
-        self.sd.RawOutputStream.start = start
-        audio.play(1000).kill()
+        self.sd.RawInputStream.start = start
+        with self.assertRaises(RuntimeError):
+            audio.record("Desk Mic", 1, 16000)
         self.assertTrue(self.sd.streams[0].closed)
         self.assertFalse(audio.streams)
-
-    def test_the_next_sentence_uses_a_new_speaker(self):
-        hiss = audio.play(1000)
-        audio.play(1000)
-        self.assertEqual((self.sd.looked, hiss.killed), (1, False))
-        self.speaker = 9
-        audio.play(1000)
-        self.assertEqual((self.sd.looked, [s.closed for s in self.sd.streams]), (2, [True, True, False]))
-        with self.assertRaises(BrokenPipeError):
-            hiss.stdin.write(b"ab")
-        hiss.kill()
-        hiss.wait()                                     # whoever made it may still end it
-        audio.play(1000)
-        self.assertEqual(self.sd.looked, 2)
 
     def test_a_microphone_that_does_not_open(self):
         with self.assertRaisesRegex(RuntimeError, "Gone Mic"):
@@ -403,21 +419,29 @@ class SoundTest(unittest.TestCase):
             audio.record("Desk Mic", 1, 16000)
 
     def test_playing_a_sentence(self):
-        p = audio.play(1000)                            # 2000 bytes a second: 200 may be ahead
-        stream, sound = self.sd.streams[0], bytes(range(250)) * 2
+        """1000 a second, two bytes each. The system gets all of it at once: Python may be held up while it plays."""
+        p = audio.play(1000)
+        speaker, sound = Speaker.all[0], bytes(range(250)) * 4
         t, out = self.later(p.stdin.write, sound)
-        self.assertEqual(stream.fetch(200), (sound[:200], None))
         t.join(0.05)
-        self.assertTrue(t.is_alive())
-        self.assertEqual(stream.fetch(100), (sound[200:300], None))
+        self.assertEqual((b"".join(speaker.pieces), len(speaker.pieces)), (sound, 5))
+        speaker.take(3)
+        t.join(0.05)
+        self.assertTrue(t.is_alive())                   # 400 to go, and only 200 may be ahead
+        speaker.take()
         t.join(2)
-        self.assertFalse(t.is_alive())
+        self.assertEqual(out, [None])
         p.stdin.flush()
         p.stdin.close()
         t, out = self.later(p.wait)
-        self.assertEqual(stream.fetch(300), (sound[300:] + bytes(100), "CallbackStop"))
+        t.join(0.05)
+        self.assertEqual(speaker.did, [])               # told to finish before the last piece is taken, it might drop that
+        speaker.take()
+        t.join(0.05)
+        self.assertEqual((t.is_alive(), speaker.did), (True, ["finish"]))       # taken, and not yet heard
+        speaker.on = False
         t.join(2)
-        self.assertEqual((t.is_alive(), stream.closed), (False, True))
+        self.assertEqual((t.is_alive(), speaker.heard, speaker.did), (False, sound, ["finish", "close"]))
 
     def test_stopping_in_the_middle(self):
         p, other = audio.play(1000), audio.play(1000)
@@ -426,10 +450,42 @@ class SoundTest(unittest.TestCase):
         p.kill()
         t.join(0.2)
         self.assertIsInstance(out[0], BrokenPipeError)
-        self.assertEqual(self.sd.streams[0].fetch(10), (bytes(10), "CallbackAbort"))
+        start = time.monotonic()
         p.wait()
+        p.wait()
+        self.assertLess(time.monotonic() - start, 0.05)
+        self.assertEqual(Speaker.all[0].did, ["close"])         # once, and at once
+        with self.assertRaises(BrokenPipeError):
+            p.stdin.write(b"ab")
         other.stdin.write(b"ab")
-        self.assertEqual(self.sd.streams[1].fetch(2), (b"ab", None))
+        self.assertEqual(Speaker.all[1].pieces, [b"ab"])
+
+    def test_stopping_while_the_end_is_heard(self):
+        p = audio.play(1000)
+        p.stdin.write(b"ab")
+        p.stdin.close()
+        Speaker.all[0].take()
+        t, out = self.later(p.wait)
+        t.join(0.05)
+        self.assertTrue(t.is_alive())
+        p.kill()
+        t.join(0.05)
+        self.assertEqual((t.is_alive(), Speaker.all[0].did), (False, ["finish", "close"]))
+
+    def test_a_player_that_waits_for_sound_is_not_stuck(self):
+        p = audio.play(1000)
+        time.sleep(0.4)
+        p.stdin.write(b"ab")
+        p.stdin.write(b"cd")
+        self.assertEqual(Speaker.all[0].pieces, [b"ab", b"cd"])
+
+    def test_a_speaker_that_fails_in_the_middle(self):
+        p = audio.play(1000)
+        Speaker.all[0].put = lambda sound: (_ for _ in ()).throw(OSError("gone"))
+        with self.assertRaises(BrokenPipeError):        # what every user of a player expects
+            p.stdin.write(b"ab")
+        p.wait()
+        self.assertEqual(Speaker.all[0].did, ["close"])
 
     def test_a_speaker_that_goes_away_holds_nothing_up(self):
         p = audio.play(1000)
@@ -441,7 +497,7 @@ class SoundTest(unittest.TestCase):
         self.assertFalse(t.is_alive())
 
     def test_no_speaker_is_silence_and_not_a_crash(self):
-        self.sd.fails = "no device"
+        Speaker.fails = "no device"
         p = audio.play(1000)
         with self.assertRaises(BrokenPipeError):
             p.stdin.write(b"ab")
@@ -449,16 +505,32 @@ class SoundTest(unittest.TestCase):
         p.wait()
 
     def test_new_devices_are_looked_for_when_nothing_is_open(self):
-        first = audio.play(1000)
+        first = audio.record("Desk Mic", 1, 16000)
         self.assertEqual(self.sd.looked, 1)
-        second = audio.play(1000)                       # looking again would end the first
+        second = audio.record("Desk Mic", 1, 16000)     # looking again would end the first
         self.assertEqual(self.sd.looked, 1)
-        for p, stream in ((first, self.sd.streams[0]), (second, self.sd.streams[1])):
-            p.kill()
-            stream.fetch(2)
-            p.wait()
-        audio.play(1000)
+        for rec in (first, second):
+            rec.kill()
+            rec.wait()
+        audio.record("Desk Mic", 1, 16000)
         self.assertEqual(self.sd.looked, 2)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("PEREGRINE_LIVE"), "plays silence on this Mac's speaker")
+    def test_the_real_speaker(self):
+        coreaudio.Queue, audio.STUCK = self.real, 3
+        start, p = time.monotonic(), audio.play(24000)
+        p.stdin.write(bytes(48000))
+        p.stdin.close()
+        p.wait()
+        self.assertTrue(1 <= time.monotonic() - start < 1.6, time.monotonic() - start)
+        p = audio.play(24000)
+        t, out = self.later(p.stdin.write, bytes(480000))
+        time.sleep(0.3)
+        start = time.monotonic()
+        p.kill()
+        p.wait()
+        self.assertLess(time.monotonic() - start, 0.2)
+
 
 
 class SpeechSetupTest(unittest.TestCase):
