@@ -797,7 +797,8 @@ class ScreenTest(unittest.TestCase):
         self.assertTrue(self.screen.connected)
         self.assertEqual(self.size(self.screen.jpeg), (1536, 992))
         self.assertIsInstance(self.screen.jpeg, bytes)
-        self.assertEqual(self.screen.place(), {"origin": (0, 0), "size": (2056, 1329), "frame": (1536, 992)})
+        self.assertEqual(self.screen.place(), {"origin": (0, 0), "size": (2056, 1329), "frame": (1536, 992),
+                                               "stream": ((0, 0), (2056, 1329))})
         self.screen.open()
         self.assertEqual(len(Eye.made), 1)          # nothing if already done
         self.screen.close()
