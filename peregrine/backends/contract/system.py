@@ -29,6 +29,11 @@ def log_of(pid):
     """The file the program writes its output or errors to, or ""."""
 
 
+def records(since, until):
+    """What the system itself recorded between two times (time.time()) about Peregrine and what it works through,
+    such as the screen sharing: {name: text}, a name being one word such as "peregrine". {} if it keeps none."""
+
+
 class Holds:
     """Follows programs to their end. A key is "pid start", as processes() gives them."""
 
