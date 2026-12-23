@@ -445,10 +445,13 @@ class SpeechSetupTest(unittest.TestCase):
             return {"segments": [{"text": " Hello.", "no_speech_prob": 0.2, "start": 0}]}
         module.ModelHolder, module.transcribe, package.transcribe, package.__path__ = ModelHolder, transcribe, transcribe, []
         mlx.core, mlx.__path__, core.float16 = core, [], "half"
+        limits = []
+        core.set_cache_limit = limits.append
         for m in (package, module, mlx, core):
             self.addCleanup(sys.modules.pop, m.__name__, None)
             sys.modules[m.__name__] = m
         hear = audio.stt_load("big", "metal", "float16")
+        self.assertEqual(limits, [256 << 20])           # else it grows by the sentence
         self.assertEqual(loaded, [("big", "half")])     # already, so that a failure leads to the next model
         self.assertEqual(hear("sound"), [(" Hello.", 0.2)])
         self.assertEqual((asked[0][0], asked[0][1]["path_or_hf_repo"], asked[0][1]["language"]), ("sound", "big", "en"))

@@ -182,6 +182,7 @@ def stt_load(name, device, kind):
         return whisper.load(name, device, kind)
     import mlx.core
     whole = importlib.import_module("mlx_whisper.transcribe")       # the package has a function of the same name in its place
+    mlx.core.set_cache_limit(256 << 20)     # it keeps the memory it has used for the next time, without end
     whole.ModelHolder.get_model(name, getattr(mlx.core, kind))     # now, so that a failure is seen here
 
     def hear(sound):
