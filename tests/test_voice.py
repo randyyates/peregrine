@@ -2,7 +2,7 @@ import os, subprocess, sys, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine.app import parse_setting
 from peregrine import actions
-from peregrine.voice import LAG, PREROLL, TAIL, WAKE, Interruption, Voice, is_echo, murmur, phantom, stops, strip_echo, switch, without_echo
+from peregrine.voice import LAG, PREROLL, TAIL, WAKE, Interruption, Voice, events, is_echo, murmur, phantom, stops, strip_echo, switch, without_echo
 
 SAID = "Firefox is open on the results page for peregrine falcons."
 
@@ -182,6 +182,33 @@ class VoiceTest(unittest.TestCase):
                 self.skipTest("this Python has no numpy; the workers' own Python does")
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn("fake" if worker == "stt_worker" else "CPUExecutionProvider", out.stdout)
+
+    def test_events_from_two_threads_stay_whole_lines(self):
+        """The speech worker answered "wait" on one thread as it said "ready" on another, and the two came on one line:
+        the app stopped reading it, and speech stayed "loading" until Peregrine was started again."""
+        folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "peregrine")
+        for worker in ("stt_worker", "tts_worker"):
+            code = (f"import sys, threading; sys.path.insert(0, {folder!r}); import {worker} as w\n"
+                    "def burst(ev):\n    for _ in range(3000): w.emit(ev, ms=900)\n"
+                    "ts = [threading.Thread(target=burst, args=(e,)) for e in ('wait', 'ready', 'start')]\n"
+                    "[t.start() for t in ts]; [t.join() for t in ts]")
+            out = subprocess.run([sys.executable, "-u", "-c", code], capture_output=True, text=True, cwd="/",
+                                 env={**os.environ, "PEREGRINE_BACKEND": "fake"})       # -u: as the app starts them
+            if "No module named 'numpy'" in out.stderr:
+                self.skipTest("this Python has no numpy; the workers' own Python does")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            lines = out.stdout.splitlines()
+            self.assertEqual(len(lines), 9000, worker)
+            self.assertEqual([len(events(line)) for line in lines], [1] * 9000, worker)
+            self.assertTrue(all(line.startswith('{"ev": ') and line.endswith("}") for line in lines), worker)
+
+    def test_a_merged_line_still_gives_its_events(self):
+        self.assertEqual(events('{"ev": "ready"}\n'), [{"ev": "ready"}])
+        self.assertEqual(events('{"ev": "wait", "ms": 900}{"ev": "ready"}\n'), [{"ev": "wait", "ms": 900}, {"ev": "ready"}])
+        self.assertEqual(events("\n"), [])
+        self.assertEqual(events('{"ev": "done"} not json\n'), [{"ev": "done"}])      # printed, not raised
+        self.assertEqual(events("[1, 2]\n"), [])
+
 
     def test_the_speech_worker_takes_the_wait(self):
         import sys

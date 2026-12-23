@@ -31,7 +31,7 @@ from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
 from .watcher import Reporter, Watcher
-from .voice import NAME, WAKE, Interruption, Voice, murmur, phantom, stops, switch, without_echo
+from .voice import NAME, WAKE, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -59,7 +59,8 @@ class Speech:
 
     def _read(self, p):
         for line in p.stdout:
-            self.on_event(json.loads(line))
+            for e in events(line):
+                self.on_event(e)
         self.on_event({"ev": "died"})
 
     def listen(self, on):
