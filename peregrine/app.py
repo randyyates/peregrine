@@ -32,7 +32,7 @@ from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
 from .silence import Silence, wish
 from .watcher import Reporter, Watcher
-from .voice import NAME, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
+from .voice import NAME, SAMPLE, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -399,6 +399,32 @@ def serve(a):
             voice.say(rest, conf["voice_name"], conf["voice_speed"])
             speech.tell("partials")
 
+    def unsaid():
+        """Fall silent: what was left of an answer, without any sample before it, which is nothing that the model said."""
+        if not voice.speaking:
+            return ""
+        voice.stop()
+        rest, answer = voice.rest(), voice.text.removeprefix(SAMPLE).strip()
+        return min(rest, answer, key=len)
+
+    def sample():
+        """Another voice was chosen: let it be heard. What Peregrine is saying goes on in it; otherwise it says a few words."""
+        if aloud() and not voice.hold:
+            voice.say(unsaid() or SAMPLE, conf["voice_name"], conf["voice_speed"])
+            speech.tell("partials")
+
+    def preview(name):
+        """A few words in a voice that is not chosen. What Peregrine is saying waits for them."""
+        if not st["speech"]:
+            return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
+        if silence.on or voice.hold:
+            return
+        rest = unsaid()
+        voice.say(SAMPLE, name, conf["voice_speed"])
+        if rest:
+            voice.say(rest, conf["voice_name"], conf["voice_speed"])
+        speech.tell("partials")
+
     def cut_in(text):
         """The user talks over it: fall silent until they have finished."""
         print(f"the user cut in: {text}", flush=True)
@@ -430,6 +456,8 @@ def serve(a):
             history.on = value
         if name == "voice" and st["speech"]:
             voice.warm() if value else voice.stop()
+        if name == "voice_name":
+            sample()
         if name == "wake" and not st["on"] and st["speech"]:
             speech.listen(value or st["paused"])
         if name == "lock":
@@ -813,7 +841,7 @@ def serve(a):
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
     window = Window(COLORS, run(typed), run(toggle), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
-                    run(scheduler.remove))
+                    run(scheduler.remove), run(preview))
     window.restore(earlier)
     tray = Tray(window, run(toggle), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):

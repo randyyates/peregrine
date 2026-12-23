@@ -1,6 +1,6 @@
 import os, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import keys, paths
 from peregrine.gui import Overlay, Window, on_desktop, region_name, scale_for
@@ -232,6 +232,84 @@ class SilentSettingTest(unittest.TestCase):
         w.set_option("silent", False)
         w.change("listening", "Listening")
         self.assertEqual((w.options["silent"].isChecked(), w.button.text()), (False, "Stop listening"))
+
+
+class VoiceSettingTest(unittest.TestCase):
+    def window(self, **conf):
+        nothing, self.changed, self.heard = (lambda *_: None), [], []
+        return Window(COLORS, nothing, nothing, nothing, self.changed.append, {**keys.DEFAULTS, **conf}, nothing, preview=self.heard.append)
+
+    def chosen(self, w):
+        return [name for name, (radio, _) in w.voices.rows.items() if radio.isChecked()]
+
+    def test_the_list_of_voices(self):
+        w = self.window()
+        self.assertEqual((len(w.voices.rows), self.chosen(w)), (28, ["bm_george"]))
+        self.assertEqual(w.voices.rows["bf_emma"][0].text(), "Emma")
+        texts = [label.text() for label in w.voices.findChildren(QtWidgets.QLabel)]
+        self.assertEqual([t for t in texts if "male" not in t], ["<b>British</b>", "<b>American</b>"])
+        self.assertEqual((texts.count("British, male"), texts.count("American, female")), (4, 11))
+
+    def test_choosing_one(self):
+        w = self.window()
+        w.voices.rows["bf_emma"][0].click()
+        self.assertEqual((self.changed, self.heard, self.chosen(w)), (["voice_name=bf_emma"], [], ["bf_emma"]))
+
+    def test_a_preview_changes_nothing(self):
+        w = self.window()
+        w.voices.rows["af_heart"][1].click()
+        self.assertEqual((self.changed, self.heard, self.chosen(w)), ([], ["af_heart"], ["bm_george"]))
+
+    def test_one_set_elsewhere(self):
+        w = self.window()
+        w.set_option("voice_name", "am_puck")
+        self.assertEqual((self.chosen(w), self.changed), (["am_puck"], []))
+        w.set_option("voice_name", "ff_siwis")                  # not in the list: shown as it is
+        self.assertEqual((self.chosen(w), w.voices.rows["ff_siwis"][0].text()), (["ff_siwis"], "ff_siwis"))
+        self.assertEqual(self.chosen(self.window(voice_name="ff_siwis")), ["ff_siwis"])
+
+
+class SettingsPageTest(unittest.TestCase):
+    def setUp(self):
+        nothing = lambda *_: None
+        self.w = Window(COLORS, nothing, nothing, nothing, nothing, dict(keys.DEFAULTS), nothing)
+        self.addCleanup(self.w.hide)
+        self.w.show()
+        app.processEvents()
+
+    def seen(self, kind):
+        return [x for x in self.w.findChildren(kind) if x.isVisible()]
+
+    def test_the_main_window_has_only_the_conversation(self):
+        self.assertEqual({b.accessibleName() or b.text() for b in self.seen(QtWidgets.QAbstractButton)}, {"Listen", "Settings"})
+        self.assertEqual((self.seen(QtWidgets.QComboBox), self.seen(QtWidgets.QSpinBox)), ([], []))
+        self.assertTrue(self.w.chat.isVisible() and self.w.box.isVisible() and self.w.status.isVisible())
+
+    def test_there_and_back(self):
+        for back in (self.w.back.click, lambda: app.sendEvent(self.w, QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_Escape, QtCore.Qt.NoModifier))):
+            self.w.gear.click()
+            app.processEvents()
+            self.assertFalse(self.w.chat.isVisible())
+            self.assertTrue(all(o.isVisible() for o in self.w.options.values()) and self.w.model.isVisible() and self.w.forget.isVisible())
+            back()
+            app.processEvents()
+            self.assertTrue(self.w.chat.isVisible())
+        self.w.gear.click()
+        self.w.close()
+        self.w.bring_up()                                       # opened again: the conversation
+        self.assertTrue(self.w.chat.isVisible())
+
+    def test_what_it_watches_and_has_scheduled(self):
+        self.w.gear.click()
+        app.processEvents()
+        self.assertFalse(self.w.busy.isVisible())
+        self.w.watching(["Claude"])
+        self.assertTrue(self.w.busy.isVisible())
+        self.w.watching([])
+        self.w.scheduled([("1", "Every day: tidy up")])
+        self.assertTrue(self.w.busy.isVisible())
+        self.w.scheduled([])
+        self.assertFalse(self.w.busy.isVisible())
 
 
 class BadgeTest(unittest.TestCase):

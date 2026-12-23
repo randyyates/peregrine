@@ -202,6 +202,19 @@ class VoiceTest(unittest.TestCase):
             self.assertEqual([len(events(line)) for line in lines], [1] * 9000, worker)
             self.assertTrue(all(line.startswith('{"ev": ') and line.endswith("}") for line in lines), worker)
 
+    def test_the_end_of_what_was_stopped_is_not_the_end_of_what_came_next(self):
+        heard, sent = [], []
+        v = Voice(heard.append)
+        v._start, v._send = lambda: None, sent.append
+        v.say("One.", "bm_george", 1)
+        v.stop()
+        v.say("Two.", "bm_george", 1)
+        numbers = [o["n"] for o in sent if "say" in o]
+        v._event({"ev": "done", "n": numbers[0]})
+        self.assertEqual((v.speaking, heard), (True, []))
+        v._event({"ev": "done", "n": numbers[1]})
+        self.assertEqual((v.speaking, len(heard)), (False, 1))
+
     def test_a_merged_line_still_gives_its_events(self):
         self.assertEqual(events('{"ev": "ready"}\n'), [{"ev": "ready"}])
         self.assertEqual(events('{"ev": "wait", "ms": 900}{"ev": "ready"}\n'), [{"ev": "wait", "ms": 900}, {"ev": "ready"}])
