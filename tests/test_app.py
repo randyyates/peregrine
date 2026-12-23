@@ -42,6 +42,54 @@ class SourceTest(unittest.TestCase):
                 self.assertNotIn(word, source, name)
 
 
+    def test_the_shortcut_is_the_backends(self):
+        for name in ("app", "gui"):
+            with open(os.path.join(ROOT, "peregrine", name + ".py")) as f:
+                self.assertNotIn("Meta+Space", f.read(), name)
+
+
+class NoSpeechTest(unittest.TestCase):
+    def tell(self, e):
+        shown, quietly = [], []
+        app.no_speech(e, lambda *a: shown.append(a), lambda *a: quietly.append(a))
+        return shown, quietly
+
+    def test_a_system_without_speech_is_no_error(self):
+        """Told in the window only: a status would end the request that the terminal is following."""
+        self.assertEqual(self.tell(backends.Missing("Speech does not work here yet")), ([], [("idle", "Speech does not work here yet")]))
+
+    def test_a_failed_setup_says_what_to_do(self):
+        self.assertEqual(self.tell(RuntimeError("Setting up speech failed: x")),
+                         ([("error", "Setting up speech failed: x. Then start Peregrine again, or run: peregrine --setup")], []))
+
+
+class ReportTest(unittest.TestCase):
+    def test_no_listening_for_an_answer_without_speech(self):
+        """It would put "speech does not work" in the place of the report."""
+        with open(os.path.join(ROOT, "peregrine", "app.py")) as f:
+            tick = f.read().split("    def tick():")[1].split("timer = ")[0]
+        self.assertRegex(tick, r'elif st\["speech"\] and not st\["paused"\]:.*\n\s+run\(listen\)\(True, True\)')
+
+
+class EarlyTest(unittest.TestCase):
+    def test_a_request_that_comes_while_it_starts_waits_for_it(self):
+        ready, got = threading.Event(), []
+        ask = app.when(ready, got.append)
+        t = threading.Thread(target=ask, args=("open Safari",))
+        t.start()
+        t.join(0.1)
+        self.assertEqual((got, t.is_alive()), ([], True))
+        ready.set()
+        t.join(2)
+        self.assertEqual(got, ["open Safari"])
+
+    def test_every_handler_waits(self):
+        with open(os.path.join(ROOT, "peregrine", "app.py")) as f:
+            made = f.read().split("desktop = desk.Desktop({")[1].split("})")[0]
+        for name in ("Ask", "Toggle", "Use", "Set", "Stop", "ClearHistory", "takeover"):
+            self.assertRegex(made, f'"{name}": later\\(')
+
+
 class StartTest(unittest.TestCase):
     def test_the_backend_makes_the_application_before_qt_is_loaded(self):
         """Linux must set a variable before PySide6 is imported: so the backend goes first, and imports it itself."""

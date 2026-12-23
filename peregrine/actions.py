@@ -184,7 +184,7 @@ def chord(spec):
 
 def risky(verb, args):
     return (verb == "type" and bool(RISKY.search(args[0] + " "))) or \
-           (verb == "press" and {"shift", "delete"} <= set(chord(args[0])))
+           (verb == "press" and any(keys <= set(chord(args[0])) for keys in contract.RISKY_KEYS))
 
 
 WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}

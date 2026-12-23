@@ -211,7 +211,7 @@ class BuildTest(Base):
         with self.assertRaisesRegex(ValueError, "several"):
             b.find("twinmark", False)
         with self.assertRaisesRegex(ValueError, "no running"):
-            b.find("no such " + "thing", False)
+            b.find(f"gone{os.getpid()}mark", False)     # everyday words are in some command line or other
         self.assertEqual(b.find("twinmark two", False)["state"], "running")
         with self.assertRaises(ValueError):
             b.find("", False)

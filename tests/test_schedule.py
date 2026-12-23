@@ -198,6 +198,16 @@ class SchedulerTest(unittest.TestCase):
         self.s.remove(task["id"])
         self.assertEqual(len(self.s.entries()), 1)
 
+    def test_an_id_of_digits_only_is_still_an_id(self):
+        """The window cancels by id, and about one random id in 43 has no letter in it."""
+        for n in (1, 2, 3):
+            self.s.add(f"in {n}h", f"task {n}")
+        self.s.list[1]["id"] = "00000001"   # as a number, it would be the first task
+        self.assertEqual(self.s.remove("00000001"), 1)
+        self.assertEqual([t["text"] for t in self.s.list], ["task 1", "task 3"])
+        self.assertEqual(self.s.remove("2"), 1)             # a spoken number is still a place in the list
+        self.assertEqual([t["text"] for t in self.s.list], ["task 1"])
+
     def test_limits(self):
         for bad in (("in 1m", " "), ("in 1m", "x" * 2001), ("whenever", "x")):
             with self.assertRaises(ValueError):
