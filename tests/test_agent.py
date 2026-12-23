@@ -421,7 +421,7 @@ class ActionsTest(unittest.TestCase):
         self.assertTrue(actions.risky("press", ["shift+del"]))
         self.assertTrue(actions.risky("press", ["Shift+Delete"]))
         self.assertFalse(actions.risky("press", ["shift+d"]))
-        for keys in ("cmd+shift+backspace", "Cmd+Alt+Backspace"):      # a Mac: empty the Trash, delete without it
+        for keys in ("cmd+shift+backspace", "Cmd+Alt+Backspace", "cmd+alt+delete"):      # a Mac: empty the Trash, delete without it
             self.assertTrue(actions.risky("press", [keys]), keys)
         for keys in ("cmd+backspace", "delete", "backspace", "shift+backspace"):
             self.assertFalse(actions.risky("press", [keys]), keys)

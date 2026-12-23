@@ -7,6 +7,8 @@ from ..contract import LINK_METHODS
 
 PATH = os.path.expanduser("~/.local/state/peregrine/link.sock")
 TEXT = LINK_METHODS[:3]                     # these take one text, the others nothing
+PATIENCE = 5                                # seconds for the other side to say what it wants
+MOST = 1 << 20                              # bytes in that
 SLOW = 0.2                                  # seconds that a follower may keep us waiting before it is dropped
 
 
@@ -48,12 +50,14 @@ class Server:
     def _serve(self, s):
         try:
             with s.makefile("rb") as f:
+                s.settimeout(PATIENCE)
                 try:
-                    message = json.loads(f.readline())
+                    message = json.loads(f.readline(MOST))
                     follow = isinstance(message, dict) and message.get("follow") is True
                     name, args = (None, []) if follow else self._call(message)
-                except (ValueError, KeyError, TypeError) as e:
+                except (ValueError, KeyError, TypeError, TimeoutError) as e:
                     return s.sendall(line({"error": f"not understood: {e}"}))
+                s.settimeout(None)
                 if follow:
                     with self.lock:         # no status may come before the answer
                         # For sending only: it may well say nothing for minutes.
@@ -157,7 +161,11 @@ class Client:
             self._ask(s, f, {"follow": True})
             s.settimeout(None)              # it may think for a long time
             begin()
-            for got in f:
-                if on_status(*json.loads(got)["status"]):
+            while True:
+                try:
+                    got = json.loads(f.readline())["status"]
+                except (ValueError, OSError):       # the end, perhaps in the middle of a line
+                    break
+                if on_status(*got):
                     return
         on_gone()

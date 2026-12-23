@@ -754,7 +754,7 @@ def serve(a):
             st["reply"] = False
             if st["on"]:
                 st["heard"] = max(st["heard"], now - SLEEP_AFTER + REPLY_WITHIN)
-            elif not st["paused"]:          # resting: it hears when it is called anyway
+            elif st["speech"] and not st["paused"]:     # resting: it hears when it is called anyway
                 run(listen)(True, True)
         if st["brief"] and not st["ready"]:
             st["heard"] = now               # speech recognition is still loading

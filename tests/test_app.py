@@ -63,6 +63,14 @@ class NoSpeechTest(unittest.TestCase):
                          ([("error", "Setting up speech failed: x. Then start Peregrine again, or run: peregrine --setup")], []))
 
 
+class ReportTest(unittest.TestCase):
+    def test_no_listening_for_an_answer_without_speech(self):
+        """It would put "speech does not work" in the place of the report."""
+        with open(os.path.join(ROOT, "peregrine", "app.py")) as f:
+            tick = f.read().split("    def tick():")[1].split("timer = ")[0]
+        self.assertRegex(tick, r'elif st\["speech"\] and not st\["paused"\]:.*\n\s+run\(listen\)\(True, True\)')
+
+
 class EarlyTest(unittest.TestCase):
     def test_a_request_that_comes_while_it_starts_waits_for_it(self):
         ready, got = threading.Event(), []

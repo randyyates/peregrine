@@ -96,6 +96,31 @@ class LinkTest(LinkChecks, unittest.TestCase):
         self.wait(lambda: self.heard)
         self.assertEqual(self.heard, [("Ask", "ça\nva ✓")])
 
+    def test_one_that_says_nothing_is_hung_up_on(self):
+        self.addCleanup(setattr, link, "PATIENCE", link.PATIENCE)
+        link.PATIENCE = 0.1
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(2)
+            s.connect(self.path)
+            self.assertIn(b"error", s.recv(200))
+            self.assertEqual(s.recv(200), b"")
+
+    def test_a_crash_in_the_middle_of_a_line_is_a_quit(self):
+        self.desktop.close()
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(self.path)
+            s.listen()
+            def serve():
+                c, _ = s.accept()
+                c.recv(100)
+                c.sendall(b'{"ok": true}\n{"status": ["thin')
+                c.close()
+            threading.Thread(target=serve, daemon=True).start()
+            gone, seen = [], []
+            self.Link().follow(lambda *a: seen.append(a), lambda: gone.append(1), lambda: None)
+        self.assertEqual((gone, seen), ([1], []))
+
     def test_a_handler_that_fails_does_not_stop_the_link(self):
         def fail():
             raise ValueError("broken")
@@ -172,7 +197,7 @@ class KeychainTest(unittest.TestCase):
         self.assertIn("sk-a b\"c".encode().hex(), told)
 
     def test_what_would_not_come_back_as_it_was_is_refused(self):
-        for key in ("é", "a\nb", "tab\t"):
+        for key in ("é", "a\nb", "tab\t", "x" * 1001):       # security cuts off a long line
             with self.assertRaises(ValueError):
                 system.secret_set("openai", key)
         for vendor in ("x y", "a;b", ""):
@@ -326,6 +351,16 @@ class InputTest(unittest.TestCase):
                 piece = Quartz.CGEventKeyboardGetUnicodeString(e, 100, None, None)[1]
                 self.assertLessEqual(len(piece.encode("utf-16-le")) // 2, 20)       # more is cut off
 
+    def test_every_key_is_the_one_macos_has_there(self):
+        def letter(name):
+            e = Quartz.CGEventCreateKeyboardEvent(None, keys.NAMED[name], True)
+            Quartz.CGEventSetFlags(e, 0)
+            return Quartz.CGEventKeyboardGetUnicodeString(e, 10, None, None)[1]
+        if [letter(n) for n in "aqzy"] != list("aqzy"):
+            self.skipTest("another keyboard layout")
+        single = [n for n in contract.KEY_NAMES if len(n) == 1]
+        self.assertEqual({n: letter(n) for n in single}, {n: n for n in single})
+
     def test_text_carries_no_modifiers(self):
         self.run_("type", "Ab")
         self.assertTrue(all(mods == set() for _, _, mods in self.keys()))
@@ -426,6 +461,56 @@ class ScreenTest(unittest.TestCase):
     def test_the_size_of_the_pictures(self):
         for size, want in (((2056, 1329), (1536, 992)), ((1920, 1080), (1536, 864)), ((1080, 1920), (864, 1536)), ((1280, 800), (1280, 800))):
             self.assertEqual(screen.fit(size), want)
+
+    def test_a_stream_gone_quiet_is_started_anew(self):
+        """A display that slept may leave a stream that never says so, with an old picture."""
+        self.screen.open()
+        self.screen.heard -= screen.QUIET + 1
+        self.screen.open()
+        self.assertEqual([e.open for e in Eye.made], [False, True])
+        self.screen.heard -= screen.QUIET - 1
+        self.screen.open()
+        self.assertEqual(len(Eye.made), 2)
+
+    def test_a_stream_that_could_not_start_sends_nothing_any_more(self):
+        def late(size, on_picture, on_end):
+            Eye(size, lambda *a: None, on_end).picture = on_picture
+            raise RuntimeError("macOS did not answer")
+        screen.Stream = late
+        with self.assertRaisesRegex(RuntimeError, "did not answer"):
+            self.screen.open()
+        Eye.made[0].picture(self.image(8, 8), 10 ** 6)
+        self.assertEqual((self.screen.jpeg, self.screen.connected), (None, False))
+
+    def test_quitting_does_not_wait_for_a_permission(self):
+        waiting, go = threading.Event(), threading.Event()
+        def slow(*args):
+            waiting.set()
+            go.wait(5)
+            return Eye(*args)
+        screen.Stream, failed = slow, []
+        def opening():
+            try:
+                self.screen.open()
+            except RuntimeError as e:
+                failed.append(e)
+        t = threading.Thread(target=opening)
+        t.start()
+        waiting.wait(2)
+        start = time.monotonic()
+        self.screen.close()
+        self.assertLess(time.monotonic() - start, 1)
+        go.set()
+        t.join(2)
+        self.assertEqual((len(failed), self.screen.connected, Eye.made[0].open), (1, False, False))
+
+    def test_a_recording_when_the_screen_has_gone(self):
+        self.screen.open()
+        Eye.first = None
+        Eye.made[0].end("asleep")
+        with self.assertRaisesRegex(RuntimeError, "no longer shared"):
+            self.screen.watch(0.1, None, lambda: False)
+        self.assertFalse(any(e.open for e in Eye.made[1:]))
 
     def test_opening(self):
         self.assertFalse(self.screen.connected)
@@ -540,6 +625,37 @@ class ScreenTest(unittest.TestCase):
         here = {"CLIP": 12, "seconds": 4}
         exec("if True:\n" + lines, here)
         self.assertEqual(screen.times(4), here["times"])
+
+
+@unittest.skipUnless(Quartz, "needs PyObjC")
+class StreamTest(unittest.TestCase):
+    """The real Stream's parts, without sharing the screen."""
+    def test_a_late_answer_is_dealt_with(self):
+        handlers, late = [], []
+        with self.assertRaisesRegex(RuntimeError, "did not answer"):
+            screen.answer(handlers.append, "share the screen", 0.05, lambda: late.append(1))
+        self.assertEqual(late, [])
+        self.assertIsNone(handlers[0](None))
+        self.assertEqual(late, [1])
+
+    def test_an_answer_in_time(self):
+        late = []
+        self.assertEqual(screen.answer(lambda h: h("content", None), "x", 1, lambda: late.append(1)), "content")
+        self.assertEqual(late, [])
+
+    def test_a_stopped_stream_is_let_go(self):
+        """Python cannot see the circle through the Objective-C object, and each holds a picture of 44 MB."""
+        import gc, weakref
+        class Capture:
+            def stopCaptureWithCompletionHandler_(self, handler):
+                handler(None)
+        s = screen.Stream.__new__(screen.Stream)
+        s.output, s.stream = screen.Output.alloc().initWithStream_(s), Capture()
+        gone = weakref.ref(s)
+        s.stop()
+        del s
+        gc.collect()
+        self.assertIsNone(gone())
 
 
 @unittest.skipUnless(Quartz, "needs PyObjC")
@@ -690,9 +806,8 @@ class WholeDesktopTest(unittest.TestCase):
 @unittest.skipUnless(Quartz, "needs PyObjC")
 class WindowsTest(unittest.TestCase):
     def test_the_pill_is_below_the_camera(self):
-        self.assertEqual(windows.pill_top(10, 39), 49)
-        self.assertEqual(windows.pill_top(10, 0), 10)
-        self.assertEqual(windows.pill_top(200, 39), 200)
+        for y, menu, camera, want in ((10, 39, 38, 49), (10, 0, 38, 48), (10, 24, 0, 34), (10, 0, 0, 10), (200, 39, 38, 200)):
+            self.assertEqual(windows.pill_top(y, menu, camera), want)
 
 
 if __name__ == "__main__":

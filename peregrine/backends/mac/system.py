@@ -46,8 +46,9 @@ def secret_set(vendor, key):
         if code not in (0, NOT_THERE):
             raise RuntimeError(f"could not remove the key from the keychain: {said}")
         return
-    if not (key.isascii() and key.isprintable()):       # security would give it back as hexadecimal
-        raise ValueError("an API key has only plain letters, digits and signs")
+    if not (key.isascii() and key.isprintable() and len(key) <= 1000):
+        # security would give it back as hexadecimal, or cut it off
+        raise ValueError("an API key has only plain letters, digits and signs, 1000 at most")
     # Told on its standard input: every program of the user's can read a command line.
     code, said = security(["-i"], f"add-generic-password -U {' '.join(item)} -X {key.encode().hex()}\n")
     if code or security(["find-generic-password", *item])[0]:

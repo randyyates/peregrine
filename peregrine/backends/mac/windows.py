@@ -22,9 +22,9 @@ def application():
     return app
 
 
-def pill_top(y, usable):
-    """Where the pill goes: below the menu bar, which on many Macs is beside the camera."""
-    return max(y, usable + 10)
+def pill_top(y, menu, camera):
+    """Where the pill goes: below the menu bar, and below the camera even if the menu bar hides itself."""
+    return max(y, max(menu, camera) + 10)
 
 
 class Prepare(QtCore.QObject):
@@ -40,9 +40,9 @@ class Prepare(QtCore.QObject):
         if kind == QtCore.QEvent.Show:
             objc.objc_object(c_void_p=int(widget.winId())).window().setCollectionBehavior_(EVERYWHERE)
         if self.kind == "pill" and kind in (QtCore.QEvent.Show, QtCore.QEvent.Move):
-            y = pill_top(widget.y(), widget.screen().availableGeometry().top())
+            y = pill_top(widget.y(), widget.screen().availableGeometry().top(), AppKit.NSScreen.screens()[0].safeAreaInsets().top)
             if y != widget.y():
-                widget.move(widget.x(), y)
+                widget.move(widget.x(), round(y))
         return False
 
 

@@ -10,6 +10,8 @@ CLIP, CLIP_EDGE = 12, 768                   # pictures in a recording, and their
 RATE, QUALITY = 20, 0.75                    # frames a second at most, and their JPEG quality
 SMALL = 2000                                # changed pixels that do not count as a change: a blinking cursor
 FIRST = 5                                   # seconds to wait for the first picture
+PERMIT = 30                                 # seconds for the user to answer, if macOS asks them again
+QUIET = 3                                   # seconds without a word from the stream after which it may be dead
 PANES = {"screen": ("Screen & System Audio Recording", "Privacy_ScreenCapture", "see the screen"),
          "input": ("Accessibility", "Privacy_Accessibility", "use the mouse and keyboard")}
 CONTEXT = Quartz.CIContext.contextWithOptions_(None)
@@ -52,16 +54,22 @@ def jpeg(image, quality=QUALITY):
         image, SPACE, {Quartz.kCGImageDestinationLossyCompressionQuality: quality}))
 
 
-def answer(ask, what):
-    """Wait for the one answer that ask(handler) gets, or raise RuntimeError."""
-    done, box = threading.Event(), []
+def answer(ask, what, wait=FIRST, late=lambda: None):
+    """Wait for the one answer that ask(handler) gets, or raise RuntimeError. late(): called if it comes after that."""
+    done, box, lock, given_up = threading.Event(), [], threading.Lock(), []
 
     def handler(*got):                      # must return nothing: PyObjC ends the program otherwise
-        box.extend(got)
-        done.set()
+        with lock:
+            box.extend(got)
+            done.set()
+        if given_up:
+            late()
     ask(handler)
-    if not done.wait(FIRST):
-        raise RuntimeError(f"macOS did not answer when asked to {what}")
+    done.wait(wait)
+    with lock:
+        if not done.is_set():
+            given_up.append(True)
+            raise RuntimeError(f"macOS did not answer when asked to {what}")
     if box[-1] is not None:
         raise RuntimeError(f"macOS did not {what}: {box[-1].localizedDescription()}")
     return box[0]
@@ -75,20 +83,28 @@ class Output(NSObject):
         return self
 
     def stream_didOutputSampleBuffer_ofType_(self, _, buf, kind):
+        stream = self.stream
+        if stream is None:
+            return                          # stopped
         with objc.autorelease_pool():
             info = CoreMedia.CMSampleBufferGetSampleAttachmentsArray(buf, False)
-            if not info or info[0].get(SC.SCStreamFrameInfoStatus) != SC.SCFrameStatusComplete:
-                return                      # nothing new on the screen
+            status = info[0].get(SC.SCStreamFrameInfoStatus) if info else None
+            if status == SC.SCFrameStatusIdle:
+                stream.on_picture(None, 0)  # nothing new on the screen
+            if status != SC.SCFrameStatusComplete:
+                return
             changed = sum(r["Width"] * r["Height"] for r in info[0].get(SC.SCStreamFrameInfoDirtyRects) or [])
-            self.stream.on_picture(Quartz.CIImage.imageWithCVPixelBuffer_(CoreMedia.CMSampleBufferGetImageBuffer(buf)), changed)
+            stream.on_picture(Quartz.CIImage.imageWithCVPixelBuffer_(CoreMedia.CMSampleBufferGetImageBuffer(buf)), changed)
 
     def stream_didStopWithError_(self, _, error):
-        self.stream.on_end(str(error.localizedDescription()) if error else "")
+        stream = self.stream
+        if stream is not None:
+            stream.on_end(str(error.localizedDescription()) if error else "")
 
 
 class Stream:
-    """The main display as a stream of pictures of this size. on_picture(CIImage, how many pixels changed); on_end(why)
-    if it ends by itself."""
+    """The main display as a stream of pictures of this size. on_picture(CIImage, how many pixels changed), with
+    None for a sign of life when nothing did; on_end(why) if it ends by itself."""
     def __init__(self, size, on_picture, on_end):
         self.on_picture, self.on_end = on_picture, on_end
         content = answer(SC.SCShareableContent.getShareableContentWithCompletionHandler_, "show its displays")
@@ -107,18 +123,25 @@ class Stream:
         ok, error = self.stream.addStreamOutput_type_sampleHandlerQueue_error_(self.output, SC.SCStreamOutputTypeScreen, None, None)
         if not ok:
             raise RuntimeError(f"macOS did not share the screen: {error.localizedDescription()}")
-        answer(self.stream.startCaptureWithCompletionHandler_, "share the screen")
+        try:
+            answer(self.stream.startCaptureWithCompletionHandler_, "share the screen", PERMIT, self.stop)
+        except RuntimeError:
+            self.stop()
+            raise
 
     def stop(self):
         def stopped(_):
             pass
         self.stream.stopCaptureWithCompletionHandler_(stopped)
+        self.output.stream = None           # Python does not see this circle, and it would keep the last picture
 
 
 class Screen:
+    """opening: held while a stream is started or stopped, which may take long. lock: for what the stream's own threads
+    change too, never held for long. turn: which stream is the present one; what others still send is ignored."""
     def __init__(self):
-        self.lock, self.stream, self.turn = threading.RLock(), None, 0      # turn: which stream is the present one
-        self.jpeg, self.frame_at = None, 0.0
+        self.opening, self.lock, self.stream, self.turn = threading.Lock(), threading.Lock(), None, 0
+        self.jpeg, self.frame_at, self.heard = None, 0.0, 0.0       # heard: when the stream last gave a sign of life
         self.origin, self.size, self.pixels, self.frame_size = (0, 0), (0, 0), (0, 0), (0, 0)
         self.asked = set()                  # permissions whose settings were opened
 
@@ -137,48 +160,66 @@ class Screen:
                            "start Peregrine from, such as Terminal. Then quit that app and start Peregrine again")
 
     def open(self):
-        with self.lock:
-            if self.stream:
+        with self.opening:
+            if self.stream and time.monotonic() - self.heard < QUIET:
                 return
+            self._drop()                    # if there is one, its display may have slept without a word
             self.need("screen")
             self.need("input")
+            with self.lock:
+                self.turn += 1
+                turn, self.jpeg = self.turn, None
             self.origin, self.size, self.pixels = display()
-            self.frame_size, self.jpeg = fit(self.size), None
-            self.turn += 1
-            turn = self.turn
-            stream = Stream(self.frame_size, lambda *a: self._picture(turn, *a), lambda why: self._ended(turn, why))
-            end = time.monotonic() + FIRST
-            while self.jpeg is None:
-                if time.monotonic() > end or self.turn != turn:
-                    self.turn += 1
+            self.frame_size = fit(self.size)
+            stream = None
+            try:
+                stream = Stream(self.frame_size, lambda *a: self._picture(turn, *a), lambda why: self._ended(turn, why))
+                end = time.monotonic() + FIRST
+                while self.jpeg is None and self.turn == turn and time.monotonic() < end:
+                    time.sleep(0.01)
+                with self.lock:
+                    if self.jpeg is None or self.turn != turn:
+                        raise RuntimeError("no picture arrived from the screen")
+                    self.stream = stream
+            except BaseException:
+                self._drop()
+                if stream:
                     stream.stop()
-                    raise RuntimeError("no picture arrived from the screen")
-                time.sleep(0.01)
-            self.stream = stream
+                raise
 
     def _picture(self, turn, image, changed):
         if turn != self.turn:
             return
+        self.heard = time.monotonic()
+        if image is None:
+            return
         picture = jpeg(image)
-        if turn != self.turn:
-            return                          # closed meanwhile
-        if self.jpeg is None or changed > SMALL:
-            self.frame_at = time.monotonic()
-        self.jpeg = picture
+        with self.lock:
+            if turn != self.turn:
+                return                      # closed meanwhile
+            if self.jpeg is None or changed > SMALL:
+                self.frame_at = time.monotonic()
+            self.jpeg = picture
 
     def _ended(self, turn, why):
-        """The display went to sleep, or away, or the user stopped it from the menu bar: the next connect() starts anew."""
-        if turn == self.turn:
-            print(f"the screen is no longer shared: {why}", flush=True)
+        """The display went to sleep, or away, or the user stopped it from the menu bar: the next open() starts anew."""
+        with self.lock:
+            if turn != self.turn:
+                return
             self.turn += 1
             self.stream = self.jpeg = None
+        print(f"the screen is no longer shared: {why}", flush=True)
+
+    def _drop(self):
+        with self.lock:
+            stream, self.stream, self.jpeg = self.stream, None, None
+            self.turn += 1
+        if stream:
+            stream.stop()
 
     def close(self):
-        with self.lock:
-            stream, self.stream = self.stream, None
-            self.turn += 1
-            if stream:
-                stream.stop()
+        """An open() that is still waiting, perhaps for the user, finds that its turn is over."""
+        self._drop()
 
     def place(self):
         return {"origin": tuple(self.origin), "size": tuple(self.size), "frame": tuple(self.frame_size)}
@@ -202,7 +243,7 @@ class Screen:
         raw, clip, last = [None], [], None
 
         def picture(image, _):
-            raw[0] = image
+            raw[0] = image or raw[0]
         stream = Stream(self.pixels, picture, lambda why: None)     # at full size, only for now
         try:
             begin = time.monotonic()        # the sign that it is recording shows first
@@ -217,12 +258,16 @@ class Screen:
                         return []
                     time.sleep(0.005)
                 at = time.monotonic() - start
-                now = self._cut(raw[0] or Quartz.CIImage.imageWithData_(self.jpeg), part)
+                whole = raw[0] or (self.jpeg and Quartz.CIImage.imageWithData_(self.jpeg))
+                if not whole:
+                    raise RuntimeError("the screen is no longer shared. Ask again")
+                now = self._cut(whole, part)
                 clip.append((at, None if now == last else now))
                 last = now
             return clip
         finally:
             stream.stop()
+            raw[0] = None                   # 44 MB on a big display
 
     @staticmethod
     def _cut(image, part):
