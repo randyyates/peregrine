@@ -42,6 +42,7 @@ class Agent:
         self.scheduler = None               # tasks it has set itself for later
         self.aside = aside or (lambda text: show("say", text))     # what a scheduled task says: for the window, not aloud
         self.speaking = speaking            # a note on a reply that is being read out, or that the user cut off
+        self.lost = lambda: False           # whether that note is on a reply that was not heard at all
         self.open = None                    # (question, command, time, answer) of the last thing held back and not approved
         self.told, self.missed = "", []     # the last such note given; what was said on both sides without the model
         self.phrases = {} if phrases is None else phrases   # replies to questions, and whether they meant yes
@@ -366,6 +367,9 @@ class Agent:
                     break
                 self.desktop.run(verb, args, cancelled)
             else:
+                if self.lost() and self.speaking() != self.told:        # they still need the reply before this
+                    job.begun, job.text = True, f"{job.text} (done already, do not do it again)"
+                    return self._plan(job, cancelled)
                 self.missed.append(f"The user said: {job.text} (done already)")
                 return self.show("idle", f"{job.text}  ·  {(time.monotonic() - job.start) * 1000:.0f} ms")
         self._plan(job, cancelled)
@@ -381,7 +385,7 @@ class Agent:
                  if approved else "You may not do anything that needs their approval: when you come to it, write confirm for it, "
                  "which ends the task and tells them what is waiting. ") + \
                 f"Finish with a short say on what you did or found; it is passed on to them.]\nThe task: {job.text}"
-        answered = False                    # the user just replied to a question
+        answered = fresh = False            # the user just replied to a question; it was told what they had not heard
         shown, clip = {"say": False}, None
         self.chosen, checks, turn = None, 0, -1             # each request starts on the monitor in use
         while turn < MAX_TURNS - 1:
@@ -473,6 +477,7 @@ class Agent:
 
             note = self.speaking() if turn == 0 or answered else ""
             if note and note != self.told:
+                fresh = True
                 prompt = f"[{note}]\n{prompt}"
             size = self.planner.context() if turn == 0 and hasattr(self.planner, "context") else ""
             if size:
@@ -619,6 +624,8 @@ class Agent:
             if end:
                 if not shown["say"]:
                     self.show("idle", "Not for me" if end[0] == "ignore" else "Done")
+                    if end[0] == "ignore" and fresh and self.lost():
+                        self.show("continue", "")       # nothing has changed: say it after all
                 return
             if not state["did"] and not state["errors"] and (shown["say"] or state.get("drew")):
                 return                      # an answer, a question back, or something pointed out

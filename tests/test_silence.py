@@ -91,7 +91,7 @@ class Speech:
 
 
 class Voice(app.Voice):
-    def _start(self): self.p = True
+    def _start(self): self.p, box["voice"] = True, self
     def _send(self, obj): spoken.append(obj)
 
 
@@ -160,6 +160,34 @@ def play():
     os._exit(0)
 
 """
+UNHEARD = r"""
+def play():
+    until(lambda: "hear" in box and "on" in box and getattr(box.get("d"), "shortcut", None))
+    time.sleep(0.5)
+    out, said = {}, lambda: [o["say"] for o in spoken if "say" in o]
+    model.replies = [['say "The build failed."'], ['say "The build failed."'], ["ignore"], ["done"]]
+    box["d"].shortcut()
+    until(lambda: ("listening", "Listening") in statuses or box.get("open"))
+    box["hear"]({"ev": "ready"})
+    say("How did the build go today?")
+    until(lambda: len(said()) == 1)
+    say("And I would like some lunch.")            # before the voice has begun
+    until(lambda: len(said()) == 2)
+    out["first"] = model.asked[-1]
+    say("Dana, are you coming with us?")            # the same words went unheard again
+    until(lambda: len(said()) == 3)
+    out["second"] = model.asked[-1]
+    n = len(model.asked)
+    box["voice"]._event({"ev": "start", "text": "The build failed.", "secs": 0.1})
+    box["voice"]._event({"ev": "done", "n": box["voice"].n})
+    time.sleep(1)
+    say("Thanks, that is all for today then.")
+    until(lambda: len(model.asked) > n)
+    out["heard"], out["said"] = model.asked[-1], said()
+    sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
+    os._exit(0)
+
+"""
 RUN = r"""
 def guarded():
     try:
@@ -176,6 +204,21 @@ app.serve(types.SimpleNamespace(window=False))
 
 
 class CallTest(unittest.TestCase):
+    def test_a_reply_that_was_never_heard_is_weighed_again(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
+            env.pop("PEREGRINE_VAULT", None)
+            run = subprocess.run([sys.executable, "-c", SETUP + UNHEARD + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+        line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
+        self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
+        out = json.loads(line.split("RESULT ", 1)[1])
+        for turn, words in (("first", "I would like some lunch"), ("second", "Dana, are you coming")):
+            self.assertIn("never heard", out[turn])
+            self.assertIn("The build failed.", out[turn])
+            self.assertIn(words, out[turn])
+        self.assertEqual(out["said"], ["The build failed."] * 3)    # the last time because nobody had spoken to it
+        self.assertNotIn("never heard", out["heard"])
+
     def test_a_call(self):
         """The whole app off screen, with a scripted microphone, voice and model."""
         with tempfile.TemporaryDirectory() as home:

@@ -253,6 +253,8 @@ class Voice:
                 return                      # the end of what was stopped: it has more to say since
             if e["ev"] == "start" and self.speaking:
                 now = time.monotonic()
+                if self.cut and not self.cut[0]:
+                    self.cut = None         # not heard at all: what it says now was written with that in mind
                 self.played = [*self.played[-30:], (now, now + e["secs"], e["text"])]
                 self.marks, self.secs = e.get("marks") or [], e["secs"]
                 self.at = max(self.text.find(e["text"], self.next), self.next)
