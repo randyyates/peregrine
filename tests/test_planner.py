@@ -187,6 +187,40 @@ class PlannerTest(unittest.TestCase):
         p.ask("do it", None, line, stop.is_set)
         self.assertEqual([s["type"] for s in sent], ["user"])
 
+    def test_the_subscription_lists_what_the_model_picker_shows(self):
+        """claude_models asks the claude command as its /model picker does, with no model request: a fake command
+        that answers the control request "initialize"."""
+        import sys, tempfile
+        script = os.path.join(tempfile.mkdtemp(), "claude")
+        with open(script, "w") as f:
+            f.write("import json, sys\n"
+                    "ask = json.loads(sys.stdin.readline())\n"
+                    "assert ask['request']['subtype'] == 'initialize' and '--model' not in sys.argv\n"
+                    "print(json.dumps({'type': 'system', 'subtype': 'hook_started'}))\n"
+                    "print(json.dumps({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': ask['request_id'],"
+                    " 'response': {'models': [{'value': 'default', 'displayName': 'Default (recommended)'},"
+                    " {'value': 'opus', 'displayName': 'Opus 5.6', 'resolvedModel': 'claude-opus-5-6'},"
+                    " {'value': 'claude-opus-5-5', 'displayName': 'Opus 5.5', 'resolvedModel': 'claude-opus-5-5'}]}}}))\n"
+                    "sys.stdout.flush(); sys.stdin.read()\n")
+        got = planner.claude_models((sys.executable, script))
+        self.assertEqual([m["value"] for m in got], ["opus", "claude-opus-5-5"])        # "default" is a second name for one
+        models, problems = planner.available([], claude=lambda: got)
+        self.assertEqual((models[0], problems), ({"spec": "claude:opus", "name": "Opus 5.6", "model": "claude-opus-5-6"}, []))
+
+    def test_the_default_is_the_newest_opus(self):
+        def m(spec, model):
+            return {"spec": spec, "name": spec, "model": model}
+        self.assertEqual(planner.newest_opus([m("claude:sonnet", "claude-sonnet-5-6"), m("claude:claude-opus-5-5", "claude-opus-5-5"),
+                                              m("claude:opus", "claude-opus-5-6"), m("claude:claude-opus-4-8", "claude-opus-4-8")]),
+                         "claude:opus")
+        self.assertEqual(planner.newest_opus([m("claude:opus", "claude-opus-5-6"), m("claude:claude-opus-5-10", "claude-opus-5-10")]),
+                         "claude:claude-opus-5-10")         # 5.10 is newer than 5.6
+        self.assertEqual(planner.newest_opus([m("claude:claude-opus-5-6", "claude-opus-5-6"), m("claude:opus", "claude-opus-5-6")]),
+                         "claude:opus")                     # the same model: its short name
+        self.assertIsNone(planner.newest_opus([m("ollama:qwen3:14b", "qwen3:14b")]))
+        self.assertEqual(planner.version("claude-haiku-4-5-20251001"), (4, 5))
+        self.assertEqual(planner.version("Opus 5"), (5, 0))
+
     def test_openai_compatible_retries_without_effort(self):
         p = planner.OpenAICompatible("plain", self.url, "k", "openai")
         self.assertEqual(self.ask(p), ["click 1 2", "done"])

@@ -15,7 +15,8 @@ def set_key(vendor, key):
     backends.load("system").secret_set(vendor, key)
 
 
-DEFAULTS = {"model": "claude:sonnet", "voice": True, "subtitles": True, "wake": False, "history": True, "lock": True, "sleep": True, "wait": 1100,
+# The model: at start the app makes it the newest Opus in the live list (see app.main); claude:opus means that too.
+DEFAULTS = {"model": "claude:opus", "voice": True, "subtitles": True, "wake": False, "history": True, "lock": True, "sleep": True, "wait": 1100,
             "voice_name": "bm_george", "voice_speed": 1.25}
 
 

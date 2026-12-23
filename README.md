@@ -150,8 +150,10 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 Change the shortcut in KDE's System Settings. Peregrine follows the default microphone.
 
 **Models** are named `vendor:model`. Pick one on the settings page or with `peregrine --use claude:opus`. It must accept images.
+The settings page lists every model your accounts can use, fetched each time the list opens: your subscription's, as Claude
+Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM Studio when they run.
 
-- `claude:sonnet` (the default), `claude:opus`, `claude:haiku`: your Claude subscription, through the `claude` command
+- `claude:opus` (the default: the newest Opus), `claude:sonnet`, `claude:fable`, `claude:haiku`, or a version such as `claude:claude-opus-5-5`: your Claude subscription, through the `claude` command
 - `anthropic:`, `openai:`, `gemini:`, `openrouter:`, `xai:`, `groq:`, `mistral:`, `deepseek:`: an API key, saved in the desktop
   keyring with `peregrine --set-key VENDOR` or read from the vendor's usual environment variable
 - `ollama:`, `lmstudio:`: models on this computer
