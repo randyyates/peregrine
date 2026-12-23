@@ -26,7 +26,7 @@ Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and 
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
 import argparse, getpass, json, os, signal, subprocess, sys, threading, time
-from . import actions, backends, keys, local, paths, planner, prepare, schedule
+from . import actions, backends, keys, local, logs, paths, planner, prepare, schedule
 from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
@@ -97,6 +97,7 @@ def parse_setting(text):
 # ---- the terminal side ----
 def start_in_background(link, *flags):
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    logs.set_aside(LOG)                     # the run before's log, kept in ~/peregrine-logs in the background
     if os.path.exists(LOG):
         os.unlink(LOG)                      # apps it launched earlier may still write to the old one
     with os.fdopen(os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "w") as log:
@@ -199,6 +200,7 @@ def main():
             link.send("ClearHistory")
         else:
             History().clear()
+            logs.forget()
             if os.path.exists(LOG):
                 os.truncate(LOG, 0)
         return print("History cleared")
@@ -390,6 +392,7 @@ def serve(a):
         watcher.forget()
         reporter.clear()
         history.clear()
+        logs.forget()                       # the logs kept from runs before have them too
         if os.path.exists(LOG):
             os.truncate(LOG, 0)             # it has the words too
         with agent.planner.lock:
