@@ -369,7 +369,7 @@ def serve(a):
             if aloud():
                 if st["on"] and time.monotonic() - st["talking"] < 0.4:
                     voice.wait()            # never start while the user is talking
-                voice.say(text, conf["voice_name"], conf["voice_speed"])
+                voice.say(text, conf["voice_name"], conf["voice_speed"], quick=state == "say")
                 speech.tell("partials")     # so that the user can cut in
             elif conf["subtitles"] and not (silence.on and st["typed"]):
                 bridge.subtitle.emit(text, False)
@@ -381,6 +381,8 @@ def serve(a):
         return conf["voice"] and st["speech"] and not silence.on
 
     def on_voice(e):
+        if e["ev"] == "start" and "made" in e:
+            print(f"voice: first sound made in {e['made']} ms, then waited {e['waited']} ms for the sound to open", flush=True)
         if e["ev"] == "start" and st.get("voiced"):
             print(f"voice began {(time.monotonic() - st.pop('voiced')) * 1000:.0f} ms after you stopped talking", flush=True)
         if e["ev"] == "start" and conf["subtitles"]:
@@ -729,7 +731,8 @@ def serve(a):
             return
         early = "unheard" if voice.unheard else voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
         if kind in ("maybe", "final") and agent.question and early is True:      # cutting in on the question itself is an answer to it
-            early = not voice.answering(e["since"] + 0.5, True)
+            early = not (voice.answering(e["since"] + 0.5, True) or
+                         voice.answers(e.get("ended", time.monotonic()), agent.asking))
         if kind in ("maybe", "final"):
             quiet = stops(text, own) and (voice.speaking or voice.hold)
             heard, text = text, without_echo(text, own, e.get("since", 0), voice.stopped(), voice.hold)

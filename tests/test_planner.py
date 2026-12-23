@@ -1,5 +1,5 @@
 import os
-import json, threading, time, unittest
+import json, queue, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions, planner
@@ -139,6 +139,53 @@ class PlannerTest(unittest.TestCase):
             {"type": "result", "modelUsage": {"claude-sonnet-5-6": {"contextWindow": 1000000}}}])})()
         self.assertEqual("".join(p._send("hi", None, None)), "done")
         self.assertEqual((p.used, p.window), (13488, 1000000))
+
+    def claude(self, *turns):
+        """The claude command: writes these events for each request, or waits to be interrupted where a turn has "HANG"."""
+        inbox, sent = queue.Queue(), []
+        class In:
+            def write(self, line): sent.append(json.loads(line)); inbox.put(sent[-1])
+            def flush(self): pass
+        def out():
+            for events in turns:
+                while inbox.get()["type"] != "user":
+                    pass                    # an interruption that came too late
+                for e in events:
+                    if e == "HANG":
+                        while inbox.get(timeout=3)["type"] != "control_request":
+                            pass
+                        e = {"type": "result", "subtype": "error_during_execution", "is_error": True}
+                    yield json.dumps(e) + "\n"
+        p = planner.ClaudeCLI.__new__(planner.ClaudeCLI)
+        p.used = p.window = None
+        p.lock, p.up, p.count, p.past = threading.Lock(), True, 0, ""
+        p.p = type("P", (), {"stdin": In(), "stdout": out(), "poll": lambda s: None})()
+        return p, sent
+
+    @staticmethod
+    def text(t):
+        return {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": t}}}
+
+    def test_a_request_that_was_dropped_stops_the_claude_command_at_once(self):
+        for before in ([], [self.text("click 1 2\n")]):          # nothing written yet, or a line that waits for the go-ahead
+            p, sent = self.claude([*before, "HANG"], [self.text("done"), {"type": "result"}])
+            dropped, got = threading.Event(), []
+            threading.Timer(0.05, dropped.set).start()
+            p.ask("half a sen", None, lambda line: not dropped.wait(3), dropped.is_set)
+            self.assertEqual([s["type"] for s in sent], ["user", "control_request"])
+            self.assertEqual(sent[1]["request"], {"subtype": "interrupt"})
+            p.ask("half a sentence", None, got.append, lambda: False)      # the same conversation goes on
+            self.assertEqual((got, p.up), (["done"], True))
+
+    def test_what_was_begun_is_read_to_the_end(self):
+        """The conversation must keep what has been done or said."""
+        p, sent = self.claude([self.text("click 1 2\n"), self.text("done"), {"type": "result"}])
+        stop = threading.Event()
+        def line(_):
+            stop.set()
+            time.sleep(0.1)
+        p.ask("do it", None, line, stop.is_set)
+        self.assertEqual([s["type"] for s in sent], ["user"])
 
     def test_openai_compatible_retries_without_effort(self):
         p = planner.OpenAICompatible("plain", self.url, "k", "openai")

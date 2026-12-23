@@ -91,6 +91,13 @@ def sentences(text):
     return [s for s in re.split(r"(?<=[.!?;:])\s+|\n+", text.strip()) if re.search(r"\w", s)]
 
 
+def pieces(text, quick):
+    """What to speak one after the other. quick: a long first sentence begins with its first phrase, which is made sooner."""
+    parts = sentences(text)
+    phrase = quick and parts and len(parts[0]) > 60 and not parts[0].endswith("?") and re.match(r".{15,80}?[,\u2013\u2014](?=\s)", parts[0])
+    return [phrase[0], parts[0][phrase.end():].strip(), *parts[1:]] if phrase else parts
+
+
 def timed_session(path, providers):
     """The voice model with one more output, the length of each sound. It is in there; this adds it to the model's list of
     outputs. Two serialized protobuf messages one after the other are read as one, so a few bytes at the end do it."""
@@ -159,10 +166,10 @@ def make(kokoro, text, voice, speed):
 
 def speak(kokoro, mine, job):
     global player
-    parts, voice = queue.Queue(), job.get("voice", "bm_george")
+    parts, voice, began, steps = queue.Queue(), job.get("voice", "bm_george"), time.monotonic(), None
 
     def synthesize():                   # the next sentence is made while this one plays
-        for s in sentences(job["say"]):
+        for s in pieces(job["say"], job.get("quick")):
             if mine != turn:
                 break
             parts.put((s, voice, *make(kokoro, s, voice, job.get("speed", 1.25))))
@@ -171,13 +178,15 @@ def speak(kokoro, mine, job):
     threading.Thread(target=synthesize, daemon=True).start()
     wake(FOREVER)
     while (part := parts.get()) and mine == turn:
+        first, made = steps is None, time.monotonic()
         time.sleep(max(0, awake + LEAD - time.monotonic()))
         with lock:
             if mine != turn:
                 break
             player = play()
         SPOKEN.append(part)
-        emit("start", text=part[0], secs=len(part[2]) / 24000, marks=part[3])
+        steps = {"made": round((made - began) * 1000), "waited": round((time.monotonic() - made) * 1000)} if first else {}
+        emit("start", text=part[0], secs=len(part[2]) / 24000, marks=part[3], **steps)
         try:
             player.stdin.write(part[2].tobytes())
             player.stdin.close()

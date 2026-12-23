@@ -133,6 +133,21 @@ class VoiceTest(unittest.TestCase):
         v.text = "One is here. Two is a longer sentence?"
         self.assertTrue(v.answering(now, False))
 
+    def test_a_yes_counts_once_the_action_was_read_out(self):
+        asked = "I'll send Sam a message saying the build is fixed, with how to check it."
+        v = Voice(lambda e: None)
+        v._start, v._send = (lambda: None), (lambda o: None)
+        v.say("Here is the draft. " + asked, "x", 1)
+        v._event({"ev": "start", "text": "Here is the draft.", "secs": 1.0})
+        now = time.monotonic()
+        self.assertFalse(v.answers(now + 9, asked))                 # it has not come to the question
+        words = [m.start() for m in __import__("re").finditer(r"\S+", asked)]
+        v._event({"ev": "start", "text": asked, "secs": 5.0, "marks": [[i * 0.3, at] for i, at in enumerate(words)]})
+        now = time.monotonic()
+        self.assertEqual([v.answers(now + t, asked) for t in (0.3, 1.0, 2.2, 4.0)], [False, False, True, True])
+        v.stop(True)                                                # cut off at once: it cannot have been heard later
+        self.assertFalse(v.answers(now + 4, asked))
+
     def test_it_waits_while_the_user_talks(self):
         v = Voice(lambda e: None)
         v._start, v._send = (lambda: None), (lambda o: None)
