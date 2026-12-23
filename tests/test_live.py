@@ -82,6 +82,27 @@ class LiveTest(LinkChecks, unittest.TestCase):
         self.drive("press", "backspace")
         self.assertTrue(self.spin(2, lambda: field.text() == ""))
 
+    def test_a_slow_window_gets_the_text_and_the_clipboard_comes_back(self):
+        """Where accents are pasted: a window that is busy when ctrl+v comes must not get the old clipboard."""
+        paster = getattr(self.desktop, "paster", None)
+        if not paster:
+            self.skipTest("this system types accents without the clipboard")
+        from PySide6 import QtWidgets
+        field = QtWidgets.QLineEdit()
+        field.setWindowTitle("Peregrine live test")
+        field.show()
+        field.raise_()
+        field.activateWindow()
+        self.addCleanup(field.close)
+        if not self.spin(3, field.isActiveWindow):
+            self.skipTest("the test's own window did not get the focus")
+        before = paster.get()
+        self.desktop.run("type", ["wörld ✓"], lambda: False)    # on the window's own thread: it is busy meanwhile
+        time.sleep(0.3)
+        self.spin(1, lambda: field.text() == "wörld ✓")
+        self.assertEqual(field.text(), "wörld ✓")
+        self.assertTrue(self.spin(4, lambda: paster.get() == before), "the clipboard did not come back")
+
     def test_opening_an_app_and_finding_its_window(self):
         name = os.environ.get("PEREGRINE_LIVE_APP")
         if not name:
