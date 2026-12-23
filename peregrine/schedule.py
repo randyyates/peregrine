@@ -401,8 +401,10 @@ def claude_result(ran):
     if isinstance(ran, dict):
         return ran
     try:
-        return json.loads(ran[1].strip().splitlines()[-1])
-    except (ValueError, IndexError):
+        said = json.loads(ran[1].strip().splitlines()[-1])
+        # with "verbose" in the user's own settings it is a list of all events
+        return next(e for e in reversed(said) if e.get("type") == "result") if isinstance(said, list) else said
+    except (ValueError, IndexError, StopIteration):
         return {"failed": "Claude Code gave no answer. " + clean(ran[2])[-300:]}
 
 

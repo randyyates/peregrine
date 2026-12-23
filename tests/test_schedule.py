@@ -248,6 +248,13 @@ class BackgroundTest(unittest.TestCase):
         self.assertNotIn("bypassPermissions", self.args)
         self.assertEqual(self.args[self.args.index("--model") + 1], "haiku")
 
+    def test_the_users_own_verbose_setting_changes_nothing(self):
+        """With it Claude Code writes every event, the result last, instead of the result alone."""
+        events = [{"type": "system", "subtype": "init"}, {"type": "assistant"}, {"type": "result", "is_error": False, "result": "All clean."}]
+        said = lambda e: "printf '%s\\n' '" + json.dumps(e) + "'"
+        self.assertEqual(self.run_(said(events)), {"text": "All clean."})
+        self.assertIn("no answer", self.run_(said(events[:2]))["failed"])
+
     def test_what_was_refused_waits_for_approval(self):
         out = self.run_(self.reply(result="The summary is written.\nWAITING: saving it to your notes", permission_denials=[{"tool_name": "Write"}]))
         self.assertEqual(out, {"text": "The summary is written.", "held": "saving it to your notes"})
