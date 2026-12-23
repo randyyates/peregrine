@@ -155,7 +155,7 @@ class Screen:
             show_settings(what)
         pane, _, purpose = PANES[what]
         raise RuntimeError(f"Peregrine may not {purpose} yet. In System Settings, Privacy & Security, {pane}, allow the app you "
-                           "start Peregrine from, such as Terminal. Then quit that app and start Peregrine again")
+                           "start Peregrine from, such as Peregrine or Terminal. Then quit that app and start Peregrine again")
 
     def open(self):
         with self.opening:

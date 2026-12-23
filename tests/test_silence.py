@@ -122,7 +122,7 @@ def say(text, early=True):
 
 
 def play():
-    until(lambda: "hear" in box and "on" in box and box["d"].shortcut)
+    until(lambda: "hear" in box and "on" in box and getattr(box.get("d"), "shortcut", None))
     time.sleep(0.5)
     out = {}
     box["d"].shortcut()

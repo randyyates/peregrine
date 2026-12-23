@@ -192,7 +192,7 @@ def record(name, channels, rate):
     allowed = coreaudio.permission()
     if allowed not in (coreaudio.ALLOWED, coreaudio.NOT_ASKED):      # macOS would only give silence
         raise RuntimeError("Peregrine may not use the microphone yet. In System Settings, Privacy & Security, Microphone, allow the "
-                           "app you start Peregrine from, such as Terminal. Then quit that app and start Peregrine again")
+                           "app you start Peregrine from, such as Peregrine or Terminal. Then quit that app and start Peregrine again")
 
     def find(sd):
         return {"device": next(i for i, d in enumerate(sd.query_devices()) if d["name"] == name and d["max_input_channels"])}
