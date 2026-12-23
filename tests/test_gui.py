@@ -234,6 +234,36 @@ class SilentSettingTest(unittest.TestCase):
         self.assertEqual((w.options["silent"].isChecked(), w.button.text()), (False, "Stop listening"))
 
 
+class VoiceSettingTest(unittest.TestCase):
+    def window(self, **conf):
+        nothing, self.changed = (lambda *_: None), []
+        return Window(COLORS, nothing, nothing, nothing, self.changed.append, {**keys.DEFAULTS, **conf}, nothing)
+
+    def test_the_list_of_voices(self):
+        w = self.window()
+        labels = [w.voices.itemText(i) for i in range(w.voices.count())]
+        self.assertEqual((len(labels), len(set(labels))), (28, 28))
+        self.assertEqual(w.voices.currentText(), "George (British, male)")
+        self.assertIn("Heart (American, female)", labels)
+        self.assertFalse(w.voices.isEditable())
+
+    def test_choosing_one(self):
+        w = self.window()
+        at = w.voices.findText("Emma (British, female)")
+        w.voices.setCurrentIndex(at)
+        self.assertEqual(self.changed, [])                      # only what the user does counts
+        w.voices.activated.emit(at)
+        self.assertEqual(self.changed, ["voice_name=bf_emma"])
+
+    def test_one_set_elsewhere(self):
+        w = self.window()
+        w.set_option("voice_name", "am_puck")
+        self.assertEqual((w.voices.currentText(), self.changed), ("Puck (American, male)", []))
+        w.set_option("voice_name", "ff_siwis")                  # not in the list: shown as it is
+        self.assertEqual((w.voices.currentText(), w.voices.currentData()), ("ff_siwis", "ff_siwis"))
+        self.assertEqual(self.window(voice_name="ff_siwis").voices.currentText(), "ff_siwis")
+
+
 class BadgeTest(unittest.TestCase):
     def test_the_sign_can_be_dragged_and_stays_there(self):
         from PySide6 import QtGui

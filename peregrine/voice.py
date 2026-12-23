@@ -208,6 +208,20 @@ class Interruption:
         return sure
 
 
+# Kokoro's voices for English: where they are from, a woman's or a man's, and the name
+VOICES = """af_alloy af_aoede af_bella af_heart af_jessica af_kore af_nicole af_nova af_river af_sarah af_sky
+            am_adam am_echo am_eric am_fenrir am_liam am_michael am_onyx am_puck am_santa
+            bf_alice bf_emma bf_isabella bf_lily bm_daniel bm_fable bm_george bm_lewis""".split()
+SAMPLE = "Hello. This is how I sound."
+
+
+def voice_label(voice):
+    """How the window calls it: George (British, male)."""
+    if voice not in VOICES:
+        return voice
+    return f"{voice[3:].capitalize()} ({'American' if voice[0] == 'a' else 'British'}, {'female' if voice[1] == 'f' else 'male'})"
+
+
 LAG = 0.1                                   # seconds from "start" until it is heard
 
 
@@ -220,6 +234,7 @@ class Voice:
         self.marks = []                     # when each word of the current sentence begins: [second, position]
         self.at = self.next = 0             # where in the text the current sentence begins and ends
         self.hold = False                   # the user cut in and has not finished: say nothing
+        self.n = 0                          # counts what it was given to say
         self.cut = None                     # (what the user had heard, what was left) at the last interruption
 
     def _start(self):
@@ -240,6 +255,8 @@ class Voice:
 
     def _event(self, e):
         with self.lock:
+            if e["ev"] == "done" and e.get("n", self.n) != self.n:
+                return                      # the end of what was stopped: it has more to say since
             if e["ev"] == "start" and self.speaking:
                 now = time.monotonic()
                 self.played = [*self.played[-30:], (now, now + e["secs"], e["text"])]
@@ -267,7 +284,8 @@ class Voice:
             else:
                 self.text, self.at, self.next = text, 0, 0
             self.speaking = True
-            self._send({"say": text, "voice": voice, "speed": speed})
+            self.n += 1
+            self._send({"say": text, "voice": voice, "speed": speed, "n": self.n})
 
     def wake(self):
         """It will probably speak soon: get the headset ready."""

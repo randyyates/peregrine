@@ -75,7 +75,8 @@ class CommandTest(unittest.TestCase):
         self.assertNotIn(("say", "Fine."), made.shown)
 
 
-CALL = r"""
+# The whole app off screen, with a scripted microphone, voice and model: SETUP, then a play() that fills in what it saw, then RUN.
+SETUP = r"""
 import json, os, sys, threading, time, types
 from peregrine import app, planner, prepare
 from tests.test_agent import FakePlanner, until
@@ -120,9 +121,10 @@ def say(text, early=True):
         box["hear"]({"ev": "maybe", "text": text, "since": now, "ms": 1})
     box["hear"]({"ev": "final", "text": text, "since": now, "waited": 1200, "ended": now})
 
-
+"""
+CALL = r"""
 def play():
-    until(lambda: "hear" in box and "on" in box and box["d"].shortcut)
+    until(lambda: "hear" in box and "on" in box and getattr(box.get("d"), "shortcut", None))
     time.sleep(0.5)
     out = {}
     box["d"].shortcut()
@@ -157,7 +159,8 @@ def play():
     sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
     os._exit(0)
 
-
+"""
+RUN = r"""
 def guarded():
     try:
         play()
@@ -178,7 +181,7 @@ class CallTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
             env.pop("PEREGRINE_VAULT", None)
-            run = subprocess.run([sys.executable, "-c", CALL], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+            run = subprocess.run([sys.executable, "-c", SETUP + CALL + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
             kept = "".join(pathlib.Path(d, f).read_text(errors="replace") for d, _, files in os.walk(home) for f in files)
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])

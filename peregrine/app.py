@@ -32,7 +32,7 @@ from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
 from .silence import Silence, wish
 from .watcher import Reporter, Watcher
-from .voice import NAME, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
+from .voice import NAME, SAMPLE, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -373,6 +373,19 @@ def serve(a):
             voice.say(rest, conf["voice_name"], conf["voice_speed"])
             speech.tell("partials")
 
+    def sample():
+        """Another voice was chosen: let it be heard. What Peregrine is saying goes on in it; otherwise it says a few words."""
+        if not aloud() or voice.hold:
+            return
+        rest = ""
+        if voice.speaking:
+            answer = voice.text != SAMPLE
+            voice.stop()
+            rest = voice.rest() if answer else ""
+            voice.cut = None                # a sample is nothing that the model said
+        voice.say(rest or SAMPLE, conf["voice_name"], conf["voice_speed"])
+        speech.tell("partials")
+
     def cut_in(text):
         """The user talks over it: fall silent until they have finished."""
         print(f"the user cut in: {text}", flush=True)
@@ -404,6 +417,8 @@ def serve(a):
             history.on = value
         if name == "voice" and st["speech"]:
             voice.warm() if value else voice.stop()
+        if name == "voice_name":
+            sample()
         if name == "wake" and not st["on"] and st["speech"]:
             speech.listen(value or st["paused"])
         if name == "lock":

@@ -1,9 +1,10 @@
 """Text -> speech on this machine (Kokoro). Runs in the project's own venv.
 
-stdin:  JSON lines {"say": text, "voice": name, "speed": n}, {"stop": true} or {"wake": true} (it is about to speak)
+stdin:  JSON lines {"say": text, "voice": name, "speed": x, "n": number}, {"stop": true} or {"wake": true} (it is about to speak)
 stdout: JSON lines {"ev": ready | start | done | error, "text": sentence}
-"start" also has "secs", its length, and "marks": [[second, position in the text], ...], when each word begins. A sentence that
-is the end of one played before, from one of its words on, is played from that very sound on: this is how it picks up again.
+"done" has the "n" of the last thing said. "start" also has "secs", its length, and "marks": [[second, position in the text],
+...], when each word begins. A sentence that is the end of one played before in the same voice, from one of its
+words on, is played from that very sound on: this is how it picks up again.
 """
 import collections, difflib, json, os, queue, re, subprocess, sys, threading, time
 import numpy as np
@@ -15,7 +16,7 @@ FILES = os.path.expanduser("~/.local/share/peregrine/voices/")
 jobs, player, lock, turn = queue.Queue(), None, threading.Lock(), 0
 WAIT, LEAD = 8, 0.6                     # seconds of hiss without a reply, and how much comes before the first word
 FOREVER = float("inf")
-SPOKEN = collections.deque(maxlen=12)   # (sentence, sound, marks) played lately
+SPOKEN = collections.deque(maxlen=12)   # (sentence, voice, sound, marks) played lately
 hiss, awake, until, waking = None, 0.0, 0.0, threading.Lock()
 
 
@@ -138,10 +139,10 @@ def word_marks(text, timings, alone):
 
 def make(kokoro, text, voice, speed):
     """(sound, marks) of a sentence."""
-    for before, pcm, marks in reversed(SPOKEN):
+    for before, whose, pcm, marks in reversed(SPOKEN):
         at = len(before) - len(text)
         start = next((t for t, c in marks if c == at), None)
-        if start and before.endswith(text):
+        if start and whose == voice and before.endswith(text):
             rest = pcm[max(0, int((start - 0.01) * 24000)):].copy()
             rest[:120] = rest[:120] * np.linspace(0, 1, len(rest[:120]))    # no click
             return rest, [[round(max(0, t - start), 3), c - at] for t, c in marks if c >= at]
@@ -158,13 +159,13 @@ def make(kokoro, text, voice, speed):
 
 def speak(kokoro, mine, job):
     global player
-    parts = queue.Queue()
+    parts, voice = queue.Queue(), job.get("voice", "bm_george")
 
     def synthesize():                   # the next sentence is made while this one plays
         for s in sentences(job["say"]):
             if mine != turn:
                 break
-            parts.put((s, *make(kokoro, s, job.get("voice", "bm_george"), job.get("speed", 1.25))))
+            parts.put((s, voice, *make(kokoro, s, voice, job.get("speed", 1.25))))
         parts.put(None)
 
     threading.Thread(target=synthesize, daemon=True).start()
@@ -176,9 +177,9 @@ def speak(kokoro, mine, job):
                 break
             player = play()
         SPOKEN.append(part)
-        emit("start", text=part[0], secs=len(part[1]) / 24000, marks=part[2])
+        emit("start", text=part[0], secs=len(part[2]) / 24000, marks=part[3])
         try:
-            player.stdin.write(part[1].tobytes())
+            player.stdin.write(part[2].tobytes())
             player.stdin.close()
         except BrokenPipeError:
             pass
@@ -205,7 +206,7 @@ def main():
             emit("error", text=f"Could not speak: {e}")
         if jobs.empty():
             hush()
-            emit("done")
+            emit("done", n=job.get("n"))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import math, os, time
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import actions, backends, paths
 from .board import curve, samples, scale_for
+from .voice import VOICES, voice_label
 
 T = QtCore.Qt
 ICONS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icons")
@@ -817,6 +818,14 @@ class Window(QtWidgets.QWidget):
         layout.addLayout(pause)
         last = QtWidgets.QHBoxLayout()
         last.addWidget(self.model, 1)
+        self.voices = QtWidgets.QComboBox()
+        for voice in VOICES:
+            self.voices.addItem(voice_label(voice), voice)
+        self.voices.setToolTip("Peregrine's voice. Choosing one plays a sample, if Speak is on and Peregrine is not silent")
+        self.show_voice(conf["voice_name"])
+        self.voices.activated.connect(lambda at: setting(f"voice_name={self.voices.itemData(at)}"))
+        last.addWidget(QtWidgets.QLabel("Voice:"))
+        last.addWidget(self.voices)
         last.addWidget(self.forget)
         layout.addLayout(last)
         self.box.setFocus()
@@ -889,9 +898,16 @@ class Window(QtWidgets.QWidget):
                 line.addWidget(button)
             column.addWidget(row)
 
+    def show_voice(self, voice):
+        if self.voices.findData(voice) < 0:         # one that the list does not have, set by name
+            self.voices.addItem(voice_label(voice), voice)
+        self.voices.setCurrentIndex(self.voices.findData(voice))
+
     def set_option(self, name, value):
         if name in self.options:
             self.options[name].setChecked(value)
+        if name == "voice_name":
+            self.show_voice(value)
         if name == "wait" and self.wait.value() != value:
             self.wait.blockSignals(True)    # set elsewhere: do not save it again
             self.wait.setValue(value)
