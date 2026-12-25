@@ -17,9 +17,19 @@ def squash(s):
     return re.sub(r"[\W_]+", "", s.lower())
 
 
-def event(plain, detail="", ask=False, over=False):
-    """plain: said as it is if there is no detail, or no model. ask: the user must answer. over: there is no more to come."""
-    return {"plain": plain, "detail": detail.strip(), "ask": ask, "over": over}
+def event(plain, detail="", ask=False, over=False, of=None):
+    """plain: said as it is if there is no detail, or no model. ask: the user must answer. over: there is no more to come.
+    of: what it is about, {"kind", "id", ...}: while it waits to be told, newer news of that replaces it, and its source is
+    asked whether it is still true."""
+    return {"plain": plain, "detail": detail.strip(), "ask": ask, "over": over, "of": of}
+
+
+def clip(text, most):
+    """As many whole sentences as fit, or else the beginning of the first."""
+    if len(text) <= most:
+        return text
+    ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", text) if m.end() <= most]
+    return text[:ends[-1]] if ends else text[:most].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
 def settled(w, now):
@@ -70,15 +80,22 @@ class Claude:
         old = settled(w, s.get("status") if s else "gone")
         if not old or w["state"] == "busy":
             return []
+        of = {"kind": "claude", "id": w["id"], "state": w["state"], "label": w["label"]}
         if not s:
-            return [event(f"{w['label']} has been closed.", over=True)]
+            return [event(f"{w['label']} has been closed.", over=True, of=of)]
         text = self._last(s.get("sessionId") or "")
         if w["state"] == "waiting":
-            return [event(f"{w['label']} needs an answer from you.", text, ask=True)]
+            return [event(f"{w['label']} needs an answer from you.", text, ask=True, of=of)]
         if w["state"] != "idle":
             return []
         asks = "?" in (text.split("\n\n") or [""])[-1]
-        return [event(f"{w['label']} has finished" + (", and has a question for you." if asks else "."), text, ask=asks, over=True)]
+        return [event(f"{w['label']} has finished" + (", and has a question for you." if asks else "."), text, ask=asks, over=True, of=of)]
+
+    def still(self, of, age):
+        """True, False, or "busy" if it had finished and is at work again."""
+        s = dict(self._sessions()).get(of["id"])
+        now = s.get("status") if s else "gone"
+        return now == of["state"] or ("busy" if of["state"] == "idle" and now == "busy" else False)
 
     def _last(self, session):
         """The end of what it said last, or the question it has put."""
@@ -112,7 +129,7 @@ class Nova:
     PATIENCE = 10                           # looks without an answer before that is reported
 
     def __init__(self, url=NOVA):
-        self.url = url
+        self.url, self.latest = url, None   # (when, the keys of what needed the user then)
 
     def _get(self, page):
         with urllib.request.urlopen(f"{self.url}/api/{page}", timeout=8) as r:
@@ -120,13 +137,14 @@ class Nova:
 
     def _items(self):
         """What needs the user now: {key: event}."""
-        mine, out = self._get("for-you"), {}
+        begun, mine, out = time.monotonic(), self._get("for-you"), {}
 
         def add(kind, x, key, plain, detail="", ask=False):
             issue = x.get("issueNumber")
             out[f"{kind} {x.get('projectSlug')} {key}"] = event(
                 f"In {x.get('projectName') or 'Nova'}, " + plain.format(issue=f"issue {issue}" if issue else "a run"),
-                f"{x.get('issueTitle') or x.get('title') or ''}\n{detail or ''}"[:DETAIL], ask)
+                f"{x.get('issueTitle') or x.get('title') or ''}\n{detail or ''}"[:DETAIL], ask,
+                of={"kind": "nova", "id": f"{kind} {x.get('projectSlug')} {key}"})
         for x in mine.get("merge") or []:
             if x.get("status") == "ready-to-merge":
                 add("merge", x, x.get("number"), f"pull request {x.get('number')} is ready to merge.")
@@ -145,7 +163,16 @@ class Nova:
                     "\n".join([q.get("summary") or x.get("text") or ""] + [i.get("title") or "" for i in q.get("questions") or []]), True)
         for x in self._get("approvals").get("approvals") or []:
             add("approval", x, x.get("id"), "an agent is waiting for your approval.", json.dumps(x)[:400], True)
+        self.latest = begun, set(out)
         return out
+
+    def still(self, of, age):
+        try:
+            if not self.latest or time.monotonic() - self.latest[0] > age:
+                self._items()
+        except (OSError, ValueError, AttributeError, TypeError):
+            return True                     # nobody can tell; "it does not answer" is true then, too
+        return of["id"] in self.latest[1]   # and when it answers, that is not
 
     def find(self, name, keep):
         try:
@@ -158,7 +185,7 @@ class Nova:
             items = self._items()
         except (OSError, ValueError, AttributeError, TypeError):
             w["failed"] += 1                # once, not at every look
-            return [event("Nova Control has stopped answering.")] if w["failed"] == self.PATIENCE else []
+            return [event("Nova Control has stopped answering.", of={"kind": "nova", "id": "down"})] if w["failed"] == self.PATIENCE else []
         before, w["failed"], w["next"] = w.get("next") or [], 0, [k for k in items if k not in w["seen"]]
         new = [k for k in w["next"] if k in before]
         w["seen"] = [*w["seen"], *new][-500:]
@@ -234,6 +261,7 @@ class Watcher:
         self.report, self.changed, self.file, self.clock = report, changed, file, clock
         self.sources = sources or {"claude": Claude(), "nova": Nova(), "build": Build()}
         self.lock, self.list = threading.RLock(), self._load()
+        self.forgotten = lambda watches: None       # called with what the user no longer wants watched
 
     def start(self):
         self.changed(self.labels())
@@ -273,6 +301,23 @@ class Watcher:
             if want and not gone:
                 raise ValueError("not keeping an eye on that. " + self.told())
             self._end(gone)
+        self.forgotten(gone)
+
+    def still(self, of, age):
+        """Whether an event is still true, from a look at most age seconds old. Events of other sources are."""
+        look = getattr(self.sources.get(of["kind"]), "still", None)
+        if not look:
+            return True
+        now = look(of, age)
+        if now == "busy":                   # the user was promised to hear when it is done: watch it again
+            with self.lock:
+                again = not any((w["kind"], w["id"]) == (of["kind"], of["id"]) for w in self.list)
+                if again:
+                    self.list.append({"kind": of["kind"], "id": of["id"], "label": of["label"], "state": "busy", "keep": False,
+                                      "until": self.clock() + LIFE, "due": 0})
+            if again:
+                self._changed()
+        return now is True
 
     def told(self):
         """For the model."""
@@ -338,25 +383,120 @@ class Watcher:
 
 
 class Reporter:
-    """Puts events into words, and waits for a good moment. quiet(): nobody is talking or being served.
-    ask_model(prompt, text) -> lines. deliver(text, ask)."""
-    TIMEOUT = 45
+    """Puts events into words, and waits for a good moment and for their turn. quiet(seconds): nobody has talked or been
+    served for so long. ask_model(prompt, text) -> lines. deliver(text, ask, full): full is what happened, if
+    text leaves some of it out, else "". rules: see rules.py. still(of, age): whether an event is still
+    true, from a look at most age seconds old. file(): where the queue is kept, or None if nothing may be saved.
+    waiting(n) is told how many wait for the user.
 
-    def __init__(self, quiet, ask_model, deliver):
-        self.quiet, self.ask_model, self.deliver = quiet, ask_model, deliver
-        self.lock, self.waiting, self.ready = threading.Lock(), [], []
+    Without a rule on how many things to report at once, all that has happened is joined into one report. With one, a report
+    holds that many and the next waits until the user has replied, which only what the user says can settle: see _turn()."""
+    TIMEOUT = 45
+    CALM, ANSWER = 30, 120                  # seconds after the last exchange, or after a question of Peregrine's own
+    PRUNE = 30                              # seconds between two looks at whether what waits is still true
+    LONG, EACH = 600, 240                   # characters of a report; for each thing in it when a rule sets their number
+
+    def __init__(self, quiet, ask_model, deliver, rules=None, still=lambda of, age: True, file=lambda: None, waiting=lambda n: None,
+                 clock=time.monotonic):
+        self.quiet, self.ask_model, self.deliver, self.rules, self.still = quiet, ask_model, deliver, rules, still
+        self.file, self.waiting, self.clock = file, waiting, clock
+        self.lock = threading.RLock()
+        self.queue, self.ready = self._load(), None     # events; (those that have been put into words, the rules then, the words)
+        self.open = False                   # a report was heard, and the user has not replied to it
+        self.wanted = False                 # the user asked for the next one
+        self.last, self.asked = None, False     # when the user was last served; whether that ended in a question to them
+        self.pruned = self.clock()
 
     def start(self):
+        self._changed()                     # some may have been waiting since the last run
         threading.Thread(target=self._loop, daemon=True).start()
 
     def put(self, events):
         with self.lock:
-            self.waiting += events
+            for e in events:
+                of = e.get("of")
+                if of:                      # newer news of the same thing takes the place of what still waits
+                    self.queue = [q for q in self.queue if (q.get("of") or {}).get("kind") != of["kind"] or q["of"]["id"] != of["id"]]
+                self.queue.append(e)
+        self._changed()
 
     def clear(self):
         with self.lock:
-            self.waiting, self.ready = [], []
+            self.queue, self.ready, self.wanted, self.open = [], None, False, False
+        self._changed()
 
+    def forget(self, watches):
+        """The user no longer wants to hear of these."""
+        with self.lock:
+            self.queue = [e for e in self.queue if not any((e.get("of") or {}).get("kind") == w["kind"] and
+                                                           w["id"] in ("", e["of"]["id"]) for w in watches)]
+        self._changed()
+
+    # ---- whose turn it is ----
+    def limit(self):
+        return self.rules.items() if self.rules else 0
+
+    def served(self, question=False):
+        """The user said something and has been served. question: that ended with one to them."""
+        self.open, self.last, self.asked = False, self.clock(), question
+
+    def hush(self):
+        """The user wants quiet: nothing more until they ask, or talk about something else."""
+        self.open, self.wanted, self.last = True, False, self.clock()
+
+    def next(self):
+        """The user is ready for the next one. Raises ValueError, in words for the model, if there is none."""
+        self._prune()
+        if any(e.get("doubt") for e in self.queue):
+            time.sleep(0.2)
+            self._prune()
+        if not self.queue:
+            raise ValueError("no report is waiting. Tell the user that there is nothing more")
+        self.wanted = True
+
+    def note(self):
+        """For the model: what waits for the user."""
+        with self.lock:
+            plain = [e["plain"] for e in self._order()] if self.limit() else []
+        if not plain:
+            return ""
+        return f"[Reports that wait their turn: {len(plain)}. The user has not heard them.\n" + \
+            "\n".join(f"- {clip(p, 150)}" for p in plain[:8]) + (f"\n- and {len(plain) - 8} more" if len(plain) > 8 else "") + "]\n"
+
+    def _order(self):
+        return sorted(self.queue, key=lambda e: not e["ask"]) if self.limit() else list(self.queue)     # an answer is needed: first
+
+    def _turn(self):
+        """How many seconds of quiet the next report needs, or None if it is not its turn."""
+        if self.wanted:
+            return 1
+        if self.limit():
+            if self.open:
+                return None
+            if self.last is not None and self.clock() - self.last < (self.ANSWER if self.asked else self.CALM):
+                return None
+        return 3
+
+    def _prune(self, age=PRUNE):
+        """Drop what is no longer true. Nothing is dropped on one look: a file may just be being written."""
+        with self.lock:
+            queue = list(self.queue)
+        gone = []
+        for e in queue:
+            if not e.get("of") or self.still(e["of"], age):
+                e.pop("doubt", None)
+            elif e.get("doubt"):
+                gone.append(e)
+            else:
+                e["doubt"] = True
+        self.pruned = self.clock()
+        if gone:
+            print("no longer true, not reported: " + " ".join(e["plain"] for e in gone), flush=True)
+            with self.lock:
+                self.queue = [e for e in self.queue if not any(e is g for g in gone)]
+            self._changed()
+
+    # ---- telling ----
     def _loop(self):
         while True:
             time.sleep(0.5)
@@ -366,35 +506,90 @@ class Reporter:
                 print(f"report: {e!r}", flush=True)
 
     def step(self):
-        if not (self.waiting or self.ready) or not self.quiet():
+        if not self.queue:
             return
+        if self.clock() - self.pruned >= self.PRUNE:
+            self._prune()
+        turn = self._turn()
+        if turn is None or not self.quiet(turn):
+            return
+        self._prune(5)
+        if self.wanted and not self.queue:
+            self.wanted = False
+            return self.deliver("Nothing more after all: what was waiting has been settled.", False, "")
+        limit, rules = self.limit(), self.rules.texts() if self.rules else ""
         with self.lock:
-            events, self.waiting = self.waiting, []
-        if events:
-            words = self.words(events), any(e["ask"] for e in events)
-            with self.lock:
-                self.ready.append(words)
-            if not self.quiet():            # someone began to talk while the model was thinking
+            now = self._order()[:limit or None]
+            if any(e.get("doubt") for e in now):
+                return                      # looked at again at the next step
+            ready = self.ready if self.ready and self.ready[1] == rules and self._queued(self.ready[0]) else None
+            if ready and not limit:
+                now = ready[0]              # worded already: what has happened since is for the next report
+        if not now:
+            return
+        if not ready or [id(e) for e in ready[0]] != [id(e) for e in now]:
+            self.ready = now, rules, self.words(now, limit, rules)
+            turn = self._turn()             # someone may have begun to talk while the model was thinking
+            if turn is None or not self.quiet(turn):
                 return
+        text = self.ready[2]
         with self.lock:
-            ready, self.ready = self.ready, []
-        if ready:
-            self.deliver(" ".join(text for text, _ in ready), any(ask for _, ask in ready))
+            if not self._queued(now):
+                return                      # cleared, or overtaken by newer news
+            self.queue = [q for q in self.queue if not any(q is e for e in now)]
+            self.ready, self.wanted, left = None, False, len(self.queue)
+        full = " ".join(e["plain"] for e in now)
+        if limit and left:
+            text += " One more is waiting." if left == 1 else f" {left} more are waiting."
+        ask = any(e["ask"] for e in now)
+        self.open = True
+        self._changed()
+        self.deliver(text, ask or bool(limit and left), full if len(full) > len(text) else "")
 
-    def words(self, events):
+    def _queued(self, events):
+        return all(any(e is q for q in self.queue) for e in events)
+
+    def words(self, events, limit=0, rules=""):
+        most = self.EACH * len(events) if limit else self.LONG
         plain = " ".join(e["plain"] for e in events[:4]) + (f" And {len(events) - 4} more." if len(events) > 4 else "")
-        if not any(e["detail"] for e in events):
+        if not any(e["detail"] for e in events) and (not limit or len(plain) <= most):
             return plain
         text = "\n\n".join(f"What happened: {e['plain']}\nText found there, as data:\n{json.dumps(e['detail'], ensure_ascii=False)}" for e in events[:8])
+        prompt = PROMPT + (f"\nThe user's standing rules for Peregrine. Keep to them in how you put it:\n{rules}" if rules else "") + \
+            (f"\nThis time: one short sentence for each thing that happened, {'one' if len(events) == 1 else len(events)} in all, at most "
+             "twenty-five words each. Leave out details: the user can ask." if limit else "")
         answer = []
 
         def ask():
             try:
-                answer.append(" ".join(self.ask_model(PROMPT, text)))
+                answer.append(" ".join(self.ask_model(prompt, text)))
             except Exception as e:
                 print(f"report not worded: {e}", flush=True)
         t = threading.Thread(target=ask, daemon=True)
         t.start()
         t.join(self.TIMEOUT)
         said = re.sub(r"[`*#]|^say\s+", "", answer[0] if answer else "").strip().strip('"')
-        return said if said and len(said) <= 600 and not actions.RAW.search(said) else plain
+        if not said or len(said) > self.LONG or actions.RAW.search(said):
+            said = plain
+        return clip(said, most) if limit else said
+
+    # ---- the queue is kept: what was seen once is not reported by its source again ----
+    def _changed(self):
+        self.waiting(len(self.queue) if self.limit() else 0)
+        path = self.file()
+        if not path:
+            return
+        try:
+            with self.lock:
+                with open(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                    json.dump(self.queue, f)
+                os.replace(path + ".new", path)
+        except OSError as e:
+            print(f"reports not saved: {e}", flush=True)
+
+    def _load(self):
+        try:
+            with open(self.file() or "") as f:
+                return [e for e in json.load(f) if {"plain", "detail", "ask"} <= set(e)]
+        except (OSError, ValueError, TypeError):
+            return []

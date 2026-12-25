@@ -11,6 +11,8 @@ class Job:
     """One request being worked on. Planning may start before it is committed."""
     def __init__(self, text, committed, raw=None, auto=None):
         self.raw, self.begun = raw or text, False       # what was just said; whether the user has noticed anything
+        self.quiet = False                  # the user wanted silence, or was not talking to Peregrine: no reply to a report
+        self.asks = False                   # its last words were a question to the user
         self.auto = auto                    # a scheduled task, carried out with nobody there: see Agent.scheduled
         self.why = ""                       # why it was cancelled
         self.text, self.cancelled, self.go = text, threading.Event(), threading.Event()
@@ -39,6 +41,8 @@ class Agent:
         self.setting = setting              # changes one of the user's settings, as "name=value"
         self.hints, self.remember = hints, remember     # lasting notes on apps
         self.watcher = watcher              # keeps an eye on things while this is idle
+        self.rules = None                   # the user's standing rules: see rules.py
+        self.reports = None                 # what waits to be told unasked, in turn: see watcher.Reporter
         self.scheduler = None               # tasks it has set itself for later
         self.aside = aside or (lambda text: show("say", text))     # what a scheduled task says: for the window, not aloud
         self.speaking = speaking            # a note on a reply that is being read out, or that the user cut off
@@ -77,6 +81,8 @@ class Agent:
             said = actions.plain(text)
             if actions.STOP.fullmatch(said):
                 self.missed.append(f"The user said: {text}")
+                if self.reports:
+                    self.reports.hush()
                 return self.stop("Stopped")
             if self.question and early == "unheard":
                 self.question[0].set()
@@ -328,6 +334,8 @@ class Agent:
                 self.show("finished", "")
                 if job.auto:
                     self._report(job)
+                elif self.reports and not job.cancelled.is_set() and not job.quiet:
+                    self.reports.served(job.asks)
             if self.jobs.empty():
                 renew, self.renew = self.renew, False
                 self.planner.recycle_if_long(renew)
@@ -377,9 +385,12 @@ class Agent:
     def _plan(self, job, cancelled):
         auto = job.auto
         approved = bool(auto and auto["task"]["approved"])
-        prompt, allowed = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{self.hints(job.text)}The user said: {job.text}", False
+        shown_rules = self.rules.all() if self.rules else []        # as numbered in this request, whatever changes meanwhile
+        rules = self.rules.note() if self.rules else ""
+        reports = self.reports.note() if self.reports and not auto else ""
+        prompt, allowed = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{rules}{reports}{self.hints(job.text)}The user said: {job.text}", False
         if auto:
-            prompt = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{self.hints(job.text)}[A task you scheduled earlier is due now. " \
+            prompt = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{rules}{self.hints(job.text)}[A task you scheduled earlier is due now. " \
                 "The user is probably not here: never ask them anything, and never schedule anything. " + \
                 ("They approved in advance everything this task needs, sending, buying and deleting included: do it, without confirm. "
                  if approved else "You may not do anything that needs their approval: when you come to it, write confirm for it, "
@@ -406,6 +417,16 @@ class Agent:
                         args = actions.from_grid(verb, args, self.desktop.frame_size)
                     if verb in ("schedule", "unschedule") and auto:
                         raise ValueError("a scheduled task cannot change the schedule")
+                    if verb in ("rule", "unrule", "next") and auto:
+                        raise ValueError("a scheduled task cannot change the user's rules, or speak for them")
+                    if verb == "rule":
+                        which, text, items = args
+                        text = self.rules.change(which, text, items, shown_rules) if which else self.rules.add(text, items)
+                        return self.show("acting", f"Rule {'changed' if which else 'saved'}: {text}")
+                    if verb == "unrule":
+                        return self.show("acting", f"Rule dropped: {self.rules.drop(*args, shown_rules)}")
+                    if verb == "next":
+                        return self.reports.next()
                     if verb == "schedule" and args[3]:
                         state["end"] = (verb, args)         # the user must confirm a full approval
                         return False
@@ -441,6 +462,9 @@ class Agent:
                         self.renew = True
                         return self.show("acting", "A new conversation after this")
                     if verb == "hush":
+                        job.quiet = True
+                        if self.reports:
+                            self.reports.hush()
                         return self.show("hush", "")
                     if verb == "continue":
                         shown["say"] = True
@@ -454,7 +478,7 @@ class Agent:
                         self.show("silent-mode", "on" if args[0] else "off")
                         return False
                     if verb == "say":
-                        shown["say"] = True
+                        shown["say"], job.asks = True, args[0].rstrip().endswith("?")
                         if auto:
                             auto["said"].append(args[0])
                             return self.aside(args[0])
@@ -628,6 +652,7 @@ class Agent:
                 prompt = f"Those are the frames of your recording, in order. Now answer or continue: {job.text}"
                 continue
             if end:
+                job.quiet = job.quiet or end[0] in ("ignore", "pause", "silent")
                 if not shown["say"]:
                     self.show("idle", "Not for me" if end[0] == "ignore" else "Done")
                     if end[0] == "ignore" and fresh and self.lost():

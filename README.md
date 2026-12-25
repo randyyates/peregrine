@@ -130,6 +130,9 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
   8, sum up the weather". Say that it may go ahead without asking if the task must send, buy or delete something; it asks you once
   to confirm that. "What have you got planned?" lists the tasks, and you can cancel one by voice or in the window. See
   [Scheduled tasks](#scheduled-tasks).
+- **To give it a rule,** say how it should behave from now on: "make a rule: one thing at a time", "never open a second tab for the
+  same site". It saves the rule for good and says what it saved. "What are my rules?", "change the first rule to ..." and "drop the
+  rule about tabs" work too. See [Rules](#rules).
 - **While it records the screen,** the pill at the top is red.
 
 ## Settings
@@ -162,6 +165,22 @@ Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM
 
 `peregrine --models VENDOR` lists what a vendor offers. Daily use so far has been with the `claude` command; the API vendors are
 tested mainly against a stand-in server.
+
+## Rules
+Your rules are kept in `Rules.md` in [the vault](#the-vault), one a line, until you change or drop them; you may edit the note as well.
+Every request carries all of them, and so do scheduled tasks and the model that words a report nobody asked for. There can be 30, of at
+most 300 characters. A rule never replaces an approval: Peregrine still asks before it sends, buys or deletes something.
+
+A rule on how many things to tell you at a time also sets a number (`1 at a time` at the end of its line), and Peregrine's own reports
+keep to it whatever the model does:
+
+- Each report holds that many things, what needs your answer first, and says how many more are waiting.
+- The next one waits until you have replied and 30 seconds have passed without talk, or until you ask for it ("next"). After "stop" or
+  "shh" it waits until you ask, or talk about something else. If you say nothing, nothing more is said; the window shows how many wait.
+- What is no longer true when its turn comes, such as a pull request merged meanwhile, is left out. Newer news of the same session or
+  task takes the place of older. What waits is kept when Peregrine restarts.
+
+Without such a rule, everything that has happened is joined into one report.
 
 ## Scheduled tasks
 Ask for something to be done later and Peregrine schedules it, says when, and lists it on the settings page with a **Cancel** button. Ask
@@ -203,7 +222,7 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
 - **What it keeps an eye on** is checked on your computer: the status files of Claude Code, Nova Control's local pages (set
   `PEREGRINE_NOVA` if they are not at port 8790) and the list of your programs. Only when something has happened does the end of that
   session's last message, Nova's text or the last lines of the build's log go to the model, to be put into a sentence.
-- **Saved conversations** go to that model only in part: the end of the latest session, what it looks up, your app notes, and the
+- **Saved conversations** go to that model only in part: the end of the latest session, what it looks up, your rules, your app notes, and the
   new conversation when it updates its notes on how you talk.
 - **Recordings of the screen** are never written to disk.
 - **The microphone** closes after two minutes without speech, unless `sleep` is off, `wake` is on or it is resting. What it hears then, before you
@@ -223,12 +242,13 @@ vault in [Obsidian](https://obsidian.md) ("Open folder as vault"; show hidden fi
 |---|---|
 | `Sessions/` | one note per conversation |
 | `Apps/` | what Peregrine has learned about using your apps and sites |
+| `Rules.md` | the rules you gave it |
 | `Personality.md` | how you talk and how it should talk with you |
 | `Ways of saying yes and no.md` | what your answers meant before, as a hint |
 
 You may edit or delete any of it, and add notes of your own; keep the date and time at the start of the names in `Sessions`.
 "Clear history…" or `peregrine --clear-history` deletes the conversations, `Personality.md`, `Ways of saying yes and no.md` and
-the search index, and stops everything it keeps an eye on. It keeps `Apps/`, your own notes and the scheduled tasks.
+the search index, and stops everything it keeps an eye on. It keeps `Rules.md`, `Apps/`, your own notes and the scheduled tasks.
 
 The log of the current run, `~/.local/state/peregrine/peregrine.log`, also has your words, even with `history` off.
 Every start begins a new one, but first keeps the one before, in the background: in `~/peregrine-logs/peregrine-restart-<time>/`

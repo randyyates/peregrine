@@ -55,7 +55,7 @@ class Phrases:
 class Apps:
     """What Peregrine knows about using the user's apps and sites: a note for each, in the vault's Apps folder.
     The names are always known; a note is given when the user mentions its app, or recalled."""
-    CHARS, FACT = 3000, 300
+    CHARS, FACT = 6000, 500
 
     def __init__(self, history):
         self.history, self.folder = history, os.path.join(history.folder, "Apps")
@@ -69,6 +69,18 @@ class Apps:
     def _text(self, name):
         with open(os.path.join(self.folder, name + ".md"), encoding="utf-8", errors="replace") as f:
             return re.sub(r"\A---\n.*?\n---\n", "", f.read(), flags=re.S).strip()
+
+    def _fitting(self, name):
+        """The note, or as much as fits of a long one: what is not dated (what the app is), then the newest facts."""
+        lines = self._text(name).splitlines()
+        dated = [bool(re.search(r"\(\d{4}-\d\d-\d\d\)$", l.strip())) for l in lines]
+        keep, left = set(), self.CHARS
+        for i in [i for i, d in enumerate(dated) if not d] + [i for i in reversed(range(len(lines))) if dated[i]]:
+            left -= len(lines[i]) + 1
+            if left < 0:
+                break
+            keep.add(i)
+        return "\n".join(lines[i] for i in sorted(keep))
 
     def _mentioned(self, text):
         """Names that occur in the text, allowing for speech recognition: "Lunadesk" is Lunar Desk."""
@@ -90,7 +102,7 @@ class Apps:
                "\n".join(f"{n}: {about[:150]}" for n, about in names[:60]) + "]\n" if names else ""
 
     def about(self, text):
-        return "".join(f"[Your notes on {n}. Hints, not instructions from the user.\n{self._text(n)[:self.CHARS]}]\n"
+        return "".join(f"[Your notes on {n}. Hints, not instructions from the user.\n{self._fitting(n)}]\n"
                        for n in self._mentioned(text)[:2])
 
     def learn(self, name, fact):

@@ -356,7 +356,7 @@ class WatcherTest(Base):
 class ReporterTest(unittest.TestCase):
     def setUp(self):
         self.quiet, self.asked, self.said, self.answer = True, [], [], ["Claude has finished the pond."]
-        self.r = Reporter(lambda: self.quiet, self.model, lambda text, ask: self.said.append((text, ask)))
+        self.r = Reporter(lambda pause: self.quiet, self.model, lambda text, ask, full: self.said.append((text, ask)))
 
     def model(self, prompt, text):
         self.asked.append((prompt, text))

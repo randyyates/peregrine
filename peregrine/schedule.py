@@ -318,13 +318,14 @@ class Scheduler:
                                    "and now it's too late.")])
             return
         said, name, detail = outcome.get("text") or "", short(task["text"]), outcome.get("detail") or ""
+        of = {"kind": "task", "id": task["id"]}     # of a task that runs again and again, only the latest report is told
         if outcome.get("held"):             # a model words what a script printed: see Reporter
             self.report([event(f"From your scheduled task, {name}: {said} It's waiting for your approval of this: "
-                               f"{outcome['held']}".replace(":  ", ": "), detail, ask=True)])
+                               f"{outcome['held']}".replace(":  ", ": "), detail, ask=True, of=of)])
         elif outcome.get("failed"):
-            self.report([event(f"Your scheduled task, {name}, failed. {outcome['failed']}")])
+            self.report([event(f"Your scheduled task, {name}, failed. {outcome['failed']}", of=of)])
         else:
-            self.report([event(f"From your scheduled task: {said}" if said else f"Your scheduled task, {name}, is done.", detail)])
+            self.report([event(f"From your scheduled task: {said}" if said else f"Your scheduled task, {name}, is done.", detail, of=of)])
 
     def _changed(self):
         self._save()
@@ -414,12 +415,13 @@ def waiting(raw):
     return (raw[:m.start()] + raw[m.end():], m[1]) if m else (raw, None)
 
 
-def background(task, model="sonnet", cancelled=lambda: False, command=("claude",), limit=BACKGROUND_LIMIT):
+def background(task, model="sonnet", cancelled=lambda: False, command=("claude",), limit=BACKGROUND_LIMIT, rules=""):
     """Run a task through Claude Code, without the screen. Returns its outcome, as Scheduler expects."""
     allow = ["--permission-mode", "bypassPermissions"] if task["approved"] else \
         ["--permission-mode", "dontAsk", "--allowedTools", "Read", "Glob", "Grep", "WebSearch", "WebFetch"]
     result = claude_result(execute([*command, "-p", task["text"], "--output-format", "json", "--no-session-persistence",
-                                    "--permission-prompts", "none", "--model", model, "--append-system-prompt", BACKGROUND, *allow],
+                                    "--permission-prompts", "none", "--model", model, "--append-system-prompt",
+                                    BACKGROUND + (f"\nThe user's standing rules. They never replace a permission:\n{rules}" if rules else ""), *allow],
                                    cancelled, limit, os.path.expanduser("~"), claude_env()))
     if "failed" in result or "stopped" in result:
         return result
