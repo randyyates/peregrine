@@ -284,7 +284,8 @@ class VoiceTest(unittest.TestCase):
     def test_settings(self):
         self.assertEqual(parse_setting("voice=off"), ("voice", False))
         self.assertEqual(parse_setting("voice_speed=1.3"), ("voice_speed", 1.3))
-        for bad in ("voice=maybe", "model=x", "nope=on", "voice_speed=9"):
+        self.assertEqual(parse_setting("effort=high"), ("effort", "high"))
+        for bad in ("effort=huge", "effort=", "voice=maybe", "model=x", "nope=on", "voice_speed=9"):
             with self.assertRaises(ValueError):
                 parse_setting(bad)
 
