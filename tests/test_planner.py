@@ -228,6 +228,29 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(["reasoning_effort" in b for _, _, b in Server.seen], [True, False, False])
         self.assertEqual(Server.seen[0][1]["Authorization"], "Bearer k")
 
+    def test_the_effort_goes_to_the_model(self):
+        for effort, model, thinking, room in (("low", "claude-haiku-5-5", {"type": "disabled"}, 4096), ("xhigh", "claude-haiku-5-5", None, 64000),
+                                              ("low", "claude-sonnet-5-5", {"type": "between_tools"}, 4096), ("max", "claude-sonnet-5-5", None, 64000)):
+            self.ask(planner.Anthropic(model, self.url, "k", effort=effort))
+            body = Server.seen[-1][2]
+            self.assertEqual((body["output_config"], body.get("thinking"), body["max_tokens"]), ({"effort": effort}, thinking, room))
+        for vendor, effort, sent in (("openai", "medium", "medium"), ("ollama", "low", "none"), ("ollama", "high", "high")):
+            self.ask(planner.OpenAICompatible("m", self.url, "k", vendor, effort=effort))
+            self.assertEqual(Server.seen[-1][2]["reasoning_effort"], sent)
+        n = len(Server.seen)
+        p = planner.OpenAICompatible("plain", self.url, "k", "openai", effort="max")
+        self.assertEqual(self.ask(p), ["click 1 2", "done"])
+        self.assertEqual([b.get("reasoning_effort") for _, _, b in Server.seen[n:]], ["max", "high", None])
+
+    def test_the_effort_goes_to_the_claude_command(self):
+        from unittest import mock
+        for given, effort in (((), "low"), ((None, "high"), "high")):
+            with mock.patch.object(planner.Planner, "warm"), mock.patch.object(planner.ClaudeCLI, "_send", return_value=[]), \
+                    mock.patch.object(planner.subprocess, "Popen") as popen:
+                planner.make("claude:sonnet", *given)._open()
+            command = popen.call_args[0][0]
+            self.assertEqual(command[command.index("--effort") + 1], effort)
+
     def test_ending_a_turn_early_leaves_the_planner_usable(self):
         p = planner.OpenAICompatible("m", self.url, None, "ollama")
         self.assertEqual(self.ask(p, keep=False), ["click 1 2"])

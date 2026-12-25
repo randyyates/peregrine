@@ -1,7 +1,7 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
 import math, os, threading, time
 from PySide6 import QtCore, QtGui, QtWidgets
-from . import actions, backends, paths
+from . import actions, backends, keys, paths
 from .board import curve, samples, scale_for
 from .voice import VOICES
 
@@ -951,6 +951,17 @@ class Window(QtWidgets.QWidget):
                              "“yes”, “no” or “stop” no more than 0.65 s")
         self.wait.valueChanged.connect(lambda ms: setting(f"wait={ms}"))
         self.model = Models(conf["model"], use, self.models)
+        self.effort = QtWidgets.QComboBox(accessibleName="Reasoning effort")
+        self.effort.setToolTip("How much the model thinks before it acts. Low is the quickest; higher levels are slower and use more of "
+                               "your plan, and can do better on hard tasks. A change starts a new conversation with the model")
+        for level in keys.EFFORTS:
+            self.effort.addItem({"low": "Low (default)", "xhigh": "Extra high"}.get(level, level.capitalize()), level)
+        self.effort.setCurrentIndex(self.effort.findData(conf["effort"]))
+        self.effort.activated.connect(lambda i: setting(f"effort={self.effort.itemData(i)}"))
+        model = QtWidgets.QHBoxLayout()
+        model.addWidget(self.model, 1)
+        model.addWidget(QtWidgets.QLabel("Effort:"))
+        model.addWidget(self.effort)
         self.forget = QtWidgets.QPushButton("Clear history…")
         self.forget.clicked.connect(lambda: self.sure() and clear())
         self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
@@ -971,7 +982,7 @@ class Window(QtWidgets.QWidget):
                     check("silent", "Silent mode", "For calls: Peregrine hears, but says and does nothing until you say “Hey Peregrine”. "
                           "What it heard in the last ten minutes goes to the model with what you then ask, and is not saved", False),
                     line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait)]),
-                ("Model", [self.model]),
+                ("Model", [model]),
                 ("Privacy and screen", [
                     line(check("history", "Save history", "Conversations are kept on this computer. What Peregrine recalls goes to the "
                                "model you chose"), self.forget),
@@ -1080,6 +1091,8 @@ class Window(QtWidgets.QWidget):
     def set_option(self, name, value):
         if name in self.options:
             self.options[name].setChecked(value)
+        if name == "effort":
+            self.effort.setCurrentIndex(self.effort.findData(value))
         if name == "voice_name":
             self.voices.show_chosen(value)
         if name == "wait" and self.wait.value() != value:

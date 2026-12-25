@@ -158,8 +158,9 @@ class Planner:
     note = staticmethod(lambda: "")     # what a new conversation should know of earlier ones
     grid = False            # the model points on a 0-1000 grid instead of pixels
 
-    def __init__(self, model, prompt=None):
-        """With a prompt of its own it is for something else than operating the computer: see once()."""
+    def __init__(self, model, prompt=None, effort="low"):
+        """With a prompt of its own it is for something else than operating the computer: see once(). effort: one of keys.EFFORTS."""
+        self.effort = effort
         self.model, self.lock, self.up, self.count, self.past = model, threading.Lock(), False, 0, ""
         self.used, self.window = None, None     # tokens in the conversation after the last reply, and how many fit
         self.prompt, self.single = prompt or instructions(), bool(prompt)
@@ -346,7 +347,7 @@ class ClaudeCLI(Planner):
         env = subscription_env()
         self.p = subprocess.Popen(
             ["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
-             "--model", self.model, "--effort", "low", "--system-prompt", self.prompt, "--input-format",
+             "--model", self.model, "--effort", self.effort, "--system-prompt", self.prompt, "--input-format",
              "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             env=env, cwd=tempfile.gettempdir())
@@ -416,9 +417,9 @@ class HTTP(Planner):
     recycle = 8             # these screenshots are uploaded again on every turn
     conn = None
 
-    def __init__(self, model, url, key, prompt=None):
+    def __init__(self, model, url, key, prompt=None, effort="low"):
         self.url, self.key = urlsplit(url), key
-        super().__init__(model, prompt)
+        super().__init__(model, prompt, effort)
 
     def _connect(self):
         kind = http.client.HTTPSConnection if self.url.scheme == "https" else http.client.HTTPConnection
@@ -488,12 +489,13 @@ class Anthropic(HTTP):
         content = parts(text, jpeg, lambda data: {"type": "image", "source": {
             "type": "base64", "media_type": "image/jpeg", "data": data}})
         self.messages.append({"role": "user", "content": content})
-        body = {"model": self.model, "max_tokens": 4096, "stream": True, "system": self.prompt,
+        low = self.effort == "low"      # what it thinks counts in max_tokens too
+        body = {"model": self.model, "max_tokens": 4096 if low else 64000, "stream": True, "system": self.prompt,
                 "messages": self.messages, "cache_control": {"type": "ephemeral"},
-                "output_config": {"effort": "low"}}
-        if "sonnet-5-5" in self.model:
+                "output_config": {"effort": self.effort}}
+        if low and "sonnet-5-5" in self.model:
             body["thinking"] = {"type": "between_tools"}        # no thinking before the first command
-        elif "haiku-5-5" in self.model:
+        elif low and "haiku-5-5" in self.model:
             body["thinking"] = {"type": "disabled"}
         blocks, complete = [], False
         for ev in self._events(self._post("/messages", body), ended):
@@ -523,13 +525,11 @@ class Anthropic(HTTP):
 
 
 class OpenAICompatible(HTTP):
-    effort = "low"
-
-    def __init__(self, model, url, key, vendor, prompt=None):
+    def __init__(self, model, url, key, vendor, prompt=None, effort="low"):
         self.grid = "gemini" in model
-        if vendor in ("ollama", "lmstudio"):
-            self.effort = "none"
-        super().__init__(model, url, key, prompt)
+        if vendor in ("ollama", "lmstudio") and effort == "low":
+            effort = "none"
+        super().__init__(model, url, key, prompt, effort)
 
     def _headers(self):
         return {"Authorization": f"Bearer {self.key}"} if self.key else {}
@@ -542,14 +542,17 @@ class OpenAICompatible(HTTP):
         body = {"model": self.model, "messages": self.messages, "stream": True}
         if self.effort:
             body["reasoning_effort"] = self.effort
-        try:
-            r = self._post("/chat/completions", body)
-        except APIError as e:
-            if not (self.effort and e.status in (400, 422) and "reason" in str(e).lower()):
-                raise
-            self.effort = None          # not every model has this setting
-            del body["reasoning_effort"]
-            r = self._post("/chat/completions", body)
+        while True:
+            try:
+                r = self._post("/chat/completions", body)
+                break
+            except APIError as e:
+                if not (self.effort and e.status in (400, 422) and "reason" in str(e).lower()):
+                    raise
+                self.effort = "high" if self.effort in ("xhigh", "max") else None      # not every model has these levels, or any
+                body.pop("reasoning_effort")
+                if self.effort:
+                    body["reasoning_effort"] = self.effort
         reply = ""
         for ev in self._events(r, ended):
             if ev.get("error"):
@@ -584,13 +587,13 @@ def endpoint(vendor):
     return url.rstrip("/"), key
 
 
-def make(spec, prompt=None):
+def make(spec, prompt=None, effort="low"):
     vendor, model = split(spec)
     if vendor == "claude":
-        p = ClaudeCLI(model, prompt)
+        p = ClaudeCLI(model, prompt, effort)
     else:
         url, key = endpoint(vendor)
-        p = Anthropic(model, url, key, prompt) if vendor == "anthropic" else OpenAICompatible(model, url, key, vendor, prompt)
+        p = Anthropic(model, url, key, prompt, effort) if vendor == "anthropic" else OpenAICompatible(model, url, key, vendor, prompt, effort)
     p.limits = sight.limits(f"{vendor}:{model}")       # the largest picture it takes as it is
     return p
 

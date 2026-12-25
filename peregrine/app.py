@@ -21,6 +21,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
                                       lock=on|off (whether the screen may lock while Peregrine runs),
                                       sleep=on|off (stop listening after 2 minutes of quiet; off: keep listening),
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
+                                      effort=low (or medium, high, xhigh, max: how much the model thinks before it acts),
                                       voice_name=bm_george, voice_speed=1.25
 
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
@@ -85,7 +86,9 @@ def parse_setting(text):
     name, _, value = text.partition("=")
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
-        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, voice_name, voice_speed")
+        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, voice_speed")
+    if name == "effort" and value not in keys.EFFORTS:
+        raise ValueError(f"{name} is one of: {', '.join(keys.EFFORTS)}")
     if kind is bool:
         if value not in ("on", "off"):
             raise ValueError(f"{name} is on or off")
@@ -483,6 +486,8 @@ def serve(a):
         if name == "wait":
             speech.wait = value
             speech.tell(f"wait {value}")
+        if name == "effort" and change_model(conf["model"], value):
+            show("idle", f"Reasoning effort: {value}")
         bridge.setting.emit(name, value)
 
     def clear_history():
@@ -508,16 +513,23 @@ def serve(a):
         except Exception as e:              # it can wait until after the next conversation
             print(f"personality not updated: {e}", flush=True)
 
-    def use(spec):
+    def change_model(spec, effort):
         try:
-            new = planner.make(spec)
+            new = planner.make(spec, None, effort)
         except Exception as e:
             return show("error", str(e))
         old, agent.planner = agent.planner, new
-        keys.save(model=spec)
-        show("idle", f"Using {spec}")
-        with old.lock:                      # let a running turn finish
-            old.close()
+
+        def close():
+            with old.lock:                  # let a running turn finish
+                old.close()
+        run(close)()
+        return True
+
+    def use(spec):
+        if change_model(spec, conf["effort"]):
+            conf.update(keys.save(model=spec))
+            show("idle", f"Using {spec}")
 
     def toggle():
         if voice.speaking:
@@ -857,9 +869,9 @@ def serve(a):
     except Exception as e:
         print(f"no live model list: {e}", flush=True)
     try:
-        first = planner.make(conf["model"])
+        first = planner.make(conf["model"], None, conf["effort"])
     except Exception as e:                  # a missing key must not stop the app from opening
-        first = planner.make("claude:sonnet")
+        first = planner.make("claude:sonnet", None, conf["effort"])
         st["problem"] = f"{e}. Using claude:sonnet"
     agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,

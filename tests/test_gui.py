@@ -288,6 +288,16 @@ class StartingTest(unittest.TestCase):
         w.options["listen_at_start"].click()
         self.assertEqual(changed, ["listen_at_start=off"])
 
+    def test_the_effort(self):
+        changed = []
+        w = self.window(changed)
+        self.assertEqual((w.effort.currentData(), w.effort.currentText(), w.effort.count()), ("low", "Low (default)", 5))
+        w.effort.setCurrentIndex(2)
+        w.effort.activated.emit(2)
+        self.assertEqual(changed, ["effort=high"])
+        w.set_option("effort", "max")                               # changed elsewhere: shown, not saved again
+        self.assertEqual((w.effort.currentData(), changed), ("max", ["effort=high"]))
+
     def test_it_opens_once_it_can_hear(self):
         w = self.window()
         self.assertEqual(w.pages.currentIndex(), 0)         # nothing to wait for

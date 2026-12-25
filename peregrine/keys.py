@@ -15,9 +15,10 @@ def set_key(vendor, key):
     backends.load("system").secret_set(vendor, key)
 
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")      # how much the model thinks before it acts
 # The model: at start the app makes it the newest Opus in the live list (see app.main); claude:opus means that too.
 DEFAULTS = {"model": "claude:opus", "voice": True, "subtitles": True, "wake": False, "history": True, "lock": True, "sleep": True, "wait": 1100,
-            "listen_at_start": True, "voice_name": "bm_george", "voice_speed": 1.25}
+            "effort": "low", "listen_at_start": True, "voice_name": "bm_george", "voice_speed": 1.25}
 
 
 def settings():

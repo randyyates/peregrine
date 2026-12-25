@@ -221,7 +221,37 @@ app.serve(types.SimpleNamespace(window=False))
 """
 
 
+EFFORT = r"""
+def play():
+    until(lambda: "on" in box and "window" in box and getattr(box.get("d"), "shortcut", None))
+    made = []
+    planner.make = lambda *a: made.append(a) or model
+    box["on"]["Set"]("effort=high")
+    until(lambda: ("idle", "Reasoning effort: high") in statuses)
+    box["on"]["Use"]("claude:sonnet")               # another model keeps it
+    until(lambda: ("idle", "Using claude:sonnet") in statuses)
+    box["on"]["Set"]("effort=huge")
+    until(lambda: any(s[0] == "error" for s in statuses))
+    time.sleep(0.3)
+    out = {"made": [(a[0], a[2]) for a in made], "saved": keys.settings()["effort"], "shown": box["window"].effort.currentData()}
+    sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
+    os._exit(0)
+
+"""
+
+
 class CallTest(unittest.TestCase):
+    def test_the_effort_changes_at_once_and_stays(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
+            env.pop("PEREGRINE_VAULT", None)
+            run = subprocess.run([sys.executable, "-c", SETUP + EFFORT + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+        line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
+        self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
+        out = json.loads(line.split("RESULT ", 1)[1])
+        self.assertEqual([m[1] for m in out["made"]], ["high", "high"])
+        self.assertEqual((out["made"][1][0], out["saved"], out["shown"]), ("claude:sonnet", "high", "high"))
+
     def test_a_reply_that_was_never_heard_is_weighed_again(self):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
