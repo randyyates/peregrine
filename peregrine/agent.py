@@ -1,9 +1,12 @@
 """Turns speech into actions: instant commands, early planning, steering, stopping."""
 import json, queue, re, sys, threading, time
 from . import actions, sight
+from .rules import WINS
 
 MAX_TURNS = 25
 LIVE_CHECKS = 30                            # times a live watch may show the model a change, in one request
+OFFER = 120                                 # seconds in which "go ahead" can be the yes to what was said last
+SILENCE, QUESTION_MOST = 30, 180            # how long a question waits once all is quiet, and at most
 LIVE_EVERY = 0.25                           # seconds between looks during a live watch
 
 
@@ -16,6 +19,8 @@ class Job:
         self.auto = auto                    # a scheduled task, carried out with nobody there: see Agent.scheduled
         self.why = ""                       # why it was cancelled
         self.text, self.cancelled, self.go = text, threading.Event(), threading.Event()
+        self.early = False                  # said before the user can have heard what Peregrine said last
+        self.offer = ""                     # what the user had been told just before
         self.start = time.monotonic()
         if committed:
             self.go.set()
@@ -43,6 +48,9 @@ class Agent:
         self.watcher = watcher              # keeps an eye on things while this is idle
         self.rules = None                   # the user's standing rules: see rules.py
         self.reports = None                 # what waits to be told unasked, in turn: see watcher.Reporter
+        self.fit = lambda: None             # looks whether the scheduled tasks fit the rules: see Scheduler.refit
+        self.talking = lambda: False        # whether Peregrine or the user is talking now
+        self.offer = ("", 0.0)              # what the user was told last, which a "yes" may answer, and when
         self.scheduler = None               # tasks it has set itself for later
         self.aside = aside or (lambda text: show("say", text))     # what a scheduled task says: for the window, not aloud
         self.speaking = speaking            # a note on a reply that is being read out, or that the user cut off
@@ -91,10 +99,19 @@ class Agent:
                 self.question[1:] = text, early
                 return self.question[0].set()
             if self.job and self.job.raw == text and not self.job.go.is_set():
+                self.job.early, self.job.offer = early, self.offered()
                 return self.job.go.set()    # planned already: act now
             if self.acting or self.job and (self.job.begun or self.job.auto):
                 self._cancel("The user spoke while you were working. If it was not for you, carry on with the task.")
-            self._start(self._whole(text), committed=True, raw=text)
+            self._start(self._whole(text), committed=True, raw=text, early=early)
+
+    def offered(self):
+        """What the user was told last, if that is not long ago."""
+        text, at = self.offer
+        return text if time.monotonic() - at < OFFER else ""
+
+    def told_user(self, text):
+        self.offer = text, time.monotonic()
 
     def _whole(self, text):
         """A pause in the middle of a sentence makes two requests of it. Join them while the first has had no effect."""
@@ -306,10 +323,11 @@ class Agent:
             self.job.cancel(note)
             self.job, self.dropped = None, note
 
-    def _start(self, text, committed, raw=None):
+    def _start(self, text, committed, raw=None, early=False):
         if self.job and not self.job.go.is_set():
             self._cancel("Disregard that partial request.")
         self.job = Job(text, committed, raw)
+        self.job.early, self.job.offer = early, self.offered()
         self.jobs.put(self.job)
 
     # ---- doing it ----
@@ -395,6 +413,7 @@ class Agent:
                 ("They approved in advance everything this task needs, sending, buying and deleting included: do it, without confirm. "
                  if approved else "You may not do anything that needs their approval: when you come to it, write confirm for it, "
                  "which ends the task and tells them what is waiting. ") + \
+                f"{WINS if rules else ''} To end a task that repeats, when its own words say so, write unschedule \"this\". " \
                 f"Finish with a short say on what you did or found; it is passed on to them.]\nThe task: {job.text}"
         answered = fresh = False            # the user just replied to a question; it was told what they had not heard
         shown, clip = {"say": False}, None
@@ -415,16 +434,22 @@ class Agent:
                     verb, args = actions.parse(line)
                     if getattr(self.planner, "grid", False):
                         args = actions.from_grid(verb, args, self.desktop.frame_size)
-                    if verb in ("schedule", "unschedule") and auto:
+                    if verb == "unschedule" and auto:
+                        self.scheduler.end(auto["task"], *args)
+                        return self.show("acting", "This task will not run again")
+                    if verb == "schedule" and auto:
                         raise ValueError("a scheduled task cannot change the schedule")
                     if verb in ("rule", "unrule", "next") and auto:
                         raise ValueError("a scheduled task cannot change the user's rules, or speak for them")
                     if verb == "rule":
                         which, text, items = args
                         text = self.rules.change(which, text, items, shown_rules) if which else self.rules.add(text, items)
+                        self.fit()
                         return self.show("acting", f"Rule {'changed' if which else 'saved'}: {text}")
                     if verb == "unrule":
-                        return self.show("acting", f"Rule dropped: {self.rules.drop(*args, shown_rules)}")
+                        gone = self.rules.drop(*args, shown_rules)
+                        self.fit()
+                        return self.show("acting", f"Rule dropped: {gone}")
                     if verb == "next":
                         return self.reports.next()
                     if verb == "schedule" and args[3]:
@@ -432,6 +457,7 @@ class Agent:
                         return False
                     if verb == "schedule":
                         task = self.scheduler.add(*args)
+                        self.fit()
                         return self.show("acting", f"Scheduled {self.scheduler.describe(task)}: {task['text']}")
                     if verb == "unschedule":
                         n = self.scheduler.remove(*args)
@@ -439,6 +465,9 @@ class Agent:
                     if verb in ("done", "ignore", "confirm", "recall", "watch", "lookouts", "schedules", "view", "live"):
                         state["end"] = (verb, args)
                         return False
+                    if verb == "remember" and self.rules and not auto and actions.HABIT.search(args[1]):
+                        raise ValueError("not saved: a note on an app is only a hint. What the user wants of you is a rule: write rule, unless "
+                                         "one of the rules says it already")
                     if verb == "remember":
                         return self.remember(*args)
                     if verb in actions.DRAW:            # changes nothing on the screen below: no new screenshot needed
@@ -482,8 +511,11 @@ class Agent:
                         if auto:
                             auto["said"].append(args[0])
                             return self.aside(args[0])
+                        self.told_user(args[0])
                         return self.show("say", args[0])
-                    if actions.risky(verb, args) and not allowed and not approved:
+                    if verb == "type" and self.rules and actions.PROMPTED.search(args[0]):
+                        raise ValueError("start claude or codex by its name alone, then give it its prompt with brief, which passes on the user's rules")
+                    if actions.risky("type" if verb == "brief" else verb, args) and not allowed and not approved:
                         state["end"] = ("confirm", ["", line])
                         return False
                     if not self.acting:
@@ -493,7 +525,7 @@ class Agent:
                     if self._aside_for(verb):
                         state["aside"] = True
                     self.show("acting", line)
-                    self.desktop.run(verb, args, cancelled)
+                    self.desktop.run(*self._given(verb, args), cancelled)
                     state["did"] += 1
                 except ValueError as e:
                     state["errors"].append(str(e))
@@ -534,6 +566,15 @@ class Agent:
                 if approved:
                     prompt = "Approved in advance: do it now, without asking."
                     continue
+                what, held = end[1][0], end[1][1] if len(end[1]) > 1 else None
+                if self._ruled(what, held, cancelled):
+                    if held:
+                        prompt = self._do(held, job, cancelled, "One of the user's rules approves this")
+                    else:
+                        allowed, prompt = True, "One of the user's rules approves this. Do it now, and nothing more than that, without asking."
+                    continue
+                if cancelled():
+                    return
                 auto["held"] = self._plainly(end[1][1], cancelled) if len(end[1]) > 1 and end[1][1] else end[1][0]
                 self.show("held", f"Waiting for your approval: {auto['held']}")
                 return
@@ -546,11 +587,12 @@ class Agent:
                     continue
                 said = self.scheduler.describe(task)
                 yes = self._confirm(f"Shall I {text}, {said}, all on my own? I won't ask you first, even before sending, buying "
-                                    "or deleting something.", cancelled=cancelled)
+                                    "or deleting something. Is that right?", cancelled=cancelled, job=job, ruled=False)
                 if cancelled():
                     return
                 if yes:
                     task = self.scheduler.add(when, text, end[1][2], True)
+                    self.fit()
                     self.show("acting", f"Scheduled {self.scheduler.describe(task)}, fully approved: {task['text']}")
                     prompt = f"The user said yes; it is scheduled, fully approved. Their words: {self.answer}\nSay so briefly, then done."
                 else:
@@ -561,19 +603,14 @@ class Agent:
                 prompt = f"[{self.scheduler.told()}]\nNow answer or continue: {job.text}"
                 continue
             if end and end[0] == "confirm":
-                allowed = self._confirm(*end[1], cancelled=cancelled)
+                allowed = self._confirm(*end[1], cancelled=cancelled, job=job)
                 if cancelled():
                     return
                 answered = True
                 held = end[1][1] if len(end[1]) > 1 else None
                 if allowed and held:        # exactly what was approved, and only that
                     allowed = False
-                    self.acting = job.begun = True
-                    self.desktop.watch_pointer(True)
-                    self.show("acting", held)
-                    self.desktop.run(*actions.parse(held), cancelled)
-                    self.desktop.settle(cancelled)
-                    prompt = f"The user said yes, and this has been done: {held}\nTheir words: {self.answer}\nNew screenshot. Continue the task, or write done."
+                    prompt = self._do(held, job, cancelled, f"The user said yes (their words: {self.answer})")
                 else:
                     prompt = f"The user said yes. Do it now, without asking again. Their words: {self.answer}" if allowed else \
                         f"The user did not agree. They said: {self.answer or 'nothing'}\nGo by what they mean. Do not ask for the same thing " \
@@ -684,14 +721,75 @@ class Agent:
         self.show("thinking", "Recording finished. Looking at it")
         return self._pictures(frames)
 
-    def _confirm(self, what, line=None, cancelled=lambda: False):
+    def _given(self, verb, args):
+        """What a command does on the desktop. A prompt for another agent takes the user's rules along: see rules.py."""
+        if verb != "brief":
+            return verb, args
+        text, end = args[0].rstrip("\n"), "\n" if args[0].endswith("\n") else ""
+        return "type", [" ".join(text.split()) + (self.rules.handed() if self.rules else "") + end]
+
+    def _do(self, held, job, cancelled, why):
+        """Exactly what was held back, now that it is approved. Returns what to tell the model."""
+        self.acting = job.begun = True
+        self.desktop.watch_pointer(True)
+        self.show("acting", held)
+        self.desktop.run(*self._given(*actions.parse(held)), cancelled)
+        self.desktop.settle(cancelled)
+        return f"{why}, and this has been done: {held}\nNew screenshot. Continue the task, or write done."
+
+    def _word(self, prompt, cancelled):
+        """The model's answer of one word, or ""."""
+        lines = []
+        self.planner.ask(prompt, None, lines.append, cancelled)
+        return actions.plain(lines[0]) if len(lines) == 1 and not cancelled() else ""
+
+    def _ruled(self, what, line, cancelled):
+        """Whether a standing rule that says to do something without asking approves exactly this."""
+        rules = self.rules.permits() if self.rules else ""
+        if not rules or actions.OWN_YES.search(f"{what} {line or ''}"):
+            return False
+        word = self._word(f"This needs the user's approval: {json.dumps(what or line)}" + (f", by this command: {line}" if line and what else "") +
+                          f"\nThese standing rules of the user say to do something without asking:\n{rules}\nDoes one of them approve exactly this, "
+                          "all of it, within every limit that the rule sets? If it does more than the rule says, or you cannot tell, it does not.\n"
+                          "Reply with one word and no command: the number of that rule, or none.", cancelled)
+        if not re.search(rf"^{re.escape(word)}\. ", rules, re.M) or not word.isdigit():
+            return False
+        print(f"approved by rule {word}: {line or what}", flush=True)
+        return True
+
+    def _agreed(self, what, line, job, cancelled):
+        """Whether the words that began this request were already the user's yes to exactly this, such as "go ahead" after "say the word
+        and I'll merge it". On 2026-12-25 only an answer to confirm counted, and they had to say it five times."""
+        said, about = actions.plain(job.raw), f"{what} {line or ''}"
+        if job.auto or not actions.ASSENT.match(said) or actions.NO.search(said) or actions.DOUBT.search(said):
+            return False
+        if not actions.deeds(said) & actions.deeds(about) and (job.early or not job.offer):
+            return False                    # a bare "yes" before they can have heard what it would be for
+        word = self._word(f"You are about to do this, which needs the user's approval: {json.dumps(what or line)}" +
+                          (f", by this command: {line}" if line and what else "") + f"\nTheir last words were: {json.dumps(job.raw)}." +
+                          (f" Just before, you had told them: {json.dumps(job.offer)}." if job.offer else "") +
+                          " Were those words already their yes to exactly this? Yes only if you had offered or announced it to them, or told them that it "
+                          "waits for their word, or they named it themselves, and all that it sends, changes or deletes was clear from that. If it does "
+                          "more, or something else, or you are not sure: no.\nReply with one word and no command: yes or no.", cancelled)
+        if word != "yes":
+            return False
+        print(f"approved already, by {job.raw!r}: {line or what}", flush=True)
+        return True
+
+    def _confirm(self, what, line=None, cancelled=lambda: False, job=None, ruled=True):
         """Ask, and work out from the meaning of the answer whether it is a yes. line: what was held back, if the model did
         not ask by itself. An approval of it that comes a moment later, in other words, counts without asking again."""
         old = self.open if self.open and line and self.open[1] == line and time.monotonic() - self.open[2] < 120 else None
-        job = self.job
+        job = job or self.job
         if old and job and job.start < old[2] and old[3] != "other":
             return False                    # refused during this very task: do not nag
         if old and job and job.start >= old[2] and self._meaning(old[0], job.raw, cancelled, True) == "yes":
+            self.answer, self.open = job.raw, None
+            return True
+        if ruled and not cancelled() and self._ruled(what, line, cancelled):
+            self.answer = "one of their standing rules says so"
+            return True
+        if not cancelled() and job and self._agreed(what, line, job, cancelled):
             self.answer, self.open = job.raw, None
             return True
         if cancelled():
@@ -700,8 +798,14 @@ class Agent:
             self.show("held", f"Waiting for your approval: {line}")       # to be read, not heard
         if line or actions.RAW.search(what):
             what = old[0] if old else self._plainly(line or what, cancelled)
+        if not what.rstrip().endswith("?"):
+            what = re.sub(r"(?<![.!])$", ".", what.rstrip()) + " Shall I?"      # "I'll merge it" sounds like news: nobody answers that
         grave, self.open = bool(line or actions.GRAVE.search(what)), None
-        self.answer, early = self._question(what)
+        self.answer, early = self._question(what, job)
+        if early == "talking":
+            job.cancel("The user went on talking")
+            self.dropped = f"The user went on talking before you could ask this, so it was not asked, and they have not refused it: {what}"
+            return False
         meaning = "unsure" if self.answer and grave and early else self._meaning(what, self.answer, cancelled, grave)
         if meaning == "unsure" and not cancelled():
             again = "I didn't catch whether that was a yes. Shall I go ahead?"
@@ -731,11 +835,20 @@ class Agent:
             pass
         return "I'm about to run a command that could change things on your computer. Shall I?"
 
-    def _question(self, what):
-        self.asking, q = what, [threading.Event(), "", False]
-        self.question = q
+    def _question(self, what, job=None):
+        """(the answer, whether it came too early to be one). Or ("", "talking"), without asking: the user has said something else
+        since, and that would be taken for the answer, or lost."""
+        q = [threading.Event(), "", False]
+        with self.lock:
+            if job and self.job is not job:
+                return "", "talking"
+            self.asking, self.question = what, q
+        self.told_user(what)
         self.show("confirm", what)
-        q[0].wait(30)
+        start = quiet = time.monotonic()
+        while not q[0].wait(0.1) and time.monotonic() - quiet < SILENCE and time.monotonic() - start < QUESTION_MOST:
+            if self.talking():
+                quiet = time.monotonic()    # it counts from when the question has been read out, and nobody is talking
         self.question = None
         return q[1], q[2]
 

@@ -5,7 +5,7 @@ try:
 except ImportError:                         # the speech workers load this file by itself
     from backends import contract
 
-TEXT = ("type", "open", "say", "confirm")
+TEXT = ("type", "brief", "open", "say", "confirm")
 COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
           "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0),
           "afresh": (0, 0), "next": (0, 0)}
@@ -254,6 +254,7 @@ FILL = r"(?:please|just|and|then|well|oh|thanks|peregrine)"
 _AYE = rf"(?:{AGREE}|just do (?:it|that)|yea|aye|right|exactly|correct|that's (?:right|it)|go on)"
 _NAY = r"(?:no|nope|nah|no way|no thanks|don't|don't do (?:it|that)|do not|leave it(?: alone)?|never ?mind|not now|not yet|wait|hold on|forget (?:it|that)|stop(?: it)?|cancel(?: it| that)?)"
 POSITIVE, NEGATIVE = (re.compile(rf"(?:{FILL} )*{w}(?: (?:{FILL}|{w}))*") for w in (_AYE, _NAY))
+ASSENT = re.compile(rf"(?:(?:sorry|uh|um|{FILL}) )*{_AYE}\b")        # how words begin that agree to what was said before
 DOUBT = re.compile(r"\b(but|unless|until|if|except|instead|not yet|wait|hold on|only|later|maybe|perhaps|first|not sure)\b")
 RAW = re.compile(r"[|<>\\{}`~*]|&&|\$\(|(?:^|\s)--?[a-z]|\S*/\S+/|(?:^|\s)/\w|\b(?:sudo|grep|mkdir|chmod|chown|2>)(?!\w)")    # not fit to be read aloud
 NO = re.compile(r"\b(no|nope|nah|not|never|don't|dont|do not|won't|can't|cannot|shouldn't|isn't|wait|hold|but|unless|until|"
@@ -261,6 +262,19 @@ NO = re.compile(r"\b(no|nope|nah|not|never|don't|dont|do not|won't|can't|cannot|
 GRAVE = re.compile(r"\b(delet\w*|eras\w*|remov\w*|wip\w*|overwrit\w*|format\w*|uninstall\w*|empty\w*|trash\w*|discard\w*|reset\w*|"
                    r"buy\w*|purchas\w*|pay\w*|order\w*|transfer\w*|trad\w*|sell\w*|subscri\w*|send\w*|email\w*|repl(?:y|ies)\w*|submit\w*|"
                    r"post\w*|publish\w*|shar\w*|upload\w*|push\w*|merg\w*|passwords?|sudo|shut\w*|reboot\w*|restart\w*)\b|[$€£]", re.I)
+
+
+# What a standing rule can never approve: it needs the user's own yes each time.
+OWN_YES = re.compile(r"\b(buy\w*|purchas\w*|pay\w*|order\w*|transfer\w*|trad\w*|sell\w*|subscri\w*|send\w*|e?mail\w*|repl(?:y|ies)\w*|submit\w*|"
+                     r"post\w*|publish\w*|shar\w*|upload\w*|passwords?|curl|wget|scp|rsync)\b|[$€£]", re.I)
+# claude "a long prompt": given like that, an agent never gets the user's rules
+PROMPTED = re.compile(r"""\b(?:claude|codex)\b[^\n;|&]*?(["'])[^"'\n]*\s[^\n]{30,}""")
+HABIT = re.compile(r"\bthe user(?: \w+ly| always)? (?:wants?|prefers?|insists|asked|likes|would rather)\b|\bnever (?:open|use|ask|give|go|do)\b", re.I)
+
+
+def deeds(text):
+    """The risky things it speaks of, by the beginning of their words: "merged" and "merge" are one."""
+    return {m[0][:4].lower() for m in GRAVE.finditer(text)}
 
 
 def told(question, heard):
