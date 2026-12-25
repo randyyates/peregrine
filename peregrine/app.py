@@ -31,6 +31,7 @@ from . import actions, backends, keys, local, logs, paths, planner, prepare, sch
 from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
+from .rules import Rules
 from .silence import Silence, wish
 from .watcher import Reporter, Watcher
 from .voice import NAME, SAMPLE, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
@@ -336,7 +337,7 @@ def serve(a):
                                 "brief": False, "reply": False}     # listening for an answer to a report only; about to
     conf, silence = keys.settings(), Silence()
     history = History(conf["history"])
-    personality, apps = Personality(history), Apps(history)
+    personality, apps, rules = Personality(history), Apps(history), Rules(history)
     lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
     planner.Planner.note = staticmethod(lambda: personality.note() + apps.note() + lessons.note() + history.note())
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
@@ -520,6 +521,7 @@ def serve(a):
 
     def toggle():
         if voice.speaking:
+            reporter.hush()
             return voice.stop()
         if agent.acting or agent.question:
             return agent.stop("Stopped")
@@ -599,15 +601,16 @@ def serve(a):
             listen(True)
         show("say", "I'm listening.")
 
-    def quiet():
-        """A good moment to speak up unasked."""
+    def quiet(pause=3):
+        """A good moment to speak up unasked: nobody has talked for that many seconds."""
         now = time.monotonic()
         return not (voice.speaking or voice.hold or agent.job or agent.acting or agent.question or st["reply"]) and \
-            now - max(voice.ended, st["talking"]) > 3 and not (st["on"] and now - st["heard"] < 3)
+            now - max(voice.ended, st["talking"]) > pause and not (st["on"] and now - st["heard"] < pause)
 
-    def report(text, needs_answer):
-        """Something that it kept an eye on has happened."""
-        agent.missed[:] = [*agent.missed[-20:], f"You reported, about what you keep an eye on: {text}"]
+    def report(text, needs_answer, full=""):
+        """Something that it kept an eye on has happened. full: all of it, if the text says less."""
+        agent.missed[:] = [*agent.missed[-20:], f"You reported, about what you keep an eye on: {text}" +
+                           (f" (What you know of it: {full[:1500]})" if full else "")]
         if not silence.on and not desktop.engaged(speech.p and speech.p.pid):
             show("say", text)
             st["reply"] = needs_answer      # the microphone opens when it has been said: see tick()
@@ -654,7 +657,7 @@ def serve(a):
             how = f"the script {task['script']}" if task.get("script") else "Claude Code"
             print(f"scheduled, in the background, by {how}: {task['text']}", flush=True)
             bridge.quiet.emit("acting", f"Scheduled task, by {how}: {task['text']}")
-            run(lambda: finish(schedule.carry_out(task, claude_model())))()
+            run(lambda: finish(schedule.carry_out(task, claude_model(), rules=rules.texts())))()
             return None
         if desktop.locked():
             return "the screen was locked"
@@ -669,11 +672,18 @@ def serve(a):
         desktop.hold("sleep", "Peregrine has scheduled tasks" if busy else "")
         desktop.hold("lock", "Peregrine has scheduled tasks" if busy else "" if conf["lock"] else "Screen locking is off in Peregrine")
 
-    def watches_file():
+    def kept(name):
+        """Where something is kept between runs, or None if nothing may be saved."""
         if not history.on:
             return None
         history._make()
-        return os.path.join(history.hidden, "watches.json")
+        return os.path.join(history.hidden, name)
+
+    def waiting(n):
+        """So many reports wait for the user. The window says so: nothing is said aloud before its turn."""
+        if n != st.get("reports", 0):
+            st["reports"] = n
+            bridge.quiet.emit("idle", f"{n} report{'s' if n != 1 else ''} waiting. Say “next” to hear one" if n else "No reports waiting")
 
     def listen(on, brief=False, why=""):
         """brief: for an answer to a report. The screen is shared only if there is one. why: said on the pill when it stops."""
@@ -744,6 +754,7 @@ def serve(a):
                 st["stops"] = st.get("stops", 0) + 1 if stops(text, own) else 0
                 if st["stops"] == 2:
                     voice.stop()
+                    reporter.hush()
             return
         early = "unheard" if voice.unheard else voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
         if kind in ("maybe", "final") and agent.question and early is True:      # cutting in on the question itself is an answer to it
@@ -759,6 +770,7 @@ def serve(a):
                     cut_in(text) if st["on"] else voice.stop()
                 if kind == "final":         # only the talking had to stop
                     voice.release()
+                    reporter.hush()
                     agent.missed.append(f"The user said: {text}")
                 return
             if phantom(text):
@@ -835,8 +847,11 @@ def serve(a):
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
                   screens=lambda: overlay.named, lessons=lessons, setting=setting)
     agent.lost = lost
-    reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report)
-    watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, watches_file)
+    reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,
+                        rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
+    watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
+    watcher.forgotten = reporter.forget
+    agent.rules, agent.reports = rules, reporter
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
     speech, voice, ear = Speech(on_speech, conf["wait"]), Voice(on_voice), Interruption()
