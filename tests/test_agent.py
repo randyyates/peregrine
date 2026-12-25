@@ -390,7 +390,7 @@ class AgentTest(unittest.TestCase):
         a, d, p = self.make(['confirm "Send it to Sam"'], ["done"])
         a.final("send the draft to sam")
         until(lambda: a.question)
-        self.assertEqual(a.asking, "Send it to Sam")
+        self.assertEqual(a.asking, "Send it to Sam. Shall I?")
 
     def test_a_yes_to_something_risky_must_follow_the_question(self):
         self.assertEqual(self.confirm("Delete it", "yeah", "yeah", early=True)[:2], (False, 2))     # meant for what it was saying
@@ -416,7 +416,7 @@ class AgentTest(unittest.TestCase):
         a, d, p = self.make(['confirm "Run ls ~/bin | grep x"'], ['confirm "I will look for it."'])
         a.final("look for it please")
         until(lambda: a.question)
-        self.assertEqual(self.questions(), ["I will look for it."])
+        self.assertEqual(self.questions(), ["I will look for it. Shall I?"])     # a question, always
         a.stop("")
 
     def test_a_yes_runs_exactly_what_was_held_back(self):

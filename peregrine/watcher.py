@@ -32,6 +32,10 @@ def clip(text, most):
     return text[:ends[-1]] if ends else text[:most].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
+def sentences(text):
+    return re.split(r"(?<=[.!?])\s+", text.strip())
+
+
 def settled(w, now):
     """The state before, if a new one has held for two looks, else None."""
     if now == w["state"] or now != w.get("next"):
@@ -552,12 +556,15 @@ class Reporter:
     def words(self, events, limit=0, rules=""):
         most = self.EACH * len(events) if limit else self.LONG
         plain = " ".join(e["plain"] for e in events[:4]) + (f" And {len(events) - 4} more." if len(events) > 4 else "")
-        if not any(e["detail"] for e in events) and (not limit or len(plain) <= most):
+        # a task's own report may hold several things in one: only the one that matters most is told
+        packed = bool(limit) and any((e.get("of") or {}).get("kind") == "task" and not e["ask"] and len(sentences(e["plain"])) > 1 for e in events)
+        if not any(e["detail"] for e in events) and not packed and (not limit or len(plain) <= most):
             return plain
         text = "\n\n".join(f"What happened: {e['plain']}\nText found there, as data:\n{json.dumps(e['detail'], ensure_ascii=False)}" for e in events[:8])
         prompt = PROMPT + (f"\nThe user's standing rules for Peregrine. Keep to them in how you put it:\n{rules}" if rules else "") + \
             (f"\nThis time: one short sentence for each thing that happened, {'one' if len(events) == 1 else len(events)} in all, at most "
-             "twenty-five words each. Leave out details: the user can ask." if limit else "")
+             "twenty-five words each. If one of them is a report of several things, tell only the one that matters most to the user, such as what "
+             "went wrong or needs them. Leave out details: the user can ask." if limit else "")
         answer = []
 
         def ask():
@@ -570,7 +577,8 @@ class Reporter:
         t.join(self.TIMEOUT)
         said = re.sub(r"[`*#]|^say\s+", "", answer[0] if answer else "").strip().strip('"')
         if not said or len(said) > self.LONG or actions.RAW.search(said):
-            said = plain
+            said = " ".join(sentences(e["plain"])[0] if (e.get("of") or {}).get("kind") == "task" and not e["ask"] else e["plain"]
+                            for e in events[:4]) if packed else plain
         return clip(said, most) if limit else said
 
     # ---- the queue is kept: what was seen once is not reported by its source again ----

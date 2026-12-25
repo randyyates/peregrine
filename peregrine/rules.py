@@ -9,6 +9,14 @@ from .history import MARKS
 
 MOST, LENGTH = 30, 300                      # rules, and characters in one: all of them go with every request
 HEAD = "The rules you gave Peregrine. It keeps to them in everything it says and does. Change or delete any line; one rule a line.\n\n"
+# A task's words are Peregrine's own, written earlier; the rules are the user's. On 2026-12-25 "never delete" in a task beat the
+# user's rule to clean up, all night: nothing had said which of the two wins.
+WINS = "You wrote the task's words yourself, earlier. Where they and a standing rule of the user differ, the rule wins. What a rule says to do " \
+       "without asking is approved: that, exactly as the rule limits it, and nothing wider; never buying, paying, sending or posting. When you " \
+       "hand work to anyone else, pass on the rules that bear on it, and never forbid them what a rule asks for."
+# A rule that may stand for an approval says so itself. "Never ask again for the same approval" does not: it needs a yes first.
+PERMITS = re.compile(r"\bwithout (?:asking|approval|my (?:approval|ok(?:ay)?)|confirm\w*|checking)|\bautomatically\b|\bno need to ask\b|"
+                     r"\b(?:don't|do not|needn't|never) (?:have to |need to )?ask (?:me )?(?:first|before|for (?:my )?(?:approval|permission)(?! again))", re.I)
 LINE = re.compile(r"(?:[-*]|\d+[.)])\s+(.*?)(?:\s*\((\d{4}-\d\d-\d\d)?(?:, )?(?:(\d) at a time)?\))?\s*")
 
 
@@ -36,8 +44,19 @@ class Rules:
     def note(self):
         """For every request."""
         rules = self.texts()
-        return "[Standing rules from the user. They always hold, in every reply, and come before your own habits and style. They never " \
-               f"replace an approval that is needed.\n{rules}]\n" if rules else "[The user has given you no standing rules yet.]\n"
+        return "[Standing rules from the user. They always hold, in every reply, and come before your own habits, your notes and the " \
+               "words of your own tasks. A rule that says to do something without asking is the approval of exactly that, never of anything " \
+               f"wider, and never of buying, paying, sending or posting.\n{rules}]\n" if rules else "[The user has given you no standing rules yet.]\n"
+
+    def permits(self):
+        """The rules that say to do something without asking, numbered: see Agent._ruled."""
+        return "\n".join(f"{n}. {r['text']}" for n, r in enumerate(self.all(), 1) if PERMITS.search(r["text"]))
+
+    def handed(self):
+        """For another agent that is given work, on the same line as its prompt: a line break would send that."""
+        rules = " ".join(f"{n}) {r['text']}" for n, r in enumerate(self.all(), 1))
+        return " [Standing rules of the user, given to their assistant Peregrine, who writes this. Keep to those that bear on this work; " \
+               f"where they and the words above differ, the rules win: {rules}]" if rules else ""
 
     def _which(self, name, shown):
         """The rule meant by its number in the list that the model was shown, or by words of it."""

@@ -115,7 +115,8 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 - **Stop it** by saying "stop", pressing Meta+Space or moving your mouse.
 - **When it asks for approval,** answer in your own words: "just do it" and "leave it" count as much as yes and no. If it
   cannot tell, it asks once more. It says in plain words what will happen; the window also shows the command itself. A yes to something
-  risky counts only once the question has begun.
+  risky counts only once the question has begun. You have 30 seconds from when it has finished speaking. A yes to what it has just
+  offered or told you ("say the word and I'll merge it") counts as well, and it does not ask again.
 - **To let it rest,** ask it in any words to stop listening, and later to come back. While it rests, a local model
   ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening", or
   "Hey Peregrine" if `wake` is on.
@@ -169,7 +170,15 @@ tested mainly against a stand-in server.
 ## Rules
 Your rules are kept in `Rules.md` in [the vault](#the-vault), one a line, until you change or drop them; you may edit the note as well.
 Every request carries all of them, and so do scheduled tasks and the model that words a report nobody asked for. There can be 30, of at
-most 300 characters. A rule never replaces an approval: Peregrine still asks before it sends, buys or deletes something.
+most 300 characters.
+
+- **Rules win.** Where the words of a scheduled task differ from a rule, the rule counts. When a rule or a task changes, and at the
+  start, Peregrine compares all tasks with the rules, changes what conflicts and tells you in a sentence. The words from before are
+  kept in the log, and a task never gains an approval that way.
+- **A rule can approve** what it names, if it says so itself ("clean up finished worktrees without asking"): that and nothing wider,
+  as your model judges it. Buying, paying, sending and posting always need your own yes.
+- **Other agents get them too.** A prompt that Peregrine types for Claude Code or Codex carries your rules at its end, and the
+  scripts it has written for tasks are written by them.
 
 A rule on how many things to tell you at a time also sets a number (`1 at a time` at the end of its line), and Peregrine's own reports
 keep to it whatever the model does:
@@ -191,17 +200,17 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
   5 minutes. Times are this computer's local time. Up to 30 tasks.
 - **On the screen or in the background.** A task that needs no screen runs in the background, in your home folder: by its script,
   or else through Claude Code. Others use the screen like any request: they wait until nobody is talking to Peregrine, and if you
-  move the mouse or speak, the task gives way and tries again 10 minutes later. A task cannot schedule further tasks.
+  move the mouse or speak, the task gives way and tries again 10 minutes later. A task cannot schedule further tasks, and can cancel only itself.
 - **Scripts.** A background task becomes a script as soon as it is set: Claude Code writes one, or reuses one that fits, and tests
   it. Each run then just runs that command, and a model only puts what it printed into a sentence. The scripts are kept in
   `~/.local/share/peregrine/scripts/`, listed in its `INDEX.md`, and read keys from the desktop keyring, never from the script.
   While writing one, Claude Code may only create and edit files in that folder and run scripts from it. A script for a task
-  without full approval leaves out anything that needs approval; one for a fully approved task has a `--dry-run` option, and is
+  without full approval leaves out anything that needs approval, except what one of your rules says to do without asking; one for a fully approved task has a `--dry-run` option, and is
   tested only with it. A task that needs judgement or the screen keeps its words instead. The window marks tasks that run by a
   script. If a script fails, a task that changes nothing is done by
   Claude Code that time, and the script is written anew; a fully approved task is not run a second time.
 - **Approval.** Unless you say so, a task does nothing that would need your approval (sending, buying, deleting, a risky
-  command): it stops there and tells you what is waiting. If you say it may go ahead without asking, Peregrine asks you once to
+  command), except what one of your rules approves: it stops there and tells you what is waiting. If you say it may go ahead without asking, Peregrine asks you once to
   confirm that; then the task never waits, and a background task runs Claude Code with all permission checks off.
 - **Late runs.** A task that could not run on time (Peregrine was closed, the screen was locked, you were busy with it) runs as
   soon as it can, up to 6 hours late. After that it is skipped, and Peregrine tells you. A run that has begun is never begun

@@ -612,6 +612,7 @@ def serve(a):
         agent.missed[:] = [*agent.missed[-20:], f"You reported, about what you keep an eye on: {text}" +
                            (f" (What you know of it: {full[:1500]})" if full else "")]
         if not silence.on and not desktop.engaged(speech.p and speech.p.pid):
+            agent.told_user(text)
             show("say", text)
             st["reply"] = needs_answer      # the microphone opens when it has been said: see tick()
             return
@@ -642,15 +643,31 @@ def serve(a):
             name = schedule.short(task["text"], 60)
             print(f"writing a script for: {task['text']}", flush=True)
             bridge.quiet.emit("acting", f"Writing a script for the task: {name}")
-            line, why = schedule.author(task, claude_model())
+            line, why = schedule.author(task, claude_model(), rules=rules.texts())
             print(f"script for {task['id']}: {line or 'none, ' + str(why)}", flush=True)
             if scheduler.set_script(task["id"], line, why):
                 bridge.quiet.emit("idle", f"The task “{name}” will run the script {line}" if line else
                                   f"No script for “{name}”: {why}. Claude Code will do it each time")
         run(write)()
 
+    fitting = threading.Lock()
+
+    def fit():
+        """Look whether the scheduled tasks still fit the rules, if either has changed since they were last compared."""
+        def look():
+            with fitting:
+                try:
+                    changed = scheduler.refit(rules.texts(), lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
+                    if changed:
+                        reporter.put(changed)
+                except Exception as e:      # tried again when the next task is due
+                    print(f"tasks not compared with the rules: {e!r}", flush=True)
+        if not silence.on and scheduler.unfitted(rules.texts()):
+            run(look)()
+
     def begin(task, finish):
         """A scheduled task is due. Returns why it cannot begin now, or None."""
+        fit()                               # the user may have edited the note of the rules
         if silence.on:
             return "I was in silent mode"
         if task["background"]:
@@ -757,12 +774,13 @@ def serve(a):
                     reporter.hush()
             return
         early = "unheard" if voice.unheard else voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
-        if kind in ("maybe", "final") and agent.question and early is True:      # cutting in on the question itself is an answer to it
+        asking = agent.asking if agent.question else agent.offered()
+        if kind in ("maybe", "final") and asking and early is True:      # cutting in on the question itself is an answer to it
             early = not (voice.answering(e["since"] + 0.5, True) or
-                         voice.answers(e.get("ended", time.monotonic()), agent.asking))
+                         voice.answers(e.get("ended", time.monotonic()), asking))
         if kind in ("maybe", "final"):
             quiet = stops(text, own) and (voice.speaking or voice.hold)
-            heard, text = text, without_echo(text, own, e.get("since", 0), voice.stopped(), voice.hold)
+            heard, text = text, without_echo(text, own, e.get("since", 0), voice.stopped(), voice.hold, e.get("ended"))
             if kind == "final" and text != heard:   # what was taken for its own voice, to check later
                 print(f"taken for its own voice: {heard!r} -> {text!r} (it said: {own!r})", flush=True)
             if quiet and not actions.STOP.fullmatch(actions.plain(text)):
@@ -851,7 +869,8 @@ def serve(a):
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
     watcher.forgotten = reporter.forget
-    agent.rules, agent.reports = rules, reporter
+    agent.rules, agent.reports, agent.fit = rules, reporter, lambda: fit()
+    agent.talking = lambda: voice.speaking or voice.hold or time.monotonic() - st["talking"] < 1
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
     speech, voice, ear = Speech(on_speech, conf["wait"]), Voice(on_voice), Interruption()
@@ -904,6 +923,7 @@ def serve(a):
     watcher.start()
     reporter.start()
     scheduler.start()
+    fit()
     started.set()
     if not st["speech"]:
         run(set_up)()

@@ -120,15 +120,24 @@ def echo_flags(heard, spoken, silent=False):
 
 
 PREROLL = 0.5                               # seconds of sound from before the user was noticed, in what is heard
+OUTLASTS = 0.15                             # an echo cannot last this much longer than that
 TAIL = 0.3                                  # how long a room and its speakers carry its voice on after it stops
 
 
-def without_echo(heard, spoken, since, stopped, hold=False):
+def short_answer(heard):
+    """A yes, a no, or a few words such as "push it"."""
+    said = actions.plain(heard)
+    return len(said.split()) <= 3 and bool(actions.POSITIVE.fullmatch(said) or actions.NEGATIVE.fullmatch(said) or actions.GRAVE.match(said))
+
+
+def without_echo(heard, spoken, since, stopped, hold=False, ended=None):
     """What the user said. heard: the text of the sound from `since` on; spoken: what Peregrine said meanwhile (see
     Voice.recent); stopped: when its voice had died away, or None while it is still talking; hold: the user cut in.
     Once its voice has died away, its echo can only come first: words of its own after the user's are the user's,
-    as in an answer that repeats the question ("should it commit and push?" "Yes, commit and push")."""
-    if not spoken:
+    as in an answer that repeats the question ("should it commit and push?" "Yes, commit and push").
+    ended: when the sound ended. A short answer that went on after its voice had died away is the user's, even if it is a word
+    of the question: "Shall I say yes?" "Yes"."""
+    if not spoken or stopped and ended and ended >= stopped + OUTLASTS and short_answer(heard):
         return heard
     if stopped is None or hold:             # it was talking over them, or they over it: the echo may be anywhere
         return "" if is_echo(heard, spoken, sure=hold) else strip_echo(heard, spoken, hold)
