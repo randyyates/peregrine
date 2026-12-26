@@ -315,17 +315,36 @@ def serve(a):
     app = desk.application()                # before Qt is loaded here: a backend may have to prepare for that
     from PySide6 import QtCore, QtWidgets
     from .agent import Agent
-    from .gui import Overlay, Pill, Subtitles, Tray, Window, icon
+    from .gui import Overlay, Pill, Splash, Subtitles, Tray, Window, icon
     app.setApplicationName("peregrine")
     app.setApplicationDisplayName(f"Peregrine {paths.version()}")     # Qt adds it to titles that do not end in it
     app.setWindowIcon(icon())
     app.setQuitOnLastWindowClosed(False)
+    splash = Splash(app)                    # until it can hear and speak: see below
+
+    def meanwhile(f):
+        """What f returns. The splash screen keeps moving while it works."""
+        box = []
+
+        def work():
+            try:
+                box.append((f(), None))
+            except Exception as e:
+                box.append((None, e))
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        while t.is_alive():
+            app.processEvents()
+            t.join(0.02)
+        if box[0][1]:
+            raise box[0][1]
+        return box[0][0]
 
     class Bridge(QtCore.QObject):           # carries events from other threads to Qt's
         status = QtCore.Signal(str, str)
         said = QtCore.Signal(str)
         window = QtCore.Signal()
-        hears = QtCore.Signal()
+        ready = QtCore.Signal(str)          # "ears" or "voice": see Splash
         subtitle = QtCore.Signal(str, bool)
         quiet = QtCore.Signal(str, str)
         watches = QtCore.Signal(list)
@@ -390,6 +409,8 @@ def serve(a):
         return conf["voice"] and st["speech"] and not silence.on
 
     def on_voice(e):
+        if e["ev"] == "ready":
+            return bridge.ready.emit("voice")
         if e["ev"] == "start" and "made" in e:
             print(f"voice: first sound made in {e['made']} ms, then waited {e['waited']} ms for the sound to open", flush=True)
         if e["ev"] == "start" and st.get("voiced"):
@@ -746,7 +767,7 @@ def serve(a):
             if not st["open"] and st["on"]:
                 show("silent", SILENT) if silence.on else show("listening", "Listening")
             st["open"] = True
-            return bridge.hears.emit()
+            return bridge.ready.emit("ears")
         if kind == "died":                  # for example, another program took the GPU's memory
             st["ready"] = st["open"] = False
             if voice.hold:
@@ -862,7 +883,7 @@ def serve(a):
                        "Stop": later(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": later(clear_history),
                        "Quit": lambda: st.update(quit=True), "takeover": later(lambda: agent.takeover())})
     try:                                    # without a model of the user's own: the Opus with the highest version
-        newest = planner.newest_opus(planner.available([])[0])
+        newest = planner.newest_opus(meanwhile(lambda: planner.available([])[0]))
         if newest:
             keys.DEFAULTS["model"] = newest
             conf = keys.settings()
@@ -927,7 +948,8 @@ def serve(a):
     bridge.said.connect(window.said)
     bridge.cleared.connect(window.chat.clear)
     bridge.window.connect(window.bring_up)
-    bridge.hears.connect(window.opened)
+    bridge.ready.connect(splash.got)
+    bridge.status.connect(splash.change)
     bridge.setting.connect(window.set_option)
     bridge.setting.connect(tray.set_option)
     if st.get("problem"):
@@ -940,10 +962,14 @@ def serve(a):
     if not st["speech"]:
         run(set_up)()
     elif conf["listen_at_start"]:
-        window.wait_for_ears()
-        QtCore.QTimer.singleShot(60000, window.opened)      # the first time, speech recognition is downloaded: type meanwhile
+        splash.wait_for("ears", *(["voice"] if conf["voice"] else []))
+        QtCore.QTimer.singleShot(60000, splash.done)        # the first time, speech recognition is downloaded: type meanwhile
         run(listen)(True)
-    if a.window:
+    if splash.need is None:
+        splash.done()                       # it does not listen now: it is ready
+    if a.window and splash.isVisible():
+        splash.closed.connect(window.bring_up)
+    elif a.window:
         window.bring_up()
 
     def tick():

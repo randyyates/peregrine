@@ -54,6 +54,61 @@ class Pill(QtWidgets.QWidget):
         p.drawText(self.rect().adjusted(66, 0, -16, 0), T.AlignVCenter, self.text)
 
 
+class Splash(QtWidgets.QWidget):
+    """Shows that Peregrine is starting, from its first moment until it can hear and speak. It lies over the other windows; clicks and keys go
+    through."""
+    closed = QtCore.Signal()
+
+    def __init__(self, app):
+        super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
+                         T.BypassWindowManagerHint | T.WindowTransparentForInput | T.WindowDoesNotAcceptFocus)
+        self.setAttribute(T.WA_TranslucentBackground)
+        self.setAttribute(T.WA_ShowWithoutActivating)
+        self.need, self.ready = None, set()     # need: what it waits for, once that is known
+        logo = QtWidgets.QLabel(alignment=T.AlignCenter)
+        logo.setPixmap(icon().pixmap(128, 128))
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(56, 40, 56, 44)
+        layout.setSpacing(14)
+        layout.addWidget(logo)
+        layout.addWidget(QtWidgets.QLabel("<b style='font-size:20pt; color:white'>Peregrine</b>", alignment=T.AlignCenter))
+        layout.addWidget(QtWidgets.QLabel("<span style='color:#dfe3ea'>Getting ready to listen…</span>", alignment=T.AlignCenter))
+        layout.addWidget(QtWidgets.QProgressBar(minimum=0, maximum=0, textVisible=False, minimumWidth=220), 0, T.AlignHCenter)
+        backends.load("desktop").prepare_window(self, "pill")
+        self.adjustSize()
+        area = app.primaryScreen().geometry()
+        self.move(area.center() - self.rect().center())
+        self.show()
+
+    def wait_for(self, *need):
+        """Close as soon as each of these was told with got()."""
+        self.need = set(need)
+        self._look()
+
+    def got(self, what):
+        self.ready.add(what)
+        self._look()
+
+    def change(self, state, text):
+        if state in ("error", "off"):
+            self.done()                         # there is nothing to wait for, and the words are to be seen
+
+    def done(self):
+        self.wait_for()
+
+    def _look(self):
+        if self.need is not None and self.need <= self.ready and self.isVisible():
+            self.close()
+            self.closed.emit()
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(T.NoPen)
+        p.setBrush(QtGui.QColor(20, 20, 24, 240))
+        p.drawRoundedRect(self.rect(), 24, 24)
+
+
 class Subtitles(QtWidgets.QWidget):
     """What Peregrine says, near the bottom of the screen."""
     def __init__(self, app):
@@ -870,8 +925,6 @@ class Window(QtWidgets.QWidget):
         self.pages = QtWidgets.QStackedLayout(self)
         self.pages.addWidget(self._conversation(toggle))
         self.pages.addWidget(self._settings(conf, use, setting, clear, preview))
-        self.pages.addWidget(self._starting())
-        self.starting = False
         self.box.setFocus()
 
     def _conversation(self, toggle):
@@ -903,29 +956,6 @@ class Window(QtWidgets.QWidget):
         layout.addWidget(self.chat, 1)
         layout.addLayout(bottom)
         return page
-
-    def _starting(self):
-        logo = QtWidgets.QLabel(alignment=T.AlignCenter)
-        logo.setPixmap(icon().pixmap(128, 128))
-        page = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout(page)
-        layout.addStretch(1)
-        layout.addWidget(logo)
-        layout.addWidget(QtWidgets.QLabel("<b style='font-size:20pt'>Peregrine</b>", alignment=T.AlignCenter))
-        layout.addWidget(QtWidgets.QLabel("Getting ready to listen…", alignment=T.AlignCenter))
-        layout.addWidget(QtWidgets.QProgressBar(minimum=0, maximum=0, textVisible=False, maximumWidth=220), 0, T.AlignHCenter)
-        layout.addStretch(2)
-        return page
-
-    def wait_for_ears(self):
-        """Show that it is starting until opened(), or until it turns out that it cannot listen."""
-        self.starting = True
-        self.pages.setCurrentIndex(2)
-
-    def opened(self):
-        if self.starting:
-            self.starting = False
-            self.show_conversation()
 
     def _settings(self, conf, use, setting, clear, preview):
         self.options = {}
@@ -1007,8 +1037,6 @@ class Window(QtWidgets.QWidget):
         return page
 
     def show_conversation(self):
-        if self.starting:
-            return
         self.pages.setCurrentIndex(0)
         self.box.setFocus()
 
@@ -1045,8 +1073,6 @@ class Window(QtWidgets.QWidget):
     def change(self, state, text):
         if state == "finished":
             return
-        if state in ("error", "off"):
-            self.opened()                   # there is nothing to wait for
         if state in ("listening", "off"):
             self.listening = state == "listening"
             self.button.setText("Stop listening" if self.listening else "Listen")

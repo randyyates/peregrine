@@ -85,6 +85,9 @@ keys.DEFAULTS["listen_at_start"] = globals().get("AT_START", False)
 class Window(gui.Window):
     def __init__(self, *a, **k): super().__init__(*a, **k); box["window"] = self
 gui.Window = Window
+class Splash(gui.Splash):
+    def __init__(self, *a): super().__init__(*a); box["splash"] = self; box["splash first"] = self.isVisible() and "window" not in box
+gui.Splash = Splash
 
 
 class Speech:
@@ -196,12 +199,14 @@ START = r"""
 def play():
     until(lambda: "window" in box and "hear" in box)
     time.sleep(1)
-    page = lambda: (time.sleep(0.2), box["window"].pages.currentIndex())[1]
-    out = {"open": box.get("open", False), "loading": page(), "said": statuses[:]}
+    page = lambda: (time.sleep(0.2), box["splash"].isVisible())[1]
+    out = {"first": box["splash first"], "open": box.get("open", False), "loading": page(), "said": statuses[:]}
     box["hear"]({"ev": "ready"})
     out["loaded"] = page(), ("listening", "Listening") in statuses
     box["hear"]({"ev": "open"})
     out["hears"] = page(), ("listening", "Listening") in statuses
+    box["voice"]._event({"ev": "ready"})
+    out["speaks"] = page()
     sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
     os._exit(0)
 
@@ -281,11 +286,12 @@ class CallTest(unittest.TestCase):
         out = self.start(True)
         self.assertTrue(out["open"])
         self.assertIn(["listening", "Loading speech recognition…"], out["said"])
-        self.assertEqual((out["loading"], out["loaded"], out["hears"]), (2, [2, False], [0, True]))     # only once the microphone is open
+        self.assertTrue(out["first"])                               # the splash screen, before anything else
+        self.assertEqual((out["loading"], out["loaded"], out["hears"], out["speaks"]), (True, [True, False], [True, True], False))
 
     def test_it_can_start_without_listening(self):
         out = self.start(False)
-        self.assertEqual((out["open"], out["loading"], out["hears"]), (False, 0, [0, False]))
+        self.assertEqual((out["open"], out["loading"], out["hears"]), (False, False, [False, False]))
 
     def test_a_call(self):
         """The whole app off screen, with a scripted microphone, voice and model."""

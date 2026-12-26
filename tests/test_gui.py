@@ -2,7 +2,7 @@ import os, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtGui, QtWidgets
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
-from peregrine import keys, paths
+from peregrine import gui, keys, paths
 from peregrine.gui import Overlay, Window, on_desktop, region_name, scale_for
 from tests.test_agent import AgentTest, until
 
@@ -298,28 +298,31 @@ class StartingTest(unittest.TestCase):
         w.set_option("effort", "max")                               # changed elsewhere: shown, not saved again
         self.assertEqual((w.effort.currentData(), changed), ("max", ["effort=high"]))
 
-    def test_it_opens_once_it_can_hear(self):
-        w = self.window()
-        self.assertEqual(w.pages.currentIndex(), 0)         # nothing to wait for
-        w.wait_for_ears()
-        starting = w.pages.currentWidget()
-        self.assertNotEqual(w.pages.currentIndex(), 0)
-        w.change("listening", "Loading speech recognition…")
-        w.close()
-        w.show_conversation()
-        self.assertIs(w.pages.currentWidget(), starting)    # not before its time
-        w.opened()
-        self.assertEqual(w.pages.currentIndex(), 0)
-        w.gear.click()
-        w.opened()                                          # told again: the settings stay
-        self.assertEqual(w.pages.currentIndex(), 1)
 
-    def test_it_opens_when_it_cannot_listen(self):
+class SplashTest(unittest.TestCase):
+    def setUp(self):
+        self.s, self.closed = gui.Splash(app), []
+        self.s.closed.connect(lambda: self.closed.append(1))
+        self.addCleanup(self.s.close)
+
+    def test_it_stays_until_peregrine_can_hear_and_speak(self):
+        self.assertTrue(self.s.isVisible())                         # from the first moment
+        self.s.got("voice")                                         # before it is known what to wait for
+        self.assertTrue(self.s.isVisible())
+        self.s.wait_for("ears", "voice")
+        self.s.change("listening", "Loading speech recognition…")
+        self.assertTrue(self.s.isVisible())
+        self.s.got("ears")
+        self.assertEqual((self.s.isVisible(), self.closed), (False, [1]))
+        self.s.got("ears")                                          # the microphone was opened again: it stays away
+        self.assertEqual((self.s.isVisible(), self.closed), (False, [1]))
+
+    def test_it_goes_when_there_is_nothing_to_wait_for(self):
         for state in ("error", "off"):
-            w = self.window()
-            w.wait_for_ears()
-            w.change(state, "Peregrine may not use the microphone yet")
-            self.assertEqual(w.pages.currentIndex(), 0, state)
+            s = gui.Splash(app)
+            s.wait_for("ears")
+            s.change(state, "Peregrine may not use the microphone yet")
+            self.assertFalse(s.isVisible(), state)
 
 
 class SilentSettingTest(unittest.TestCase):
