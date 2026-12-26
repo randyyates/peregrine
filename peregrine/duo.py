@@ -276,6 +276,8 @@ class Talker(Agent):
         what = next((str(given[k]) for k in ("query", "url", "file_path", "pattern", "command") if given.get(k)), "")
         does = {"WebSearch": "searched the web for", "WebFetch": "read the page", "Read": "read the file", "Grep": "searched files for",
                 "Glob": "looked for files named"}.get(name, f"used {name} on")
+        if worker.job:
+            worker.job.acted = True
         self.journal.add("tool", f"{does} {what}", worker, worker.work)
         print(f"  ({does} {what[:160]})", flush=True)
 

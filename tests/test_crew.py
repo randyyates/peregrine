@@ -79,7 +79,7 @@ class CrewTest(unittest.TestCase):
             j = journal.Journal()
             j.did(None, *actions.parse(line))
             self.assertEqual([e.kind for e in j.lines], [verb], line)
-        c = self.make()
+        c = self.make([], [["WAIT"]], [["WAIT"]])       # both jobs last until the end of the test
         for line in ('hand "x" "do x"', 'maybe "y" "do y"', "keep 2", 'pass 1 "more"', 'panel "hide"', "stop 1"):
             n = c.journal.n
             job = crew.Job("words", True)
@@ -225,6 +225,45 @@ class CrewTest(unittest.TestCase):
             until(lambda: "Sent." in self.said())
         self.assertEqual(self.d.ran, [("click", 1, 2), ("click", 7, 7)])
         self.assertIn("You had asked the user", self.minds[0].asked[1])
+
+    def test_a_second_sentence_never_swallows_the_first(self):
+        """Side by side, 2026-12-26: "What are you working on?", right after a wish, was joined to it and never answered."""
+        c = self.make([["WAIT", "click 1 1", "done"]], [['say "The form."', "done"]])
+        c.final("Put Dana in the form.")
+        until(self.minds[0].at.is_set)
+        c.maybe("What are you working on right now?")
+        c.final("What are you working on right now?")
+        until(lambda: self.said() == ["The form."])
+        self.assertIn("job 1 (Put Dana in the form)", self.minds[1].asked[0])
+        self.minds[0].go.set()
+        until(lambda: self.d.ran == [("click", 1, 1)])
+
+    def test_two_questions_in_a_row_are_both_answered_and_stay_off_the_list(self):
+        c = self.make([["WAIT", 'say "Five."', "done"]], [['say "Nine."', "done"]])
+        c.final("How many are sent?")
+        until(self.minds[0].at.is_set)
+        c.final("How many are there?")
+        self.minds[0].go.set()
+        until(lambda: sorted(self.said()) == ["Five.", "Nine."])
+        until(lambda: not c.works)
+
+    def test_the_rest_of_a_sentence_joins_it(self):
+        c = self.make([["WAIT"], ["click 1 1", "done"]])
+        c.final("Put Dana in the form.")
+        until(self.minds[0].at.is_set)
+        c.final("and Lyon as the city.")
+        self.minds[0].go.set()
+        until(lambda: self.d.ran)
+        self.assertIn("Put Dana in the form. and Lyon as the city.", self.minds[0].asked[1])
+
+    def test_it_knows_the_open_windows(self):
+        d = Desk()
+        d.windows = lambda: [("Desk", "Desk"), ("Form", "Membership form")]
+        c = self.make([['open "Membership form"', "click 1 1", "done"]], desktop=d)
+        c.final("Fill in the form.")
+        until(lambda: d.ran)
+        self.assertIn('"Desk", "Membership form"]', self.minds[0].asked[0])
+        self.assertEqual(d.log, [("Form", "click", 1, 1)])
 
     # ---- the voice ----
     def test_reports_that_pile_up_are_told_as_one(self):

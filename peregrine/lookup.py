@@ -1,7 +1,7 @@
 """lookup "git -C DIR log": a few commands that only read, run at once and without asking."""
 import os, re, shlex, subprocess
 
-LIMIT, MOST = 20, 12000                     # seconds; characters of the answer
+LIMIT, MOST = 20, 8000                      # seconds; characters of the answer
 GH = {"pr": ("list", "view", "checks", "diff", "status"), "issue": ("list", "view", "status"), "run": ("list", "view"), "release": ("list", "view"),
       "repo": ("view", "list"), "search": ("issues", "prs", "repos", "code", "commits")}
 GIT = ("log", "show", "diff", "status", "shortlog", "blame", "ls-files", "rev-parse", "describe")

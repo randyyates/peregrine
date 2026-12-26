@@ -31,6 +31,7 @@ class Job:
         self.handed = False                 # it has given commands to the crew, such as another task
         self.instant = False                # it needs no model
         self.first, self.again = True, False    # its first reply is not over; that is asked for once more
+        self.light = False                  # it may be no more than a question
         self.failed = ""                    # why it could not be done
         self.due, self.spoken = [], False   # reports to be told with it, and whether they were: see crew.py
         self.start = time.monotonic()

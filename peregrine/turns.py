@@ -245,7 +245,7 @@ class Seat:
             s.used(self, self.at)
         self.dirty, self.worked, self.noted, self.ref, self.untouched = True, verb != "open", False, None, False
         try:
-            d.run(verb, args, cancelled)
+            self._open(args[0]) if verb == "open" and hasattr(d, "windows") else d.run(verb, args, cancelled)
             self.misses = 0
             if before:                      # nobody types into a window that is about to come up
                 end = time.monotonic() + APPEARS
@@ -257,6 +257,12 @@ class Seat:
                 self.at = d.front()
         finally:
             s.rest(self)
+
+    def _open(self, name):
+        """An app, or a window by its title as it was named to the model."""
+        window = next((i for i, title in self.screen.desktop.windows() if title[:80] == name), None)
+        if not window or not self.screen.desktop.raise_window(window):
+            self.screen.desktop.run("open", [name], self.cancelled)
 
     def _wait(self, seconds, cancelled):
         end = time.monotonic() + seconds

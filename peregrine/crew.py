@@ -14,8 +14,10 @@ from .journal import SECRETS
 OWN = ("pass", "stop", "hand", "take", "resume", "maybe", "keep", "panel")
 OPEN = ("waiting", "running", "paused", "needs", "watching", "maybe")     # needs: the user; watching: a lookout of it is on
 MAYBES, OVER_KEPT, OVER_TOLD, SHOWN_FOR = 8, 30, 6, 900   # maybes kept; finished tasks kept, and told to the front; seconds the view shows them
+GOES_ON = re.compile(r"\s*(?:and|or|but|then|with|for|to|in|at|on|from|because|so that|which|who)\b")     # not the start of a sentence
 THINKS = 2.5                                # seconds after its last step that the view says an agent works out the next one
 SLOW = ("watch", "live", "lookup", "teach")     # commands that take their time: the front is free for others meanwhile
+WINDOWS = 14                                # open windows named to an agent when its job begins
 VOICE = 60                                  # seconds that a report waits for the voice to finish something else, at most
 LATE = ("watch", "filmed", "brief", "paused")   # what may make the report of a running job untrue; at the front, everything weighty may
 
@@ -154,7 +156,18 @@ class Member(duo.Worker):
         got, self.read = self.journal.since(self.read, self, self.heard)
         self.heard = [*self.heard[-5:], job.raw or ""]
         jobs = "" if self.work else self.team.listed()
+        if job.first:
+            jobs += self._windows()
         return (f"[Journal, since your last reply:\n{self.journal.text(got, 3 if self.work else 8)}]\n" if got else "") + jobs + prompt
+
+    def _windows(self):
+        try:
+            found = [title for _, title in self.desktop.windows()][:WINDOWS] if hasattr(self.desktop.screen.desktop, "windows") else []
+        except Exception as e:              # KWin may be restarting
+            print(f"windows not listed: {e!r}", flush=True)
+            return ""
+        return "[Windows that are open, the one in front first; open with a title brings that one up: " + \
+            ", ".join(json.dumps(t[:80], ensure_ascii=False) for t in found) + "]\n" if found else ""
 
     def late(self):
         """At the front all that matters counts. A report on a job of its own does not depend on how the others fare."""
@@ -290,23 +303,31 @@ class Crew(duo.Talker):
         return any(x.acting or x.job and x.desktop.used for x in self.crew)
 
     def maybe(self, text):
-        """Plan ahead only for a whole sentence, because a picture goes along, and only while the front is free."""
+        """Plan ahead only for a whole sentence, because a picture goes along."""
         with self.lock:
-            if self.job and self.job.go.is_set() and self.job.begun:
-                return
             if text and actions.patience(text) > actions.NORMAL:
                 return self.resume()
+            if text and not self.question:
+                self._make_way(text)
             super().maybe(text)
+
+    def _make_way(self, text):
+        """The user has said something more while the front is busy with what they said before. Each gets an agent of its own, and nothing
+        said is dropped. Only the rest of a sentence joins what it belongs to, if nothing has come of that yet."""
+        job = self.job
+        if not job or not job.go.is_set() or job.event or job.instant or actions.STOP.fullmatch(actions.plain(text)):
+            return
+        if job.handed and not job.acted:    # it is still writing down what they want
+            self.job = None
+            self._next()
+        elif job.begun or not (GOES_ON.match(text) or actions.patience(job.raw) > actions.NORMAL):
+            job.light = not job.acted
+            self.keep(self.front, job)
 
     def final(self, text, early=False):
         with self.lock:
-            job = self.job
-            if text and job and job.go.is_set() and not self.question and not job.instant and not actions.STOP.fullmatch(actions.plain(text)):
-                if job.acted:
-                    self.keep(self.front, job)      # it goes on, and the next agent hears this
-                elif job.handed:                    # it is still writing down what they want
-                    self.job = None
-                    self._next()
+            if text and not self.question:
+                self._make_way(text)
             super().final(text, early)
             self.missed.clear()             # all of that is in the journal
 
@@ -490,7 +511,7 @@ class Crew(duo.Talker):
         out += [row(0, name, "in work", now="running by itself, away from the screen") for name in list(self.outside)]
         works = list(self.works)
         for w in works:
-            if w.state == "running":
+            if w.state == "running" and not (w.job.light and not w.job.acted):
                 out.append(row(w.n, w.subject, "needs you", now=w.need) if w.need else doing(w.n, w.subject, self.journal.steps(w)))
         out += [row(w.n, w.subject, "in work", self.journal.steps(w, most=2), "waiting for " + ", ".join(self._watched(w))) for w in works if w.state == "watching"]
         out += [row(w.n, w.subject, "needs you", now=w.need) for w in works if w.state == "needs"]
@@ -594,6 +615,10 @@ class Crew(duo.Talker):
             super()._ended(member, job)
             with self.lock:
                 w = member.work
+                if w and job.light and not job.acted and w.state == "done":
+                    self.works = [x for x in self.works if x is not w]      # it was only an answer: nothing for the list
+                    self._leave(member)
+                    return
                 if w and w.state in duo.OVER and (long or member.renew) and w.worker is member and not member.teaches():
                     self._leave(member)     # should more be added, a new one reads what was done
                     w.worker = None
