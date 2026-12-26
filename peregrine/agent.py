@@ -73,6 +73,8 @@ class Agent:
         self.jobs = queue.Queue()
         self.dropped = ""                   # what the model must be told about its last reply
         self.acting = False
+        self.granted = None                 # a line the user approved that could not be done yet
+        self.about = ""                     # what its lookouts are for
         self.ended = lambda job: None       # told of each request that is over, before the next begins
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -213,7 +215,7 @@ class Agent:
             self._look()
             place = self.desktop.place()
             rect, name = board.area(where, self.screens(), place, window)
-        self.board = {"name": name, "rect": rect, "glass": glass, "aside": False, "view": view}
+        self.board = {"name": name, "rect": rect, "glass": glass, "aside": False, "view": view, "on": on}
         self.draw({"kind": "board", "rect": rect, "name": name, "glass": glass, **place})
         return f"The board is up over {name}, at {rect[0]} {rect[1]} {rect[2]} {rect[3]} (X Y W H) in the screenshot" + \
             (", see-through over what is there" if glass else "") + ". Write and draw inside it: what you put there stays " \
@@ -349,7 +351,12 @@ class Agent:
     def _loop(self):
         while True:
             job = self.jobs.get()
+            if job is None:
+                return                      # nobody needs it any more
             if job.cancelled.is_set():
+                self.ended(job)
+                if job.auto:
+                    self._report(job)
                 continue
             try:
                 self._work(job)
@@ -431,6 +438,7 @@ class Agent:
                  "which ends the task and tells them what is waiting. ") + \
                 f"{WINS if rules else ''} To end a task that repeats, when its own words say so, write unschedule \"this\". " \
                 f"Finish with a short say on what you did or found; it is passed on to them.]\nThe task: {job.text}"
+        self.granted = None
         answered = fresh = False            # the user just replied to a question; it was told what they had not heard
         shown, clip = {"say": False}, None
         self.chosen, checks, turn = None, 0, -1             # each request starts on the monitor in use
@@ -503,7 +511,8 @@ class Agent:
                         state["end"] = (verb, args)
                         return False
                     if verb == "lookout":
-                        return self.show("acting", f"Keeping an eye on {self.watcher.add(*args)}")
+                        name = self.watcher.add(*args, about=self.about) if self.about else self.watcher.add(*args)
+                        return self.show("acting", f"Keeping an eye on {name}")
                     if verb == "forget":
                         self.watcher.forget(*args)
                         return self.show("acting", "No longer keeping an eye on " + (args[0] or "anything"))
@@ -535,7 +544,7 @@ class Agent:
                         return self.show("say", args[0])
                     if verb == "type" and self.rules and actions.PROMPTED.search(args[0]):
                         raise ValueError("start claude or codex by its name alone, then give it its prompt with brief, which passes on the user's rules")
-                    if actions.risky("type" if verb == "brief" else verb, args) and not allowed and not approved:
+                    if actions.risky("type" if verb == "brief" else verb, args) and not allowed and not approved and line != self.granted:
                         state["end"] = ("confirm", ["", line])
                         return False
                     if not self.acting:
@@ -545,6 +554,7 @@ class Agent:
                     if self._aside_for(verb):
                         state["aside"] = True
                     self.show("acting", line)
+                    self.granted = None if line == self.granted else self.granted
                     self.desktop.run(*self._given(verb, args), cancelled)
                     state["did"] += 1
                 except ValueError as e:

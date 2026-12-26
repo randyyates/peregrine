@@ -256,8 +256,8 @@ class CallTest(unittest.TestCase):
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         out = json.loads(line.split("RESULT ", 1)[1])
-        self.assertEqual([m[1:] for m in out["made"]], [["high", "work"], ["high", "work"], ["medium", "talk"], ["medium", "talk"]])
-        self.assertEqual((out["made"][1][0], out["made"][2][0], out["made"][3][0]), ("claude:sonnet", "claude:haiku", "claude:opus"))
+        self.assertEqual([m[1:] for m in out["made"]], [["high", "work"]] * 4 + [["medium", "talk"]] * 2)     # to try it, and the next work agent
+        self.assertEqual((out["made"][3][0], out["made"][4][0], out["made"][5][0]), ("claude:sonnet", "claude:haiku", "claude:opus"))
         self.assertEqual(out["saved"], ["claude:sonnet", "high", "claude:opus", "medium"])
         self.assertEqual(out["shown"][:2], ["high", "medium"])
         self.assertIn("claude:opus", out["shown"][2])

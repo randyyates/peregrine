@@ -2,6 +2,30 @@
 
 Choices made while nobody was there to ask, newest first, each with its reason.
 
+## 0.11.2: a work agent for every job (2026-12-25)
+Given: the talking agent opens as many work agents as it wants to coordinate; each job starts right away; they share the one screen safely.
+
+- **Each job has its own agent: conversation, state, lookouts.** One warm agent is always in reserve, so a new job loses no time to a start.
+- **Five jobs at once by default, 1 to 10 as a setting** (`workers`), counting those without the screen. Each costs about 170 MB of memory,
+  and more than a few on one screen mostly wait for each other. A scheduled task gives way only when there is no room.
+- **The screen goes round in turns** (`turns.py`), first come, first served. A turn is a look, or the commands of one reply. It ends when the
+  model thinks, waits, watches, asks or is silent for 4 seconds.
+- **Commands are only carried out on the picture they were written for.** When others had the screen in between, the job's window is raised
+  first. If another job used that same window, or it is gone or looks different, nothing is done and the model gets a new screenshot. The
+  price is a repeated step now and then; the other way, a click could land in the wrong place.
+- **After two such misses in a row, a look and its commands become one turn**, so that two jobs in one window both get on.
+- **A window that changes by itself (a video) also counts as different.** It costs a second look, for the same reason.
+- **What you approved is not asked again** when the picture was out of date: exactly that line may be done once.
+- **One question at a time, naming its job.** If your answer is about something else, the talking agent hears it too, and can open a job for it.
+- **Jobs have a number and a subject** of a few words, which reports, questions and lookouts carry while others are in hand.
+- **The agents of the last three finished jobs are kept**, so "merge them, then" goes to the one that found them.
+- **Dropping a job ends the lookouts that were for it alone.**
+- **Taking the mouse pauses only the jobs that use the screen** and those still waiting. One that only thinks goes on, and may
+  use the screen when you may still have the mouse; take it again and that one pauses as well.
+- **"Scroll down", "open Firefox" and the like are done at once while jobs run.** Shortcuts such as "close tab" become a job then, because the
+  window in front may belong to another job.
+- **A new model or effort counts for new jobs.** Running ones finish with the old.
+
 ## 0.11.1: work in another agent's hands frees the screen (2026-12-25)
 - **A job ends once its work is handed to Claude Code or another agent**, with a lookout to report the finish. Before, the work agent kept
   watching with `live`, and the user's next request waited for it. The queue is unchanged: jobs still take turns on the screen.

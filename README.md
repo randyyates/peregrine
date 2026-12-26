@@ -24,7 +24,7 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
   you have it) into your Obsidian vault, under `Peregrine/Teaching`, and follows it from then on. Edit the guide, and it
   teaches your way.
 - **Talk while it works:** one agent talks with you, another does the work in the background, each with its own model. Correct
-  a job while it runs ("make that seven"), ask how it is going, or add another. See [Two agents](#two-agents).
+  a job while it runs ("make that seven"), ask how it is going, or add another. See [One agent talks, others work](#one-agent-talks-others-work).
 - **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model, unless a job is using the screen.
 - **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
   in, and then picks up at the word where it stopped.
@@ -153,7 +153,8 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
 | `talk_model` | ("Talking" in the window) the model of the agent you speak with, as `vendor:model` | `claude:haiku` |
 | `talk_effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" on the same row): how much it thinks before it replies. Higher is slower | `low` |
-| `effort` | the same for the agent that does the work ("Effort" on the "Work" row); its model is chosen there or with `--use`. Side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
+| `workers` | 1 to 10 ("Jobs at the same time"): how many jobs may run at once, each with a work agent of its own | `5` |
+| `effort` | the same for the agents that do the work ("Effort" on the "Work" row); its model is chosen there or with `--use`. Side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
 
@@ -173,16 +174,21 @@ Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM
 `peregrine --models VENDOR` lists what a vendor offers. Daily use so far has been with the `claude` command; the API vendors are
 tested mainly against a stand-in server.
 
-## Two agents
-- **The talking agent** listens, answers from the conversation, tells you how the work is going, and hands every job over. It has no
-  way to use the screen or your apps.
-- **The work agent** gets the job with your exact words, the talk just before and your rules. It plans, does and checks the work, and
-  reports to the talking agent, which tells you.
-- Jobs on the screen run one after the other. Up to three that only look something up run alongside, through the `claude` command,
-  with the right to read and to search the web; what such a job finds it would have to change goes to the work agent.
-- A correction goes into the running job before its next step. "Stop" ends every job at once. Taking the mouse pauses the jobs on the
-  screen, until you say to go on.
-- **Approvals** are asked by the work agent and answered to it, in your exact words. What the talking agent makes of them
+## One agent talks, others work
+- **The talking agent** listens, answers from the conversation, tells you how the work is going, and opens a work agent for every job. It
+  has no way to use the screen or your apps.
+- **A work agent** gets one job, with your exact words, the talk just before and your rules. It plans, does and checks the work, and
+  reports to the talking agent, which tells you. While several jobs are in hand, reports and questions name theirs.
+- **Every job starts at once**, up to five at a time ("Jobs at the same time" on the settings page, 1 to 10); more wait for a free place.
+  Each takes about 170 MB of memory. The agents of the last three jobs that ended are kept, so you can ask for more of the same.
+- **They share the screen in turns.** One has the mouse and keyboard only for commands that belong together, and lets go while it thinks,
+  waits or watches. At its next turn its window comes back to the front. If another job used that window meanwhile, or it looks
+  different, it looks again before it does anything.
+- Jobs that only look something up run without the screen, through the `claude` command, with the right to read and to search the web;
+  what such a job finds it would have to change goes to a work agent.
+- A correction goes into its running job before the next step, and you can stop one job while the others go on. "Stop" by itself ends
+  every job. Taking the mouse pauses the jobs that are using the screen, until you say to go on.
+- **Approvals** are asked by the work agent of the job, one at a time, and answered to it, in your exact words. What the talking agent makes of them
   approves nothing.
 - Scheduled tasks, scripts and the jobs that run alongside use the work model. If that is not a Claude model, those without the
   screen use Claude Sonnet.

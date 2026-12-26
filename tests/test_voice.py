@@ -281,6 +281,12 @@ class VoiceTest(unittest.TestCase):
         for text in ("stop", "Hey Peregrine", "I told her to start listening", "start listening to the podcast", "stop listening to music", "turn listening", "", "listening"):
             self.assertIsNone(switch(text), text)
 
+    def test_how_many_jobs_may_run_at_once_is_a_setting(self):
+        self.assertEqual(parse_setting("workers=3"), ("workers", 3))
+        for bad in ("workers=0", "workers=11", "workers=many"):
+            with self.assertRaisesRegex(ValueError, "from 1 to 10", msg=bad):
+                parse_setting(bad)
+
     def test_settings(self):
         self.assertEqual(parse_setting("voice=off"), ("voice", False))
         self.assertEqual(parse_setting("voice_speed=1.3"), ("voice_speed", 1.3))

@@ -1,31 +1,38 @@
-"""Two agents: one talks with the user, the other does the work in the background.
+"""One agent talks with the user, and others do the work in the background, one for each job.
 
-Talker holds the conversation and hands over every job. Worker does them: those on the screen one after the other, by itself,
-and those that need no screen alongside, through Claude Code. The app speaks only to the Talker, which stands in for both."""
+Talker holds the conversation and opens a Worker for every job; it starts at once, whatever else is running. They share the screen
+in turns: see turns.py. Jobs that need no screen run through Claude Code. The app speaks only to the Talker, which stands in for all."""
 import json, re, sys, threading, time
 from . import actions, schedule
 from .agent import Agent, Job
 from .planner import TALKING
+from .turns import Gone, Screen, Seat, Taken
 
-SIDES = 3                                   # jobs without the screen at once
 TURNS = 5                                   # steps of the talking agent for one request
 CALM = 10                                   # seconds that news waits for the user to stop talking, at most
 LONG = 15                                   # seconds after which the end of a job is told even if the job reported nothing
-KEEP = 6                                    # jobs that are over and still listed
+KEEP = 6                                    # jobs that are over, without their agent, and still listed
+TALKS = 3                                   # jobs that are over whose agents are kept, to go on if more is added
+OVER = ("done", "stopped", "failed")
 
 
 def parse(line):
     """A command of the talking agent -> (verb, args). Raises ValueError on anything else."""
     verb, _, rest = line.strip().partition(" ")
     rest = rest.strip()
-    if verb in ("work", "side"):
+    if verb in ("work", "side"):            # its subject and the job, or only the job
+        texts, left = [], rest
         try:
-            text = json.loads(rest, strict=False)
+            while left and len(texts) < 2:
+                text, end = json.JSONDecoder(strict=False).raw_decode(left)
+                texts, left = [*texts, text], left[end:].lstrip()
         except ValueError:
-            text = rest.strip('"')
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError(f"{verb} needs the job in quotes: {line}")
-        return verb, [text.strip()]
+            left = left or " "
+        if left or not all(isinstance(t, str) for t in texts):
+            texts = [rest.strip('"')]
+        if not texts or not texts[-1].strip():
+            raise ValueError(f"{verb} needs its subject and the job, each in quotes: {line}")
+        return verb, [texts[-1].strip(), texts[0].strip() if len(texts) > 1 else ""]
     if verb == "add":
         m = re.fullmatch(r'"?(\d+)"?\s+(.+)', rest, re.S)
         if not m:
@@ -45,50 +52,157 @@ def parse(line):
 
 class Work:
     """One job that was handed over."""
-    def __init__(self, n, text, side, job, lines):
+    def __init__(self, n, text, side, job, lines, subject=""):
         self.n, self.text, self.side = n, text, side
+        self.subject = " ".join((subject or schedule.short(text, 40)).split())[:60]
         self.raw, self.early, self.offer = job.raw, job.early, job.offer       # only these can approve anything: see Agent._agreed
         self.lines = lines                  # the talk just before
         self.state, self.doing, self.job = "waiting", "", None     # waiting, running, paused, done, stopped, failed
+        self.worker = None                  # who does it; its conversation is kept for a while when the job is over
         self.added, self.reports, self.why = [], [], ""
         self.gone = threading.Event()       # stopped, for one without the screen
         self.given = self.start = self.end = time.monotonic()
 
-    def brief(self):
-        """What the work agent gets."""
-        talk = "\n".join(self.lines)
-        return (f"{self.raw or '(nothing: your talking half starts this from what you reported)'}\n"
-                f"[Job {self.n}, as your talking half understands it: {self.text}]" +
+    def brief(self, others=(), goes_on=False):
+        """What the work agent gets. goes_on: it knows this job from before."""
+        talk, words = "\n".join(self.lines), self.raw or "(nothing: your talking half starts this from what you reported)"
+        added = ("\n[Added since:\n" + "\n".join(self.added) + "]") if self.added else ""
+        if goes_on:
+            return f"{words}\n[Your job {self.n}, {self.subject}, goes on.]{added}"
+        return (f"{words}\n[Job {self.n}, {self.subject}, as your talking half understands it: {self.text}]" +
                 (f"\n[The talk just before, for what the words refer to:\n{talk}]" if talk else "") +
-                ("\n[Added since:\n" + "\n".join(self.added) + "]" if self.added else ""))
+                ("\n[Done in this job before: " + " ".join(self.reports)[-1500:] + "]" if self.reports else "") + added +
+                ("\n[In hand meanwhile, by other work agents: " + "; ".join(others) + "]" if others else ""))
 
     def told(self):
         now = time.monotonic()
-        how = {"waiting": "waits its turn", "running": f"running for {now - self.start:.0f} s", "paused": "paused: the user took the mouse"}.get(
+        how = {"waiting": "waits for a free work agent", "running": f"running for {now - self.start:.0f} s",
+               "paused": "paused: the user took the mouse"}.get(
             self.state, f"{self.state} {now - self.end:.0f} s ago" + (f": {self.why}" if self.why else ""))
-        return f"{self.n}. {schedule.short(self.text, 160)} ({'without the screen, ' if self.side else ''}{how}" + \
+        return f"{self.n}. {self.subject}: {schedule.short(self.text, 160)} ({'without the screen, ' if self.side else ''}{how}" + \
             (f"; now: {self.doing[:100]}" if self.doing and self.state == "running" else "") + ")"
 
 
 class Worker(Agent):
-    """Does the jobs that need the screen. What it says goes to the Talker; what it asks is asked as it is."""
+    """Does one job, with a conversation of its own. What it says goes to the Talker; what it asks is asked as it is."""
     max_turns = 60
     barred = tuple(v for v in TALKING if v not in ("ignore", "afresh"))
 
-    def __init__(self, desktop, planner, show, *args, **kw):
+    def __init__(self, screen, planner, show, *args, **kw):
         self.calm = lambda: True            # nobody is talking
-        super().__init__(desktop, planner, show, *args, **kw)
+        self.floor = threading.RLock()      # held by the one whose question the user hears: all share one
+        self.strayed = lambda what, answer: None    # told of an answer that was neither yes nor no
+        self.boards = {"board": None, "of": None}   # the one board, shared by all
+        self.work, self.thought, self.blank = None, False, False
+        super().__init__(Seat(screen), planner, show, *args, **kw)
+
+    # ---- the board: one for all, and it belongs to the lesson that put it up ----
+    @property
+    def board(self):
+        return None if self.blank else self.boards["board"]
+
+    @board.setter
+    def board(self, value):
+        if value is not self.boards["board"]:
+            self.boards.update(board=value, of=self if value else None)
+
+    def teaches(self):
+        return bool(self.board and self.boards["of"] is self)
+
+    def _aside_for(self, verb):
+        """Another job puts the board aside only if its window is below it."""
+        if self.board and not self.teaches() and not self._below():
+            return False
+        return super()._aside_for(verb)
+
+    def _below(self):
+        at, over = self.desktop.at, self.board.get("on")
+        return not at or not over or at[2] < over[0] + over[2] and over[0] < at[2] + at[4] and \
+            at[3] < over[1] + over[3] and over[1] < at[3] + at[5]
+
+    # ---- turns ----
+    def begin(self, job):
+        with self.lock:
+            self.job = job
+            self.desktop.begin(job.cancelled.is_set)
+            self.jobs.put(job)
+
+    def scheduled(self, task, finish):
+        with self.lock:
+            why = super().scheduled(task, finish)
+            if not why:
+                self.desktop.begin(self.job.cancelled.is_set)
+            return why
+
+    def leave(self):
+        """It is needed no more."""
+        self.jobs.put(None)
+
+        def close():
+            with self.planner.lock:         # it may just be starting
+                self.planner.close()
+        threading.Thread(target=close, daemon=True).start()
+
+    def _plan(self, job, cancelled):
+        self.thought, self.desktop.loose = True, False
+        super()._plan(job, cancelled)
+
+    def _look(self):
+        """The look and its screenshot are one turn."""
+        try:
+            self.desktop.enter(False)
+        except Gone:
+            return ""
+        try:
+            self.blank = not self.teaches()     # only the lesson looks at the board
+            try:
+                told = super()._look()
+            finally:
+                self.blank = False
+            self.desktop.capture()
+            return told
+        except BaseException:
+            self.desktop.release()
+            raise
+
+    def _live(self, *args):
+        self.desktop.release()
+        self.desktop.seen = None
+        return super()._live(*args)
+
+    def _do(self, held, job, cancelled, why):
+        try:
+            return super()._do(held, job, cancelled, why)
+        except Taken:
+            self.granted = held             # it may do exactly this once more, for the right picture
+            return f"{why}, to exactly this: {held}\nIt is not done yet, because another job had used the screen meanwhile. New screenshot: " \
+                "with your window in front, write exactly that line now, then continue the task."
 
     def _question(self, what, job=None):
-        """Ask again if the user went on talking before they could hear it: their words went to the Talker."""
-        for _ in range(3):
-            end = time.monotonic() + CALM
-            while not self.calm() and time.monotonic() < end and not (job and job.cancelled.is_set()):
-                time.sleep(0.05)
-            answer, early = super()._question(what, job)
-            if early != "unheard":
-                return answer, early
-        return "", "talking"
+        """One question at a time, and again if the user went on talking before they could hear it: their words went to the Talker."""
+        self.desktop.release()
+        over = lambda: job and job.cancelled.is_set()
+        while not self.floor.acquire(timeout=0.05):
+            if over():
+                return "", "talking"
+        try:
+            for _ in range(3):
+                end = time.monotonic() + CALM
+                while not self.calm() and time.monotonic() < end and not over():
+                    time.sleep(0.05)
+                answer, early = super()._question(what, job)
+                if early != "unheard":
+                    return answer, early
+            return "", "talking"
+        finally:
+            self.floor.release()
+
+    def _meaning(self, what, answer, cancelled, grave=False):
+        self.desktop.release()
+        meaning = super()._meaning(what, answer, cancelled, grave)
+        if meaning == "other" and not cancelled():
+            self.strayed(what, answer)
+        return meaning
 
 
 class NoScreen:
@@ -103,44 +217,121 @@ class NoScreen:
 
 
 class Talker(Agent):
-    def __init__(self, worker, planner, show, recall=lambda query: "[Nothing is saved]", speaking=lambda: "",
-                 side=lambda text, cancelled: {"failed": "there is nobody to do it"}):
-        """side(text, cancelled) -> outcome: does a job without the screen. See schedule.background."""
-        self.worker, self.side = worker, side
+    def __init__(self, desktop, hire, planner, show, recall=lambda query: "[Nothing is saved]", speaking=lambda: "",
+                 side=lambda text, cancelled: {"failed": "there is nobody to do it"}, most=lambda: 5):
+        """hire(screen) -> a new Worker, with a conversation of its own. side(text, cancelled) -> outcome: does a job without the
+        screen, see schedule.background. most() -> how many jobs may run at once."""
+        self.hire, self.side, self.most = hire, side, most
+        self.screen, self.crew = Screen(desktop), []
+        self.floor, self.boards = threading.RLock(), {"board": None, "of": None}
         self.works, self.count = [], 0      # every job that is not long over, oldest first
         self.news = []                      # [(Work, text)]: reported, and not yet told to the user
         self.lines = []                     # the talk so far, both sides, its end
+        self.asked = ""                     # the question that is open, as the user heard it
         self.user_talking = lambda: False
         self.hold = lambda w: False         # whether news of this job must wait, as in silent mode
-        self.now = None                     # the Work on the screen
-        super().__init__(NoScreen(worker.desktop), planner, show, recall, speaking=speaking)
-        self.worker_show, worker.show = worker.show, self._from_worker
-        worker.ended, worker.calm = self._ended, lambda: not self.user_talking()
+        super().__init__(NoScreen(desktop), planner, show, recall, speaking=speaking)
+        self.outer = show
+        self.spare = self._hire()           # one is always ready, so that a new job starts at once
         threading.Thread(target=self._tell, daemon=True).start()
 
-    # ---- both as one, for the app ----
-    question = property(lambda self: self.worker.question, lambda self, value: None)
-    asking = property(lambda self: getattr(self.worker, "asking", ""), lambda self, value: None)
+    # ---- the work agents ----
+    def _hire(self):
+        worker = self.hire(self.screen)
+        worker.floor, worker.boards = self.floor, self.boards
+        worker.show = lambda state, text: self._from_worker(worker, state, text)
+        worker.ended = lambda job: self._ended(worker, job)
+        worker.calm = lambda: not self.user_talking()
+        worker.strayed = lambda what, answer: self._strayed(worker, what, answer)
+        self.crew = [*self.crew, worker]
+        return worker
+
+    def _take(self):
+        """A work agent that has done nothing yet."""
+        with self.lock:
+            if self.spare.job or self.spare.thought:    # it does an instant command right now
+                return self._hire()
+            worker, self.spare = self.spare, self._hire()
+            worker.planner.stale = True     # what it knows of the talk is from when it was made
+            return worker
+
+    def _leave(self, worker):
+        self.crew = [x for x in self.crew if x is not worker]
+        worker.leave()
+
+    def _tidy(self):
+        """Let go of the agents whose jobs are over, but for the latest few: more can be added to those."""
+        with self.lock:
+            over = [w for w in self.works if w.state in OVER and w.worker and not w.worker.job and not w.worker.teaches()]
+            for w in sorted(over, key=lambda w: w.end)[:-TALKS]:
+                self._leave(w.worker)
+                w.worker = None
+            over = [w for w in self.works if w.state in OVER and not w.worker]
+            for w in over[:-KEEP]:
+                self.works.remove(w)
+
+    def fresh(self):
+        """New conversations for the work: another model or effort was chosen, or the user wants all forgotten. A running job goes on as it is."""
+        with self.lock:
+            for w in self.works:
+                if w.worker and not w.worker.job:
+                    self._leave(w.worker)
+                    w.worker = None
+            if not self.spare.job:
+                self._leave(self.spare)
+                self.spare = self._hire()
+
+    # ---- all as one, for the app ----
+    def _asker(self):
+        return next((x for x in self.crew if x.question), None)
+
+    @property
+    def question(self):
+        asker = self._asker()
+        return asker and asker.question
+
+    @question.setter
+    def question(self, value):
+        pass
+
+    @property
+    def asking(self):
+        return self.asked
+
+    @asking.setter
+    def asking(self, value):
+        pass
+
+    def on_screen(self):
+        """Whether any agent has a job that may use the screen."""
+        return any(x.job or x.acting for x in self.crew)
 
     def busy(self):
         """Whether anything is going on that the screen or the user is needed for."""
-        return bool(self.job or self.worker.job or self.worker.acting or self.question or self._due() or self._next())
+        return bool(self.job or self.on_screen() or self.question or self._due() or any(w.state == "waiting" for w in list(self.works)))
 
     def working(self):
         """Whether a request is not over yet. Takes no lock: it is asked from everywhere."""
-        return bool(self.worker.job or self._due() or any(w.state in ("waiting", "running") for w in list(self.works)))
+        return bool(any(x.job for x in self.crew) or self._due() or any(w.state in ("waiting", "running") for w in list(self.works)))
 
     def _due(self):
         """The news to be told now."""
         return [x for x in list(self.news) if not self.hold(x[0])]
 
+    def _several(self, work):
+        """Whether the user has to be told that this job is meant: there are others in hand."""
+        return any(w is not work and w.state in ("waiting", "running", "paused") for w in list(self.works))
+
     def _unheard(self):
-        self.question[2] = "unheard"        # asked again: see Worker._question
-        self.question[0].set()
+        question = self.question
+        if question:
+            question[2] = "unheard"         # asked again: see Worker._question
+            question[0].set()
 
     def final(self, text, early=False):
-        if text and self.question and early != "unheard" and not actions.STOP.fullmatch(actions.plain(text)):
-            self.missed.append(f"The user answered the work agent: {text}")
+        asker = self._asker()
+        if text and asker and early != "unheard" and not actions.STOP.fullmatch(actions.plain(text)):
+            self.missed.append(f"The user answered the question of job {asker.work.n if asker.work else '?'}: {text}")
         if text:
             self._line(f"User: {text}")
         super().final(text, early)
@@ -152,6 +343,21 @@ class Talker(Agent):
     def _line(self, text):
         self.lines = [*self.lines[-9:], text[:400]]
 
+    def _strayed(self, worker, what, answer):
+        """The user's answer to a question was something else. That job hears it; it may also be a wish for another one."""
+        w = worker.work
+        if not w:
+            return
+        with self.lock:
+            if self.job:
+                return self.missed.append(f"The user said, when job {w.n} asked: {answer}")
+            job = Job(f"{answer}\n[They said this when job {w.n}, {w.subject}, asked them: {json.dumps(what)}. Job {w.n} has heard it and acts "
+                      "on what it means for that job. Hand over what it asks for beyond that job, to another job or as a new one. "
+                      "When it is all for that job, write done.]", True, answer)
+            job.title = answer
+            self.job = job
+            self.jobs.put(job)
+
     def stop(self, why, sides=True):
         """End everything; without sides, only the talking and what uses the screen."""
         with self.lock:
@@ -159,88 +365,102 @@ class Talker(Agent):
             for w in self.works:
                 if w.state in ("waiting", "running", "paused") and (sides or not w.side):
                     self._end(w, "stopped", "the user stopped it")
-        self.worker.stop("")
+        for worker in self.crew:
+            if worker.job:
+                worker.stop("")
         super().stop(why)
 
     def takeover(self):
+        """The user took the mouse: those that use the screen pause. Who only watches, thinks up a question or needs no screen goes on."""
         with self.lock:
-            if not self.worker.acting or self.question:
+            using = [x for x in self.crew if x.acting and not x.question and x.desktop in self.screen.pointers]
+            if not using or self.question:
                 return
-            for w in self.works:            # what waits for the screen would only fight for the mouse
-                if not w.side and w.state in ("waiting", "running"):
+            for w in self.works:            # what is about to begin would only fight for the mouse
+                if not w.side and (w.state == "waiting" or w.state == "running" and w.worker in using):
                     w.state = "paused"
-        self.worker.takeover()
+        for i, worker in enumerate(using):
+            worker.takeover() if i == 0 or worker.job and worker.job.auto else worker.stop("")
 
     def scheduled(self, task, finish):
-        if self.job or self._due() or self.now or self._next():
+        if self.job or self._due() or self.on_screen() or any(w.state == "waiting" for w in self.works):
             return "you were busy with me"
-        return self.worker.scheduled(task, finish)
+        return self._take().scheduled(task, finish)
 
     def close(self):
         self.planner.close()
-        self.worker.planner.close()
+        for worker in self.crew:
+            worker.planner.close()
 
     # ---- jobs ----
-    def give(self, text, side, job):
+    def give(self, text, side, job, subject=""):
         with self.lock:
             self.count += 1
-            w = Work(self.count, text, side, job, self.lines[-7:])
+            w = Work(self.count, text, side, job, self.lines[-7:], subject)
             self.works.append(w)
-            over = [x for x in self.works if x.state in ("done", "stopped", "failed")]
-            for x in over[:-KEEP]:
-                self.works.remove(x)
-        print(f"job {w.n}{', without the screen' if side else ''}: {text}", flush=True)
+        print(f"job {w.n}{', without the screen' if side else ''}, {w.subject}: {text}", flush=True)
         self._start_next()
         return w
 
-    def _next(self):
-        return next((w for w in list(self.works) if w.state == "waiting" and not w.side), None)
-
     def _start_next(self):
+        """Begin every job that waits, as long as there is room."""
         with self.lock:
-            for w in self.works:
-                if w.side and w.state == "waiting" and sum(x.side and x.state == "running" for x in self.works) < SIDES:
-                    w.state, w.start = "running", time.monotonic()
-                    threading.Thread(target=self._aside, args=(w,), daemon=True).start()
-            w = self._next()
-            if not w or self.now:
-                return
-            with self.worker.lock:
-                if self.worker.job:
-                    if self.worker.job.auto:        # a scheduled task gives way, and is tried again later
-                        self.worker._cancel("The user needs the screen now.")
+            for w in [w for w in self.works if w.state == "waiting"]:
+                autos = [x for x in self.crew if x.job and x.job.auto]
+                if sum(x.state == "running" for x in self.works) + len(autos) >= max(1, self.most()):
+                    if autos:               # a scheduled task gives way, and is tried again later
+                        with autos[0].lock:
+                            autos[0]._cancel("The user needs you now.")
                     return                  # _ended() comes back here
-                self.now, w.state, w.start = w, "running", time.monotonic()
-                w.job = Job(w.brief(), True, w.raw or " ")
-                w.job.early, w.job.offer, w.job.title = w.early, w.offer, w.text
-                self.worker.job = w.job
-                self.worker.jobs.put(w.job)
+                w.state, w.start, w.why = "running", time.monotonic(), ""
+                w.gone.clear()
+                if w.side:
+                    threading.Thread(target=self._aside, args=(w,), daemon=True).start()
+                    continue
+                again = w.worker is not None
+                if not again:
+                    w.worker = self._take()
+                    w.worker.work, w.worker.about = w, w.subject
+                others = [f"{x.n}. {x.subject}" for x in self.works if x.state == "running" and x is not w]
+                w.job = Job(w.brief(others, again), True, w.raw or " ")
+                w.job.early, w.job.offer, w.job.title = w.early, w.offer, w.subject if again else w.text
+                w.added = []
+                w.worker.begin(w.job)
 
     def _end(self, w, state, why=""):
         w.state, w.why, w.end = state, why, time.monotonic()
         w.gone.set()
 
-    def _ended(self, job):
-        """The worker is through with a job, one of ours or a scheduled task."""
+    def _ended(self, worker, job):
+        """A work agent is through: with a job, a scheduled task or an instant command."""
+        worker.desktop.release() if worker.job else worker.desktop.end()       # it may go on already
+        w = worker.work
         with self.lock:
-            w, again = self.now, False
-            if w and w.job is job:
-                self.now = None
-                if w.state == "running":
-                    if job.cancelled.is_set():
-                        self._end(w, "stopped", job.why)
-                    elif w.why:             # it showed an error
-                        self._end(w, "failed", w.why)
-                        self.news.append((w, f"This failed: {w.why}"))
-                    elif job.notes:         # added in its last moment
-                        w.added += job.notes
-                        w.state, again = "waiting", True
+            if not w:
+                if worker is self.spare:
+                    if worker.thought:      # it has a conversation now
+                        self.spare = self._hire()
+                        self._leave(worker)
                     else:
-                        self._end(w, "done")
-                        if not w.reports and time.monotonic() - w.start > LONG:
-                            self.news.append((w, "This is done."))
-                    if not again:
-                        print(f"job {w.n} {w.state} after {time.monotonic() - w.start:.1f} s", flush=True)
+                        worker.desktop = Seat(self.screen)
+                else:
+                    self._leave(worker)
+            elif w.job is job and w.state == "running":
+                if job.cancelled.is_set():
+                    self._end(w, "stopped", job.why)
+                elif w.why:                 # it showed an error
+                    self._end(w, "failed", w.why)
+                    self.news.append((w, f"This failed: {w.why}"))
+                elif job.notes:             # added in its last moment
+                    w.added += job.notes
+                    w.state = "waiting"
+                else:
+                    self._end(w, "done")
+                    if not w.reports and time.monotonic() - w.start > LONG:
+                        self.news.append((w, "This is done."))
+            if w and w.state in OVER:
+                print(f"job {w.n} {w.state} after {time.monotonic() - w.start:.1f} s", flush=True)
+        self._tidy()
         self._start_next()
 
     def _aside(self, w):
@@ -269,38 +489,48 @@ class Talker(Agent):
             job = Job(w.text, True, w.raw or " ")
             job.early, job.offer = w.early, w.offer
             self.give(f"{w.text}\nThis was begun without the screen, by a helper that may only read. It reports: {said}\nLeft for you, because it "
-                      f"needs the user's approval: {got['held']}\nGet that with confirm, do it, and report on the whole.", False, job)
+                      f"needs the user's approval: {got['held']}\nGet that with confirm, do it, and report on the whole.", False, job, w.subject)
             break
         print(f"job {w.n} {w.state} after {time.monotonic() - w.start:.1f} s", flush=True)
+        self._tidy()
         self._start_next()
         if not self.job and not self.working():
             self.show("finished", "")
 
     def _add(self, n, words):
+        """More for a job: at once if it runs, or else it goes on with this, with what it knows."""
         with self.lock:
             w = next((w for w in self.works if w.n == n), None)
-            if not w or w.state not in ("waiting", "running", "paused"):
-                raise ValueError(f"job {n} is not in hand" + (f": it is {w.state}" if w else "") + ". Hand it over as a new job")
+            if not w:
+                raise ValueError(f"there is no job {n} any more. Hand it over as a new job")
             note = f"{words} (the user's exact words: {self.job.raw if self.job else ''})"
             if self.job:                    # their latest words are what can approve something now
                 w.raw, w.early, w.offer = self.job.raw or w.raw, self.job.early, self.job.offer
             if w.state == "running" and not w.side:
                 w.job.raw, w.job.early, w.job.offer = w.raw or " ", w.early, w.offer
                 w.job.notes = [*w.job.notes, note]
-            else:
-                w.added = [*w.added, note]
+                return
+            w.added = [*w.added, note]
+            if w.state in OVER:
+                w.state = "waiting"
+                print(f"job {w.n} goes on: {words}", flush=True)
+        self._start_next()
 
     def _drop(self, n):
         with self.lock:
             found = [w for w in self.works if n in (None, w.n) and w.state in ("waiting", "running", "paused")]
             if n is not None and not found:
                 raise ValueError(f"job {n} is not in hand")
-            running = self.now in found
+            running = [w.worker for w in found if w.worker and w.worker.job is w.job and w.job]
             for w in found:
                 self._end(w, "stopped", "the user dropped it")
             self.news = [x for x in self.news if x[0] not in found]
-        if running:
-            self.worker.stop("")
+        for worker in running:
+            worker.stop("")
+        for w in found:
+            if w.worker and w.worker.watcher:
+                w.worker.watcher.drop(w.subject)
+        self._start_next()
 
     def _resume(self):
         with self.lock:
@@ -313,14 +543,13 @@ class Talker(Agent):
                     w.added = [*w.added, "The user had taken the mouse, and now wants you to carry on from where you were."]
         self._start_next()
 
-    def _from_worker(self, state, text):
-        """What the worker shows. What it says is for the Talker to tell; the rest the user sees or hears as it is."""
-        w = self.now
+    def _from_worker(self, worker, state, text):
+        """What a work agent shows. What it says is for the Talker to tell; the rest the user sees or hears as it is."""
+        w, several = worker.work, self._several(worker.work)
         if state == "say":
-            board = self.worker.board
             if w:
                 w.reports.append(text)
-            if board and not board["aside"] or not w:       # a lesson: its words belong to what it draws
+            if worker.teaches() and not worker.board["aside"] or not w:       # a lesson: its words belong to what it draws
                 self.missed.append(f"You said, about the work: {text}")
                 self.told_user(text)
                 return self.show("say", text)
@@ -331,12 +560,14 @@ class Talker(Agent):
             w.why = text
             return print(f"job {w.n} error: {text}", flush=True)
         if state == "confirm":
+            text = f"About {w.subject}: {text}" if w and several else text
+            self.asked = text
             self.missed.append(f"You asked the user, for job {w.n if w else '?'}: {text}")
             self.told_user(text)
         if state == "acting" and w:
             w.doing = text
         if state != "idle" or text:
-            self.worker_show(state, text)
+            self.outer(state, f"{w.subject}: {text}" if w and several and state in ("acting", "held") else text)
 
     # ---- talking ----
     def _tell(self):
@@ -359,22 +590,24 @@ class Talker(Agent):
                     self.jobs.put(job)
             since = None
 
+    def _instant(self, text):
+        """An instant command that may be done now. While work agents use the screen, only what cannot disturb them: what is in front may be theirs."""
+        lines = actions.instant(text, self.desktop.find_app, self.desktop.shortcuts)
+        return lines if lines and (not self.on_screen() or all(
+            l.startswith(("wheel", "press page", "open", "clear", "board", "stay")) for l in lines)) else None
+
     def _simple(self, text):
-        """Instant commands use the screen: only while the worker does not."""
-        return actions.STOP.fullmatch(actions.plain(text)) or not self.worker.job and super()._simple(text)
+        return actions.STOP.fullmatch(actions.plain(text)) or self._instant(text)
 
     def _work(self, job):
-        if not getattr(job, "news", False) and not self.worker.job and not self._next() and \
-                actions.instant(job.text, self.desktop.find_app, self.desktop.shortcuts):
+        if not getattr(job, "news", False) and self._instant(job.text):
             job.go.wait()
             if job.cancelled.is_set():
                 return
-            with self.lock, self.worker.lock:
-                free = not self.worker.job
-                if free:
-                    self.worker._start(job.text, True)
-            if not free:                    # one began meanwhile
-                return self._talk(job, job.cancelled.is_set)
+            with self.lock:
+                worker = self.spare if not self.spare.job else self._hire()
+                worker.desktop.loose = True
+                worker.begin(Job(job.text, True))
             self.missed.append(f"The user said: {job.text} (done already)")
             if not (self.lost() and self.speaking() != self.told):
                 return
@@ -386,9 +619,10 @@ class Talker(Agent):
             works = [w.told() for w in self.works]
             for w, _ in self.news:
                 works.append(f"(News of job {w.n} has just come in. You get it, and tell it, right after this reply.)")
-        board = self.worker.board
+            of = self.boards["of"]
+            board = self.boards["board"] and (f" by job {of.work.n}" if of and of.work else "")
         return ("[Jobs:\n" + "\n".join(dict.fromkeys(works)) + "]\n" if works else "") + \
-            ("[A board is up: what the user says about it goes to the work agent.]\n" if board else "")
+            (f"[A board is up{board}: what the user says about it goes there with add.]\n" if board is not None else "")
 
     def _talk(self, job, cancelled):
         event, news = getattr(job, "news", False), []
@@ -401,9 +635,10 @@ class Talker(Agent):
                 return
         rules = self.rules.note() if self.rules else ""
         reports = self.reports.note() if self.reports and not event else ""
-        told = "".join(f"[News of job {w.n}, {schedule.short(w.text, 80)}: {text}]\n" for w, text in news)
+        told = "".join(f"[News of job {w.n}, {w.subject}: {text}]\n" for w, text in news)
         prompt = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{rules}{reports}{self._status()}{told}" + \
-            ("[The user has said nothing new. Tell them the news now, with say.]" if event else f"The user said: {job.text}")
+            ("[The user has said nothing new. Tell them the news now, with say" +
+             (", and name its subject, because other jobs are in hand" if news and self._several(news[0][0]) else "") + ".]" if event else f"The user said: {job.text}")
         note = self.speaking()
         fresh = bool(note and note != self.told)
         if fresh:
@@ -413,7 +648,7 @@ class Talker(Agent):
         if self.missed:
             prompt, self.missed = "[Also said since your last reply:\n" + "\n".join(self.missed) + f"]\n{prompt}", []
         if not event:
-            self.show("thinking", job.text)
+            self.show("thinking", job.title or job.text)
         said = acted = False
         try:
             for turn in range(TURNS):
@@ -435,7 +670,7 @@ class Talker(Agent):
                         verb, args = parse(line)
                         state["any"] = True
                         if verb in ("work", "side"):
-                            self.give(args[0], verb == "side", job)
+                            self.give(args[0], verb == "side", job, args[1])
                         elif verb == "add":
                             self._add(*args)
                         elif verb == "drop":
@@ -492,7 +727,7 @@ class Talker(Agent):
         finally:
             if news and not said:
                 if not cancelled():         # it must reach the user, whatever became of the telling
-                    text = " ".join(t for _, t in news)
+                    text = (f"About {news[0][0].subject}: " if self._several(news[0][0]) else "") + " ".join(t for _, t in news)
                     self.told_user(text)
                     self.show("say", text)
                 elif not job.why.startswith("The user stopped"):
