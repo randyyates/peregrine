@@ -23,6 +23,14 @@ def play(rate):
     """Start playing: an object with stdin (raw 16-bit little-endian mono sound), kill() and wait()."""
 
 
+def quieten(muted=()):
+    """Mute every other sound that plays now. Returns what is muted, with what was before, for loud(): empty if it cannot."""
+
+
+def loud(muted):
+    """Undo quieten()."""
+
+
 def speech_packages():
     """The uv pip commands that set up the speech libraries, in order: [([words after "uv pip"], text to show for
     the step, or None)], with "{python}" where the venv's Python goes."""

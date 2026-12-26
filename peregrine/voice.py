@@ -227,6 +227,41 @@ SAMPLE = "Hello. This is how I sound."
 LAG = 0.1                                   # seconds from "start" until it is heard
 
 
+class Hush:
+    """Mutes the other sounds on the computer while Peregrine speaks, beside the speaking, so that nothing waits for it."""
+    REST = 0.6                              # seconds of silence after which they come back
+
+    def __init__(self, voice, on, backend):
+        self.voice, self.on, self.backend, self.muted = voice, on, backend, []
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        spoke, looked = 0.0, 0.0
+        while True:
+            now = time.monotonic()
+            if self.voice.speaking and self.on():
+                spoke = now
+                if now - looked > 1:        # and what has begun since
+                    looked = now
+                    try:
+                        self.muted = self.backend.quieten(self.muted)
+                    except Exception as e:
+                        print(f"other sound not muted: {e!r}", flush=True)
+            elif self.muted and now - spoke > self.REST:
+                self.over()
+            if not self.voice.speaking:
+                looked = 0.0
+            time.sleep(0.02)
+
+    def over(self):
+        muted, self.muted = self.muted, []
+        if muted:
+            try:
+                self.backend.loud(muted)
+            except Exception as e:
+                print(f"other sound not brought back: {e!r}", flush=True)
+
+
 class Voice:
     """What Peregrine says: when each sentence played, and what was left unsaid when the user cut in."""
     def __init__(self, on_event):

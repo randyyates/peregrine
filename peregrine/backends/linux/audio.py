@@ -1,5 +1,5 @@
 """Sound through PulseAudio's commands (PipeWire answers them), speech on an NVIDIA GPU. Standard library only."""
-import os, subprocess, time
+import json, os, subprocess, time
 from .. import whisper
 
 PACKAGES = ["faster-whisper", "kokoro-onnx", "nvidia-cublas-cu12", "nvidia-cudnn-cu12", "nvidia-cuda-runtime-cu12",
@@ -39,6 +39,30 @@ def follow(on_change):
 def play(rate):
     return subprocess.Popen(["pacat", "--raw", f"--rate={rate}", "--channels=1", "--format=s16le",
                              "--latency-msec=40", "--client-name=Peregrine"], stdin=subprocess.PIPE)
+
+
+def quieten(muted=()):
+    """Mute what plays now, but for Peregrine itself. Returns what it muted, for loud()."""
+    new = []
+    for s in _streams():
+        name = s["properties"].get("application.name", "")
+        if name != "Peregrine" and not s["mute"] and not s["corked"]:
+            subprocess.run(["pactl", "set-sink-input-mute", str(s["index"]), "1"], timeout=2)
+            new.append((s["index"], name))
+    return [*muted, *new]
+
+
+def loud(muted):
+    """Undo quieten(). A stream that an app opened meanwhile starts out muted like its last one, so that is undone too."""
+    names, numbers = {n for _, n in muted if n}, {i for i, _ in muted}
+    for s in _streams():
+        if s["mute"] and (s["index"] in numbers or s["properties"].get("application.name") in names):
+            subprocess.run(["pactl", "set-sink-input-mute", str(s["index"]), "0"], timeout=2)
+
+
+def _streams():
+    return json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"], text=True, timeout=2,
+                                              env={**os.environ, "LC_ALL": "C"}) or "[]")
 
 
 def speech_packages():

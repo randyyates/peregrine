@@ -13,6 +13,7 @@ json_quote = json.dumps
 class FakePlanner:
     lock = threading.RLock()
     def close(self): pass
+    def think(self, effort): self.effort = effort
     def __init__(self, *replies): self.replies, self.asked, self.pics = list(replies), [], []
     def recycle_if_long(self, now=False): self.renewed = getattr(self, "renewed", 0) + now
     def ask(self, text, jpeg, on_line, cancelled):

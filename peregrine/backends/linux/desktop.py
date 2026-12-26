@@ -302,7 +302,7 @@ class Desktop:
             self.made = sample, rect, size, picture     # the frame itself, not its id: a new frame can get an old id
             return picture
 
-    def _cut(self, frame, rect, size, quality=QUALITY):
+    def _cut(self, frame, rect, size, quality=QUALITY, without=None):
         """A JPEG of rect (on the desktop) of a frame, at size. Only the rows that are needed are used: a frame of two
         monitors is 30 MB."""
         from PySide6 import QtCore, QtGui
@@ -316,12 +316,28 @@ class Desktop:
         image = QtGui.QImage(rows, w, len(rows) // (w * 4), w * 4, QtGui.QImage.Format_RGB32)
         if (image.width(), image.height()) != tuple(size):
             image = image.scaled(*size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
+        if without:
+            k, j = size[0] / rect[2], size[1] / rect[3]
+            p = QtGui.QPainter(image)
+            p.fillRect(QtCore.QRectF((without[0] - rect[0]) * k, (without[1] - rect[1]) * j, without[2] * k, without[3] * j), QtCore.Qt.black)
+            p.end()
         out = QtCore.QBuffer()
         out.open(QtCore.QIODevice.WriteOnly)
         image.save(out, "JPG", quality)
         return out.data().data()
 
+    covered = None                          # where the live view may be, on the desktop: its changes are nobody's news
+
     def view(self, rect, frame):
+        self.rect, self.frame_size = self._within(rect), tuple(frame)
+
+    def picture(self, rect, frame):
+        """(screenshot, place()) as view(rect, frame) would give them, while the view that others use stays as it is."""
+        rect, place = self._within(rect), self.place()
+        sample = self.newest() if getattr(self, "source", None) else None
+        return sample and self._cut(sample, rect, tuple(frame)), {**place, "origin": rect[:2], "size": rect[2:], "frame": tuple(frame)}
+
+    def _within(self, rect):
         ox, oy, (sw, sh) = *self.origin, self.size
         if rect is None:
             rect = (ox, oy, sw, sh)
@@ -329,7 +345,7 @@ class Desktop:
         right, bottom = min(ox + sw, rect[0] + rect[2]), min(oy + sh, rect[1] + rect[3])
         if right - x < 8 or bottom - y < 8:
             raise ValueError(f"{tuple(rect)} is not a part of the screen")
-        self.rect, self.frame_size = (x, y, right - x, bottom - y), tuple(frame)
+        return x, y, right - x, bottom - y
 
     def _area(self, area):
         """An area (x, y, w, h) in screenshot pixels of the view, on the desktop."""
@@ -345,7 +361,7 @@ class Desktop:
         rect = self._area(area)
         size = sight.fit(rect[2], rect[3], GLIMPSE)
         frame = self.newest(check=time.monotonic() - self.heard > 10 * STALE)     # live mode looks for long: ask now and then
-        return self._cut(frame, rect, size, 60) if frame else None
+        return self._cut(frame, rect, size, 60, self.covered) if frame else None
 
     def watch(self, seconds, area, cancelled):
         """Record the view, or the area (x, y, w, h) of it. Returns [(seconds, JPEG)], with None for a picture that

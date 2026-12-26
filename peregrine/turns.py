@@ -74,8 +74,7 @@ class Screen:
         if not self.mine(seat):
             return
         try:
-            if self.crowded():
-                self.note(seat)             # at once: the user may go elsewhere
+            self.note(seat)                 # at once: the user may go elsewhere, or a new agent look at the same window
         finally:
             with self.cond:
                 self.holder, self.running = None, False
@@ -109,6 +108,8 @@ class Seat:
         self.stamp, self.misses, self.noted = 0, 0, True
         self.untouched = False              # it did nothing since the last screenshot
         self.dirty = self.worked = False    # it did something since its window was noted; and that was in the window
+        self.used = False                   # it did something on the screen for this job
+        self.peeking = self.unset = False   # its looks take no turn: see peek(); that view is not the one of the screen yet
         self.seen, self.peeked = None, 0.0  # what glimpse() gave last, and when it looked at a covered window
 
     def __getattr__(self, name):            # what needs no turn: apps, windows, shortcuts
@@ -120,6 +121,8 @@ class Seat:
         Raises Taken if that is no longer true. None: what follows brings a window to the front itself."""
         if self.screen.mine(self):
             return
+        if not getattr(self.screen.desktop, "connected", True):
+            self.connect()                  # it was closed meanwhile, as when the user let it stop listening
         self.screen.take(self, self.cancelled)
         try:
             self._back(check)
@@ -129,6 +132,9 @@ class Seat:
 
     def _back(self, check):
         s, d = self.screen, self.screen.desktop
+        if self.unset and self.shows:
+            self.unset = False
+            d.view(*self.shows)
         others, s.last = s.last not in (None, self), self
         if self.loose or not others:
             return
@@ -175,9 +181,13 @@ class Seat:
         with self.screen.connecting:        # one question about sharing the screen is enough
             self.screen.desktop.connect()
 
-    def begin(self, cancelled):
-        """A job begins."""
+    def begin(self, cancelled, peek=False):
+        """A job begins. peek: it looks at the screen as the user has it, without waiting for a turn, until it does something."""
         self.cancelled, self.misses, self.shows = cancelled, 0, None
+        self.peeking = peek and hasattr(self.screen.desktop, "picture")
+        if peek:
+            self.at = self.ref = self.spot = None
+            self.used = self.loose = False
         self.screen.active.add(self)
 
     def end(self):
@@ -187,6 +197,9 @@ class Seat:
     def capture(self):
         """The screenshot for the model, made in its turn. Then it lets go, unless others were in the way again and again."""
         d, s = self.screen.desktop, self.screen
+        if self.peeking:
+            self.at, self.stamp, self.noted, self.ref = d.front(), s.n, True, None
+            return
         self.picture, self.spot, self.stamp = d.jpeg, d.place(), s.n
         self.noted, self.ref, self.untouched = False, None, True
         s.rest(self, THINK) if self.misses >= MISSES else self.release()
@@ -206,7 +219,11 @@ class Seat:
         return tuple(self._place()["frame"])
 
     def view(self, rect, frame):
-        self.screen.desktop.view(rect, frame)
+        if self.peeking:
+            self.picture, self.spot = self.screen.desktop.picture(rect, frame)
+            self.unset = True
+        else:
+            self.screen.desktop.view(rect, frame)
         self.shows = rect, frame
 
     def settle(self, cancelled, *times):
@@ -218,6 +235,7 @@ class Seat:
         d, s = self.screen.desktop, self.screen
         if verb == "wait":
             return self._wait(min(args[0], 3000) / 1000, cancelled)
+        self.peeking, self.used = False, True
         try:
             self.enter(None if verb == "open" else True)
         except Gone:
@@ -252,6 +270,7 @@ class Seat:
             self.screen.rest(self)
 
     def watch(self, seconds, area, cancelled):
+        self.peeking = False
         try:
             self.enter(False)
         except Gone:
@@ -274,7 +293,7 @@ class Seat:
 
     def glimpse(self, area):
         """For a live watch. While others work it looks when it can: at once if its window is in sight, else now and then."""
-        s, now = self.screen, time.monotonic()
+        s, now, self.peeking = self.screen, time.monotonic(), False
         if self.seen is not None and self.covered() and now - self.peeked < PEEK:
             return self.seen
         with s.cond:

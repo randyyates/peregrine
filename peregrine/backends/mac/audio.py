@@ -218,6 +218,14 @@ def intel():
     return platform.machine() == "x86_64"
 
 
+def quieten(muted=()):
+    return []
+
+
+def loud(muted):
+    pass
+
+
 def speech_packages():
     onnx = "1.23.2" if intel() else "1.32.0"        # the last one for Intel Macs
     voice = (["install", "--python", "{python}", "faster-whisper==1.2.1", "kokoro-onnx==0.6.1", f"onnxruntime=={onnx}", "sounddevice==0.5.6"],

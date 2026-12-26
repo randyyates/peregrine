@@ -1,5 +1,5 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
-import math, os, threading, time
+import math, os, re, threading, time
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import actions, backends, keys, paths
 from .board import curve, samples, scale_for
@@ -52,6 +52,119 @@ class Pill(QtWidgets.QWidget):
         p.drawEllipse(46, 16, 10, 10)
         p.setPen(QtGui.QColor("white"))
         p.drawText(self.rect().adjusted(66, 0, -16, 0), T.AlignVCenter, self.text)
+
+
+def panel_spot(where, screens):
+    """(left or right, top or bottom, monitor or None for the one in use) from words such as "top left of the right monitor"."""
+    from . import sight
+    words, monitor = where.lower(), None
+    m = re.search(r"\b(left|right|top|bottom|upper|lower|main|primary|first|second|third)\s+(?:monitor|screen|display)\b", words)
+    if m:
+        monitor = screens[0] if m[1] in ("main", "primary") and screens else sight.pick(
+            {"first": "1", "second": "2", "third": "3"}.get(m[1], m[1]), screens)
+        words = words.replace(m[0], "")
+    else:
+        monitor = next((s for s in screens if s[0] and s[0].lower() in words), None)
+    if where.strip() and not (monitor or re.search(r"\b(left|right|top|bottom|upper|lower|monitor in use|auto)\b", words)):
+        raise ValueError(f"The live view goes to a corner, such as top left, or a monitor: {', '.join(s[0] for s in screens)}")
+    return "left" if "left" in words else "right", "top" if re.search(r"\b(top|upper)\b", words) else "bottom", monitor and monitor[0]
+
+
+class Panel(QtWidgets.QWidget):
+    """The live view: what each agent does now, and the list of tasks. It lies over the other windows; clicks and keys go through."""
+    WIDTH, TALLEST, GAP, PAD = 400, 440, 16, 14
+    MARKS = {"in work": "#4c9aff", "needs you": "#ffb02e", "waiting": "#9aa0aa", "paused": "#9aa0aa", "maybe": "#b57bff", "done": "#3ddc84",
+             "stopped": "#9aa0aa", "failed": "#ff4d4d"}
+
+    def __init__(self, app, on=True, where="bottom right"):
+        super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
+                         T.BypassWindowManagerHint | T.WindowTransparentForInput | T.WindowDoesNotAcceptFocus)
+        backends.load("desktop").prepare_window(self, "pill")
+        self.setAttribute(T.WA_TranslucentBackground)
+        self.setAttribute(T.WA_ShowWithoutActivating)
+        self.app, self.on, self.where, self.rows, self.lines, self.monitor = app, on, where, [], [], ""
+        self.fonts = {k: QtGui.QFont("Noto Sans", size, weight) for k, size, weight in (
+            ("title", 11, QtGui.QFont.DemiBold), ("now", 10, QtGui.QFont.Normal), ("before", 9, QtGui.QFont.Normal))}
+
+    def change(self, rows):
+        self.rows = rows
+        self.arrange()
+
+    def option(self, name, value):
+        if name == "panel":
+            self.on = value
+        elif name == "panel_place":
+            self.where, self.on = value, True
+        else:
+            return
+        self.arrange()
+
+    def use(self, monitor):
+        """The monitor with the window in use."""
+        if monitor and monitor != self.monitor:
+            self.monitor = monitor
+            self.arrange()
+
+    def layout_(self):
+        """[(font, colour, indent, text, mark or "")], as many as fit: what is in work first, with its steps."""
+        out, room, left = [], self.TALLEST - 2 * self.PAD, 0
+        for i, r in enumerate(self.rows):
+            title = r["subject"] + ("" if r["state"] == "in work" else f"  ·  {r['state']}")
+            block = [("title", "#ffffff", 18, title, self.MARKS[r["state"]])]
+            block += [("before", "#8d93a0", 18, t, "") for t in r["before"]]
+            block += [("now", "#dfe3ea", 18, r["now"], "")] if r["now"] else []
+            tall = sum(self._height(b[0]) for b in block)
+            if tall > room - (self._height("before") if i < len(self.rows) - 1 else 0):
+                left = len(self.rows) - i
+                break
+            room -= tall
+            out += block
+        return out + ([("before", "#8d93a0", 18, f"and {left} more", "")] if left else [])
+
+    def _height(self, font):
+        return QtGui.QFontMetrics(self.fonts[font]).height() + (5 if font == "title" else 1)
+
+    def reserved(self):
+        """All of the place where it may be drawn, as (x, y, w, h)."""
+        screens = {s.name(): s for s in self.app.screens()}
+        try:
+            side, end, name = panel_spot(self.where, [(n, *s.geometry().getRect()) for n, s in screens.items()])
+        except ValueError:
+            side, end, name = "right", "bottom", None
+        area = (screens.get(name or self.monitor) or self.app.primaryScreen()).availableGeometry()
+        tall = min(self.TALLEST, area.height() - 2 * self.GAP)
+        x = area.x() + self.GAP if side == "left" else area.x() + area.width() - self.WIDTH - self.GAP
+        y = area.y() + self.GAP if end == "top" else area.y() + area.height() - tall - self.GAP
+        return (x, y, self.WIDTH, tall), end
+
+    def arrange(self):
+        self.lines = self.layout_()
+        if not self.on or not self.lines:
+            return self.hide()
+        (x, y, w, tall), end = self.reserved()
+        h = sum(self._height(l[0]) for l in self.lines) + 2 * self.PAD
+        self.setGeometry(x, y if end == "top" else y + tall - h, w, h)
+        self.show()
+        self.update()
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(T.NoPen)
+        p.setBrush(QtGui.QColor(16, 18, 24, 225))
+        p.drawRoundedRect(self.rect(), 14, 14)
+        y = self.PAD
+        for font, colour, indent, text, mark in self.lines:
+            h = self._height(font)
+            if mark:
+                p.setPen(T.NoPen)
+                p.setBrush(QtGui.QColor(mark))
+                p.drawEllipse(self.PAD, y + h // 2 - 4, 9, 9)
+            p.setFont(self.fonts[font])
+            p.setPen(QtGui.QColor(colour))
+            room = self.WIDTH - 2 * self.PAD - indent
+            p.drawText(self.PAD + indent, y, room, h, T.AlignVCenter, QtGui.QFontMetrics(self.fonts[font]).elidedText(text, T.ElideRight, room))
+            y += h
 
 
 class Subtitles(QtWidgets.QWidget):
@@ -978,19 +1091,23 @@ class Window(QtWidgets.QWidget):
 
         self.model, self.effort = Models(conf["model"], use, self.models), efforts("effort")
         self.talk_model = Models(conf["talk_model"], lambda spec: setting(f"talk_model={spec}"), self.models, "claude:haiku")
-        self.talk_effort = efforts("talk_effort")
+        self.talk_effort, self.front_effort = efforts("talk_effort"), efforts("front_effort")
+        equal = conf["pattern"] != "pair"       # see crew.py and duo.py
         agents = QtWidgets.QGridLayout()
         for row, (name, tip, model, effort) in enumerate((
+                ("All agents", "Every agent hears, speaks and works. The effort counts for longer jobs; a capable model does well here", self.model, self.effort),
+                ("While you speak", "How much the agent thinks that hears you: low is the quickest", None, self.front_effort)) if equal else (
                 ("Talking", "The agent you speak with. It hands all work to the other one, so a quick model does well here", self.talk_model, self.talk_effort),
                 ("Work", "The agents that do the work in the background, one for each job: the screen, the web, your files, scheduled tasks. A capable model "
                  "does well here", self.model, self.effort))):
             agents.addWidget(QtWidgets.QLabel(name + ":", toolTip=tip), row, 0)
-            agents.addWidget(model, row, 1)
+            if model:
+                agents.addWidget(model, row, 1)
             agents.addWidget(QtWidgets.QLabel("Effort:"), row, 2)
             agents.addWidget(effort, row, 3)
         agents.setColumnStretch(1, 1)
         self.workers = QtWidgets.QSpinBox(minimum=1, maximum=keys.MOST_WORKERS, value=conf["workers"], accessibleName="Jobs at the same time")
-        self.workers.setToolTip("Every job gets a work agent of its own, and they take turns on the screen. More than this wait until one is done")
+        self.workers.setToolTip("Every job gets an agent of its own, and they take turns on the screen. More than this wait on the list until one is done")
         self.workers.valueChanged.connect(lambda n: setting(f"workers={n}"))
         agents.addWidget(QtWidgets.QLabel("Jobs at the same time:"), 2, 0, 1, 2)
         agents.addWidget(self.workers, 2, 3)
@@ -1004,7 +1121,8 @@ class Window(QtWidgets.QWidget):
         inside = QtWidgets.QWidget()
         column = QtWidgets.QVBoxLayout(inside)
         for title, parts in (
-                ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")), self.voices]),
+                ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")),
+                           check("quieten", "Mute other sound while speaking", "Music and videos come back as soon as it has finished"), self.voices]),
                 ("Listening", [
                     check("listen_at_start", "Start listening when Peregrine opens", "Off: Peregrine opens without listening, until you "
                           "press Listen or the shortcut"),
@@ -1014,7 +1132,8 @@ class Window(QtWidgets.QWidget):
                     check("silent", "Silent mode", "For calls: Peregrine hears, but says and does nothing until you say “Hey Peregrine”. "
                           "What it heard in the last ten minutes goes to the model with what you then ask, and is not saved", False),
                     line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait)]),
-                ("Agents", [agents]),
+                ("Agents", [agents, check("panel", "Live view", "A small list over the other windows: what each agent is doing, and your tasks. "
+                                          "Clicks go through it. Say “move the live view to the top left”, or “hide it”")]),
                 ("Privacy and screen", [
                     line(check("history", "Save history", "Conversations are kept on this computer. What Peregrine recalls goes to the "
                                "model you chose"), self.forget),
@@ -1123,7 +1242,7 @@ class Window(QtWidgets.QWidget):
     def set_option(self, name, value):
         if name in self.options:
             self.options[name].setChecked(value)
-        if name in ("effort", "talk_effort"):
+        if name in ("effort", "talk_effort", "front_effort"):
             box = getattr(self, name)
             box.setCurrentIndex(box.findData(value))
         if name == "talk_model" and self.talk_model.spec(self.talk_model.currentText()) != value:
