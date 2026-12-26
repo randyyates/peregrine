@@ -401,9 +401,10 @@ class Desktop:
         return tuple(json.loads(found))
 
     def windows(self):
-        """[(id, title)] of the open windows, the one in front first."""
+        """[(id, title)] of the open windows, the one in use first, then from the top down."""
         return [tuple(w) for w in json.loads(self._kwin("""const ws=workspace.stackingOrder.filter(w=>w.normalWindow&&!w.skipTaskbar);
-            reply(JSON.stringify(ws.reverse().map(w=>[String(w.internalId),w.caption])));""") or "[]")]
+            const a=workspace.activeWindow; ws.reverse().sort((x,y)=>(y===a)-(x===a));
+            reply(JSON.stringify(ws.map(w=>[String(w.internalId),w.caption])));""") or "[]")]
 
     def raise_window(self, window):
         return self._kwin(f"const w=workspace.stackingOrder.find(w=>String(w.internalId)==={json.dumps(window)});"
