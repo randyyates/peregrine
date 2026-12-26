@@ -62,6 +62,12 @@ class Desktop:
     def active(self):
         return None                         # the view stays on the whole main display here for now
 
+    def front(self):
+        return None                         # so work agents that take turns look again after each other's
+
+    def raise_window(self, window):
+        return False
+
     def glimpse(self, area):
         return self.screen.glimpse(area)
 

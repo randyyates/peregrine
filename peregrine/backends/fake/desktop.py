@@ -55,11 +55,17 @@ class Desktop:
     def active(self):
         return self.window_in_use
 
+    def front(self):
+        return self.window_in_use and (self.window_in_use[0], *self.window_in_use)      # its title is its id
+
+    def raise_window(self, window):
+        return False
+
     def glimpse(self, area):
         return self.seen() if callable(self.seen) else self.seen
 
     def watch(self, seconds, area, cancelled):
-        self.watched = seconds, *area
+        self.watched = seconds, *(area or ())
         while getattr(self, "slow", False) and not cancelled():
             time.sleep(0.005)
         if area == (9, 9, 9, 9):

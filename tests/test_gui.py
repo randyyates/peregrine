@@ -145,6 +145,14 @@ class WaitSettingTest(unittest.TestCase):
         self.assertEqual((w.wait.value(), changed), (900, ["wait=700"]))
         self.assertEqual((w.wait.minimum(), w.wait.maximum()), (300, 3000))
 
+    def test_the_number_of_jobs_at_once_can_be_changed_in_the_window(self):
+        changed, nothing = [], lambda *a: None
+        w = Window(COLORS, nothing, nothing, nothing, changed.append, dict(keys.DEFAULTS), nothing)
+        self.assertEqual((w.workers.value(), w.workers.minimum(), w.workers.maximum()), (5, 1, 10))
+        w.workers.setValue(3)
+        w.set_option("workers", 7)
+        self.assertEqual((w.workers.value(), changed), (7, ["workers=3"]))
+
 
 LIVE = [{"spec": "claude:opus", "name": "Opus 5.6", "model": "claude-opus-5-6"},
         {"spec": "claude:fable", "name": "Fable 5.2", "model": "claude-fable-5-2"},

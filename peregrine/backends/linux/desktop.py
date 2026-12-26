@@ -373,13 +373,20 @@ class Desktop:
         return clip
 
     def active(self):
+        found = self.front()
+        return found and found[1:]
+
+    def front(self):
         found = self._kwin("""const w=workspace.activeWindow;
-            reply(w&&!w.desktopWindow?JSON.stringify([w.caption,w.frameGeometry.x,w.frameGeometry.y,
+            reply(w&&!w.desktopWindow?JSON.stringify([String(w.internalId),w.caption,w.frameGeometry.x,w.frameGeometry.y,
                                                        w.frameGeometry.width,w.frameGeometry.height]):"");""")
         if not found:
             return None
-        title, *rect = json.loads(found)
-        return (title, *rect)
+        return tuple(json.loads(found))
+
+    def raise_window(self, window):
+        return self._kwin(f"const w=workspace.stackingOrder.find(w=>String(w.internalId)==={json.dumps(window)});"
+                          "if(w){w.minimized=false;workspace.activeWindow=w} reply(w?'yes':'no');") == "yes"
 
     def place(self):
         """Where the screenshots come from: the view's position and size on the desktop, the screenshots' size, and the

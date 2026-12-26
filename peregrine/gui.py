@@ -982,13 +982,18 @@ class Window(QtWidgets.QWidget):
         agents = QtWidgets.QGridLayout()
         for row, (name, tip, model, effort) in enumerate((
                 ("Talking", "The agent you speak with. It hands all work to the other one, so a quick model does well here", self.talk_model, self.talk_effort),
-                ("Work", "The agent that does the work in the background: the screen, the web, your files, scheduled tasks. A capable model "
+                ("Work", "The agents that do the work in the background, one for each job: the screen, the web, your files, scheduled tasks. A capable model "
                  "does well here", self.model, self.effort))):
             agents.addWidget(QtWidgets.QLabel(name + ":", toolTip=tip), row, 0)
             agents.addWidget(model, row, 1)
             agents.addWidget(QtWidgets.QLabel("Effort:"), row, 2)
             agents.addWidget(effort, row, 3)
         agents.setColumnStretch(1, 1)
+        self.workers = QtWidgets.QSpinBox(minimum=1, maximum=keys.MOST_WORKERS, value=conf["workers"], accessibleName="Jobs at the same time")
+        self.workers.setToolTip("Every job gets a work agent of its own, and they take turns on the screen. More than this wait until one is done")
+        self.workers.valueChanged.connect(lambda n: setting(f"workers={n}"))
+        agents.addWidget(QtWidgets.QLabel("Jobs at the same time:"), 2, 0, 1, 2)
+        agents.addWidget(self.workers, 2, 3)
         self.forget = QtWidgets.QPushButton("Clear history…")
         self.forget.clicked.connect(lambda: self.sure() and clear())
         self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
@@ -1126,10 +1131,11 @@ class Window(QtWidgets.QWidget):
             self.talk_model.setCurrentIndex(i) if i >= 0 else self.talk_model.setCurrentText(value)
         if name == "voice_name":
             self.voices.show_chosen(value)
-        if name == "wait" and self.wait.value() != value:
-            self.wait.blockSignals(True)    # set elsewhere: do not save it again
-            self.wait.setValue(value)
-            self.wait.blockSignals(False)
+        if name in ("wait", "workers"):
+            box = getattr(self, name)
+            box.blockSignals(True)          # set elsewhere: do not save it again
+            box.setValue(value)
+            box.blockSignals(False)
 
     def bring_up(self):
         self.showNormal()

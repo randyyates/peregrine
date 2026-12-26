@@ -283,13 +283,16 @@ class Watcher:
         with self.lock:
             return [w["label"] for w in self.list]
 
-    def add(self, kind, name, keep=False):
-        """Raises ValueError, in words for the model, if there is nothing to watch."""
+    def add(self, kind, name, keep=False, about=""):
+        """about: the job it is for. Raises ValueError, in words for the model, if there is nothing to watch."""
         if kind not in self.sources:
             raise ValueError(f"lookout knows {', '.join(self.sources)}, not {kind}")
         new = self.sources[kind].find(name, keep)
         new = {"kind": kind, "keep": keep, "until": self.clock() + LIFE, "due": 0, **new}
         with self.lock:
+            had = next((w.get("for") or "" for w in self.list if (w["kind"], w["id"]) == (kind, new["id"])), "")
+            if about or had:                # two jobs may wait for the same thing
+                new["for"] = " and ".join(dict.fromkeys(filter(None, [*had.split(" and "), about])))
             rest = [w for w in self.list if (w["kind"], w["id"]) != (kind, new["id"])]
             if len(rest) >= MOST:
                 raise ValueError(f"already keeping an eye on {MOST} things: forget one first")
@@ -307,6 +310,14 @@ class Watcher:
             self._end(gone)
         self.forgotten(gone)
 
+    def drop(self, about):
+        """A job was ended: so are the lookouts that were for it alone."""
+        with self.lock:
+            gone = [w for w in self.list if about and w.get("for") == about]
+            self._end(gone)
+        if gone:
+            self.forgotten(gone)
+
     def still(self, of, age):
         """Whether an event is still true, from a look at most age seconds old. Events of other sources are."""
         look = getattr(self.sources.get(of["kind"]), "still", None)
@@ -318,7 +329,7 @@ class Watcher:
                 again = not any((w["kind"], w["id"]) == (of["kind"], of["id"]) for w in self.list)
                 if again:
                     self.list.append({"kind": of["kind"], "id": of["id"], "label": of["label"], "state": "busy", "keep": False,
-                                      "until": self.clock() + LIFE, "due": 0})
+                                      "until": self.clock() + LIFE, "due": 0, **({"for": of["for"]} if of.get("for") else {})})
             if again:
                 self._changed()
         return now is True
@@ -326,7 +337,8 @@ class Watcher:
     def told(self):
         """For the model."""
         with self.lock:
-            lines = [f"- {w['label']}: {w.get('state') or 'in all projects'}" + (", until told to stop" if w["keep"] else "") for w in self.list]
+            lines = [f"- {w['label']}: {w.get('state') or 'in all projects'}" + (", until told to stop" if w["keep"] else "") +
+                     (f", for the job “{w['for']}”" if w.get("for") else "") for w in self.list]
         return "You are keeping an eye on:\n" + "\n".join(lines) if lines else "You are not keeping an eye on anything."
 
     def check(self):
@@ -345,6 +357,10 @@ class Watcher:
             with self.lock:
                 if not any(x is w for x in self.list):
                     continue                # forgotten meanwhile
+            for e in found if w.get("for") else []:
+                e["plain"] = f"For {w['for']}: {e['plain']}"
+                if e.get("of"):
+                    e["of"] = {**e["of"], "for": w["for"]}
             events += found
             if any(e["over"] for e in found) and (not w["keep"] or w.get("state") == "gone" or w["kind"] == "build"):
                 over.append(w)

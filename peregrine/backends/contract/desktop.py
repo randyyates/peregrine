@@ -33,6 +33,12 @@ class Desktop:
     def active(self):
         """The window in use as (title, x, y, w, h) in the units of place(), or None."""
 
+    def front(self):
+        """The window in use as (id, title, x, y, w, h), as active() but with an id that stays the same, or None if unknown."""
+
+    def raise_window(self, window):
+        """Bring the window with that id to the front. Whether it is still there."""
+
     def glimpse(self, area):
         """A small JPEG of the view, or of the area (x, y, w, h) of it in screenshot pixels, made now: to tell whether
         it changes, cheaply."""

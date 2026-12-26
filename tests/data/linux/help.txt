@@ -23,6 +23,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
                                       effort=low (or medium, high, xhigh, max: how much the work agent thinks),
                                       talk_model=claude:haiku, talk_effort=low (the agent that talks with you),
+                                      workers=5 (1 to 10: how many jobs may run at once, each with a work agent),
                                       voice_name=bm_george, voice_speed=1.25
 
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
