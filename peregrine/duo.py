@@ -5,6 +5,7 @@ in turns: see turns.py. Jobs that need no screen run through Claude Code. The ap
 import json, re, sys, threading, time
 from . import actions, schedule
 from .agent import Agent, Job
+from .journal import Journal
 from .planner import TALKING
 from .turns import Gone, Screen, Seat, Taken
 
@@ -93,7 +94,8 @@ class Worker(Agent):
         self.floor = threading.RLock()      # held by the one whose question the user hears: all share one
         self.strayed = lambda what, answer: None    # told of an answer that was neither yes nor no
         self.boards = {"board": None, "of": None}   # the one board, shared by all
-        self.work, self.thought, self.blank = None, False, False
+        self.work, self.thought, self.blank, self.read = None, False, False, 0
+        self.window = ""                    # the app it has just opened
         super().__init__(Seat(screen), planner, show, *args, **kw)
 
     # ---- the board: one for all, and it belongs to the lesson that put it up ----
@@ -119,6 +121,20 @@ class Worker(Agent):
         at, over = self.desktop.at, self.board.get("on")
         return not at or not over or at[2] < over[0] + over[2] and over[0] < at[2] + at[4] and \
             at[3] < over[1] + over[3] and over[1] < at[3] + at[5]
+
+    # ---- the journal ----
+    def wrote(self, verb, args):
+        if verb == "open":
+            self.window = args[0]           # until its next look
+        if self.journal:
+            self.journal.did(self, verb, args, self.work, self.window or (self.desktop.at[1] if self.desktop.at else ""))
+
+    def news(self, prompt, job):
+        """What the others did and the user said since this one's last reply."""
+        if not self.journal:
+            return prompt
+        got, self.read = self.journal.since(self.read, self, (job.raw or "",))
+        return f"[Journal, since your last reply:\n{self.journal.text(got, 3)}]\n{prompt}" if got else prompt
 
     # ---- turns ----
     def begin(self, job):
@@ -149,6 +165,7 @@ class Worker(Agent):
 
     def _look(self):
         """The look and its screenshot are one turn."""
+        self.window = ""
         try:
             self.desktop.enter(False)
         except Gone:
@@ -217,6 +234,9 @@ class NoScreen:
 
 
 class Talker(Agent):
+    kind, equal = Work, False               # see crew.py
+    open_states = ("waiting", "running", "paused")     # the states of a job that is not over
+
     def __init__(self, desktop, hire, planner, show, recall=lambda query: "[Nothing is saved]", speaking=lambda: "",
                  side=lambda text, cancelled: {"failed": "there is nobody to do it"}, most=lambda: 5):
         """hire(screen) -> a new Worker, with a conversation of its own. side(text, cancelled) -> outcome: does a job without the
@@ -226,12 +246,14 @@ class Talker(Agent):
         self.floor, self.boards = threading.RLock(), {"board": None, "of": None}
         self.works, self.count = [], 0      # every job that is not long over, oldest first
         self.news = []                      # [(Work, text)]: reported, and not yet told to the user
+        self.heard = []                     # the user's latest words, as this one has had them
         self.lines = []                     # the talk so far, both sides, its end
         self.asked = ""                     # the question that is open, as the user heard it
         self.user_talking = lambda: False
         self.hold = lambda w: False         # whether news of this job must wait, as in silent mode
         super().__init__(NoScreen(desktop), planner, show, recall, speaking=speaking)
-        self.outer = show
+        self.outer, self.show = show, self._shown
+        self.journal, self.read = Journal(), 0
         self.spare = self._hire()           # one is always ready, so that a new job starts at once
         threading.Thread(target=self._tell, daemon=True).start()
 
@@ -239,12 +261,45 @@ class Talker(Agent):
     def _hire(self):
         worker = self.hire(self.screen)
         worker.floor, worker.boards = self.floor, self.boards
+        worker.journal, worker.read = self.journal, self.journal.start()
+        worker.planner.seen_tool = lambda name, given: self._read_up(worker, name, given)
+        worker.planner.broken = lambda: bool(worker.job and worker.job.notes)
         worker.show = lambda state, text: self._from_worker(worker, state, text)
         worker.ended = lambda job: self._ended(worker, job)
         worker.calm = lambda: not self.user_talking()
         worker.strayed = lambda what, answer: self._strayed(worker, what, answer)
         self.crew = [*self.crew, worker]
         return worker
+
+    def _read_up(self, worker, name, given):
+        """An agent used a tool of its own, one that reads."""
+        what = next((str(given[k]) for k in ("query", "url", "file_path", "pattern", "command") if given.get(k)), "")
+        does = {"WebSearch": "searched the web for", "WebFetch": "read the page", "Read": "read the file", "Grep": "searched files for",
+                "Glob": "looked for files named"}.get(name, f"used {name} on")
+        if worker.job:
+            worker.job.acted = True
+        self.journal.add("tool", f"{does} {what}", worker, worker.work)
+        print(f"  ({does} {what[:160]})", flush=True)
+
+    def _shown(self, state, text):
+        """What the user hears or reads from the talking side, and what they said."""
+        self._note(state, text)
+        self._out(state, text)
+
+    def _out(self, state, text):
+        self.journal.told.by = True         # written down already: see app.show
+        try:
+            return self.outer(state, text)
+        finally:
+            self.journal.told.by = False
+
+    def _note(self, state, text, who=None, w=None):
+        if state == "said":
+            self.journal.heard(text)
+        elif state in ("say", "confirm"):
+            self.journal.said(text, who or self, w)
+        elif state == "error":
+            self.journal.add("failed", f"this went wrong: {text}", who or self, w, True)
 
     def _take(self):
         """A work agent that has done nothing yet."""
@@ -379,6 +434,7 @@ class Talker(Agent):
             for w in self.works:            # what is about to begin would only fight for the mouse
                 if not w.side and (w.state == "waiting" or w.state == "running" and w.worker in using):
                     w.state = "paused"
+                    self.journal.add("paused", "paused, because the user took the mouse", None, w, True)
         for i, worker in enumerate(using):
             worker.takeover() if i == 0 or worker.job and worker.job.auto else worker.stop("")
 
@@ -396,9 +452,10 @@ class Talker(Agent):
     def give(self, text, side, job, subject=""):
         with self.lock:
             self.count += 1
-            w = Work(self.count, text, side, job, self.lines[-7:], subject)
+            w = self.kind(self.count, text, side, job, self.lines[-7:], subject)
             self.works.append(w)
         print(f"job {w.n}{', without the screen' if side else ''}, {w.subject}: {text}", flush=True)
+        self.journal.add("opened", f"opened: {text}", self, w)
         self._start_next()
         return w
 
@@ -424,10 +481,12 @@ class Talker(Agent):
                 others = [f"{x.n}. {x.subject}" for x in self.works if x.state == "running" and x is not w]
                 w.job = Job(w.brief(others, again), True, w.raw or " ")
                 w.job.early, w.job.offer, w.job.title = w.early, w.offer, w.subject if again else w.text
+                w.job.event = self.equal    # no words of the user begin it
                 w.added = []
                 w.worker.begin(w.job)
 
     def _end(self, w, state, why=""):
+        self.journal.add("over", {"done": "done", "stopped": "stopped"}.get(state, state) + (f": {why}" if why else ""), w.worker, w, True)
         w.state, w.why, w.end = state, why, time.monotonic()
         w.gone.set()
 
@@ -518,7 +577,7 @@ class Talker(Agent):
 
     def _drop(self, n):
         with self.lock:
-            found = [w for w in self.works if n in (None, w.n) and w.state in ("waiting", "running", "paused")]
+            found = [w for w in self.works if n in (None, w.n) and w.state in self.open_states]
             if n is not None and not found:
                 raise ValueError(f"job {n} is not in hand")
             running = [w.worker for w in found if w.worker and w.worker.job is w.job and w.job]
@@ -550,9 +609,9 @@ class Talker(Agent):
             if w:
                 w.reports.append(text)
             if worker.teaches() and not worker.board["aside"] or not w:       # a lesson: its words belong to what it draws
-                self.missed.append(f"You said, about the work: {text}")
                 self.told_user(text)
-                return self.show("say", text)
+                self._note(state, text, worker, w)
+                return self._out("say", text)
             print(f"job {w.n} reports: {text}", flush=True)
             self.news.append((w, text))
             return None
@@ -562,12 +621,12 @@ class Talker(Agent):
         if state == "confirm":
             text = f"About {w.subject}: {text}" if w and several else text
             self.asked = text
-            self.missed.append(f"You asked the user, for job {w.n if w else '?'}: {text}")
             self.told_user(text)
-        if state == "acting" and w:
+        self._note(state, text, worker, w)
+        if state in ("acting", "recording") and w:
             w.doing = text
         if state != "idle" or text:
-            self.outer(state, f"{w.subject}: {text}" if w and several and state in ("acting", "held") else text)
+            self._out(state, f"{w.subject}: {text}" if w and several and state in ("acting", "held") else text)
 
     # ---- talking ----
     def _tell(self):
@@ -614,6 +673,11 @@ class Talker(Agent):
             job.text = f"{job.text} (done already)"       # they still need the reply before this
         self._talk(job, job.cancelled.is_set)
 
+    def _journal(self):
+        got, self.read = self.journal.since(self.read, self, self.heard)
+        return "[Journal: everything that you, all of you together, did and heard since your last reply. It is what happened: answer from it.\n" + \
+            self.journal.text(got) + "]\n" if got else ""
+
     def _status(self):
         with self.lock:
             works = [w.told() for w in self.works]
@@ -636,9 +700,10 @@ class Talker(Agent):
         rules = self.rules.note() if self.rules else ""
         reports = self.reports.note() if self.reports and not event else ""
         told = "".join(f"[News of job {w.n}, {w.subject}: {text}]\n" for w, text in news)
-        prompt = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{rules}{reports}{self._status()}{told}" + \
+        prompt = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{rules}{reports}{self._journal()}{self._status()}{told}" + \
             ("[The user has said nothing new. Tell them the news now, with say" +
              (", and name its subject, because other jobs are in hand" if news and self._several(news[0][0]) else "") + ".]" if event else f"The user said: {job.text}")
+        self.heard = [*self.heard[-5:], job.raw or ""]
         note = self.speaking()
         fresh = bool(note and note != self.told)
         if fresh:

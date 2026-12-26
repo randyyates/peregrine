@@ -23,8 +23,8 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
   the board". For each subject it writes a teaching guide (how to teach it, in what order, the usual mistakes, how to check
   you have it) into your Obsidian vault, under `Peregrine/Teaching`, and follows it from then on. Edit the guide, and it
   teaches your way.
-- **Talk while it works:** one agent talks with you, another does the work in the background, each with its own model. Correct
-  a job while it runs ("make that seven"), ask how it is going, or add another. See [One agent talks, others work](#one-agent-talks-others-work).
+- **Talk while it works:** say several things at once and go on talking; it lists them, does them side by side, and shows each step in a small list on
+  the screen. Correct a job while it runs ("make that seven"), or ask how it is going. See [Equal agents and one journal](#equal-agents-and-one-journal).
 - **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model, unless a job is using the screen.
 - **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
   in, and then picks up at the word where it stopped.
@@ -151,17 +151,22 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `lock` | `on`, `off` ("Screen lock" in the window): let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |
 | `sleep` | `on`, `off` ("Stop listening after 2 quiet minutes" in the window): stop listening after two minutes without speech, with a warning 10 seconds before. `off` keeps it listening until you turn this on again. Say "keep listening" or "you can stop listening by yourself" to switch it | `on` |
 | `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
-| `talk_model` | ("Talking" in the window) the model of the agent you speak with, as `vendor:model` | `claude:haiku` |
+| `talk_model` | ("Talking" in the window) with `pattern=pair`, the model of the agent you speak with, as `vendor:model` | `claude:haiku` |
 | `talk_effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" on the same row): how much it thinks before it replies. Higher is slower | `low` |
 | `workers` | 1 to 10 ("Jobs at the same time"): how many jobs may run at once, each with a work agent of its own | `5` |
 | `effort` | the same for the agents that do the work ("Effort" on the "Work" row); its model is chosen there or with `--use`. Side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
+| `pattern` | `crew`, `pair` ("Agents" in the window): equal agents, or one that talks and others that work. Counts from the next start | `crew` |
+| `front_effort` | like `effort`, for the agent that hears you ("While you speak"). Higher is slower | `low` |
+| `panel` | `on`, `off` ("Live view"): the small list of jobs and tasks | `on` |
+| `panel_place` | a corner such as `"top left"`, and a monitor if it should stay on one | `bottom right` |
+| `quieten` | `on`, `off` ("Mute other sound"): while Peregrine speaks | `on` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
 
 Change the shortcut in KDE's System Settings. Peregrine follows the default microphone.
 
 **Models** are named `vendor:model`. Pick them on the settings page, or with `peregrine --use claude:opus` for the work and
-`peregrine --set talk_model=claude:haiku` for the talking. The one for the work must accept images; the one that talks sees none.
+`peregrine --set talk_model=claude:haiku` for the talking, which counts only with `pattern=pair`. The one for the work must accept images.
 The settings page lists every model your accounts can use, fetched each time the list opens: your subscription's, as Claude
 Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM Studio when they run.
 
@@ -174,7 +179,31 @@ Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM
 `peregrine --models VENDOR` lists what a vendor offers. Daily use so far has been with the `claude` command; the API vendors are
 tested mainly against a stand-in server.
 
-## One agent talks, others work
+## Equal agents and one journal
+- **Several agents, all alike.** One is always at the front: it hears you, sees the screen, and answers or does the thing itself, at once. While it
+  is busy the next one, already warm, takes the front, so you can go on talking.
+- **One journal keeps them on the same page.** The program itself writes down what is said, clicked, looked up, filmed, asked and approved, and
+  every agent gets what is new before each reply. If something important happens while a sentence is being written, it is written afresh.
+- **Your task list.** Whatever you want done goes on it as you say it, several things in one breath too. Agents work through it by themselves, up to
+  five at once ("Jobs at the same time"). What may have been meant for somebody else is listed as a *maybe*, for you to keep or drop. Add, change,
+  drop or ask about tasks by voice. "Stop" ends what is running and leaves the rest waiting. The list is saved across restarts.
+- **The live view:** a small dark list at the bottom right of the monitor you are using, with each task as in work, waiting, needing you, a maybe or
+  done, the step it is on and the last few before it. Clicks and keys go through it. Say "hide the list", "show it" or "move it to the left monitor".
+- **They share the screen in turns.** One has the mouse and keyboard only for commands that belong together. If another job used its window
+  meanwhile, or it looks different, it looks again before it does anything.
+- **Looking things up needs no screen:** files, git, GitHub and the web, while others use the screen. This way nothing can be changed.
+- **Approvals** count only in your own words, for the job that asked. A job that needs a yes waits on the list while the others go on; after a
+  restart it asks again.
+- **Other sound is muted while Peregrine speaks,** and comes back afterwards.
+- Passwords are left out of the journal, the log and the view.
+- Taking the mouse pauses the jobs that are using the screen, until you say to go on.
+
+Each agent takes about 170 MB of memory. All use the model for the work. Every sentence goes to it with a picture, so this uses more of your
+Claude allowance than the former way.
+
+### The former way: one agent talks, others work
+With `peregrine --set pattern=pair`, or "Agents" on the settings page:
+
 - **The talking agent** listens, answers from the conversation, tells you how the work is going, and opens a work agent for every job. It
   has no way to use the screen or your apps.
 - **A work agent** gets one job, with your exact words, the talk just before and your rules. It plans, does and checks the work, and

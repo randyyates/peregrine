@@ -307,7 +307,7 @@ class OneThingTest(Base):
 PLAY = r"""
 def play():
     until(lambda: "hear" in box and "on" in box and getattr(box.get("d"), "shortcut", None))
-    model.replies = [['say "Say the word and I will push and merge it."'], ['work "Push the change and merge it"'],
+    model.replies = globals().get("REPLIES") or [['say "Say the word and I will push and merge it."'], ['work "Push the change and merge it"'],
                      ['type "git push && gh pr merge\\n"'], ["none"], ["yes"], ['say "It is merged."', "done"], ['say "It is merged."']]
     file = os.path.expanduser("~/.local/state/peregrine/schedule.json")
     until(lambda: "finished worktrees" in json.load(open(file))[0]["text"])
@@ -332,7 +332,12 @@ def play():
 
 
 class AppTest(unittest.TestCase):
-    def test_the_whole_app(self):
+    def test_the_whole_app_with_equal_agents(self):
+        out = self.test_the_whole_app("PATTERN = 'crew'\nREPLIES = [['say \"Say the word and I will push and merge it.\"'], "
+                                      "['type \"git push && gh pr merge\\\\n\"'], ['none'], ['yes'], ['say \"It is merged.\"', 'done']]\n")
+        self.assertIn("this has been done", out["asked"][-1])
+
+    def test_the_whole_app(self, before=""):
         """Off screen, with a scripted microphone, voice and model: it corrects an old task at the start, and one yes is enough."""
         import pathlib, subprocess, sys
         from tests.test_silence import RUN, SETUP
@@ -349,7 +354,7 @@ class AppTest(unittest.TestCase):
                                                                     "background": False, "approved": True, "made": time.time()}]))
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
             env.pop("PEREGRINE_VAULT", None)
-            run = subprocess.run([sys.executable, "-c", setup + PLAY + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+            run = subprocess.run([sys.executable, "-c", before + setup + PLAY + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         out = json.loads(line.split("RESULT ", 1)[1])
@@ -357,6 +362,8 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(out["fit"]), 1)
         self.assertIn(CLEAN, out["fit"][0])
         self.assertEqual(out["questions"], [])
+        if before:
+            return out
         self.assertIn("this has been done", out["asked"][-2])
         self.assertIn("It is merged.", out["asked"][-1])           # told by the talking agent
 

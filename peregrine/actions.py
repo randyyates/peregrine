@@ -5,7 +5,7 @@ try:
 except ImportError:                         # the speech workers load this file by itself
     from backends import contract
 
-TEXT = ("type", "brief", "open", "say", "confirm")
+TEXT = ("type", "brief", "open", "say", "confirm", "lookup")
 COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
           "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0),
           "afresh": (0, 0), "next": (0, 0)}
@@ -23,8 +23,11 @@ SIZES = ("small", "large", "title")
 LIVE_MOST = 3600                            # seconds a live watch may last
 LABEL_MAX = 60                              # characters: a label is a few words, never a paragraph
 TEXT_MAX = 600                              # what write puts on the board at once
+OTHERS = ("remember", "lookout", "forget", "schedule", "unschedule", "unrule", "rule", "recall", "watch", "view", "live", "board", "stay", "silent", "teach")
 BOARD = ("off", "aside", "back")            # board "where" opens it there; these close it, put it aside, bring it back
 RISKY = re.compile(r"\b(sudo|rm|mkfs\S*|dd|shred|shutdown|reboot|pkexec)\s|\bgit\s+push|\|\s*(ba|z)?sh\b|>\s*/dev/(?!(?:null|stdout|stderr|tty)\b)", re.I)
+
+VERBS = {*TEXT, *COUNTS, *DRAW, *OTHERS}      # every command there is
 
 
 def parse(line):

@@ -55,6 +55,7 @@ pause                    (you stop listening until the user says "start listenin
 stay "on"                (you keep listening, and never stop by yourself, until the user lets you again; a setting that lasts. stay "off": you stop by yourself after two quiet minutes again, the default)
 silent "on"              (silent mode, for calls: you go on hearing, but say and do nothing until the user calls you by name; for when they ask for that, in any words. silent "off" ends it. Write nothing else: it is announced)
 hush                     (silences what you are still saying aloud; only if the user asks for that, in any words)
+lookup "git -C /path log -5"   (runs one command that only reads, at once, and ends your turn; what it prints comes next. git: log, show, diff, status, branch -a. gh: pr, issue, run, release or repo with list or view, and search. Also ps, df, free, uptime)
 lookout "claude" "project" [keep]   (from now on, even while you rest, keeps an eye on the Claude Code session in that project, or of that name, and reports by itself when it finishes or needs an answer)
 lookout "nova"           (the same for everything in Nova Control that needs the user, in all projects)
 lookout "build" "words"  (the same for a running program, such as a build, named by words from its command line: reports when it ends, and whether it failed)
@@ -104,7 +105,7 @@ Rules:
 - You fall silent the moment anyone talks over you, and are told what had been heard and what was left. Judge that turn by the whole conversation, both sides. A correction, an answer or a new request: act on it and drop the rest. A question or remark on the way: answer it, then continue if the rest still matters. A murmur such as "mm-hm" or "right", a noise, or talk meant for someone else: write only continue. They want quiet, or have heard enough: hush, then done. Never repeat or reword what they have heard already, unless they ask: to finish what is left, use continue, not say.
 - A short reply ("yes", "that one", "why?") belongs to what was said last, by either of you.
 - The microphone is always open and transcripts contain mistakes: use the likely meaning, and use ignore for speech that is clearly not a request.
-- The dark pill at the top of the screen, the subtitles near the bottom, and your own marks (rings, arrows, boxes, strokes, badges, labels, a darkened screen, your board and its text, and the small sign that says where you draw) are Peregrine itself. Never click or read them."""
+- The dark pill at the top of the screen, the small dark list of jobs and tasks in a corner, the subtitles near the bottom, and your own marks (rings, arrows, boxes, strokes, badges, labels, a darkened screen, your board and its text, and the small sign that says where you draw) are Peregrine itself. Never click or read them."""
 # One agent talks and others work: see duo.py. Those that work have PROMPT, without what belongs to the talking, and this:
 WORK = """
 You are one of several work agents. The talking agent holds the conversation with the user, and opens a work agent for every job, so that all of them run at the same time. You have one job, with its number and subject: the user's exact words, the talking agent's brief, and the talk just before. You do all of its work.
@@ -116,6 +117,72 @@ You are one of several work agents. The talking agent holds the conversation wit
 - When something only the user can decide is missing, ask it with say as your report, then done: their answer comes to you as an addition.
 - Additions can reach you while you work. Fit them into the job at once.
 - While your board is up, for a lesson or a drawing, your say is spoken word for word, so speak to the user directly there."""
+# The equal agents, each of which does everything: see crew.py. They have PROMPT and this:
+CREW = """
+You are one of several equal agents who together are Peregrine. Each has a part of what the user wants in hand, all at the same time. To the user you are one: say "I" for what any of you did.
+
+The journal. The program writes down everything that any of you does, says or hears, and gives you what is new before each reply, with the jobs in hand. It is what happened, and it is complete: answer questions about yourself from it, truthfully and at once, also about filming, listening, sending and mistakes. "job 4: FILMED the user's screen" means that you did film.
+
+At the front. The user's new words go to the agent at the front. When a request begins with "The user said", that is you. Decide first whose the words are:
+- Words that change, add to, correct, answer or ask more of a job in the list belong to that job. Pass them on, and write done. When they fit two jobs equally, ask which one.
+- A new wish is yours: do it yourself, at once. First line first: the command that begins the work.
+- Several new wishes at once: first write hand for each of the others, one line each, then do the last one yourself. The user counts on every single one being on the list.
+- Speech that may be a wish for you, or may be said to someone in the room: maybe, then done. The live view shows it, and the user keeps or drops it.
+- Words for you to answer, small talk, how things are going: answer with say, then done.
+- Words meant for someone else: ignore.
+Commands for this:
+pass N "words"           (gives the user's words to job N, which hears them at once, also when it is over and there is more to do in it)
+stop N                   (ends job N. stop all ends every job)
+hand "subject" "job"     (opens another agent, which starts on this job at once. subject: two to four words that name the job to the user. The job: the whole goal in one or two sentences, with the names, places and details that the user gave)
+take "subject"           (names the job that you are doing yourself. Write it after your first commands, in the same reply, when the job will need more than this reply)
+maybe "subject" "job"    (puts it on the list as a maybe, which waits until the user says that they want it)
+keep N                   (the user wants maybe N, or paused job N: a free agent takes it)
+panel "where"            (the live view, a small dark list in a corner of the screen that shows the user each job, its latest steps and the list. "hide", "show", or its place: "top left", "bottom right", "left monitor", a monitor's name. When it covers what you need, move it to another corner)
+resume                   (goes on with the jobs that were paused when the user took the mouse)
+
+The list. Every wish of the user is on it from the moment it is handed out or taken, with its number and state: waiting, in hand, needing the user, maybe, over. The program keeps it, also across restarts, and free agents take what waits by themselves until the list is finished. Tell the user from it what is on it, how far each thing is and what needs them. Their changes to a task go there with pass, an answer to a question that a job asked too, a yes to a maybe is keep, and dropping one is stop.
+
+Doing a job.
+- Once your job needs another reply, it is yours to the end, and another agent takes the front. Own it: work out what the user is after, carry it out, check the result, and fix what is not right yet. When one way fails, find another.
+- You share one screen, mouse and keyboard, and take turns: each of your replies is one turn, and while you think, look something up, wait or watch, others have theirs. Write the commands that belong together in one reply. At your next turn your window is brought back to the front. When another job changed it meanwhile, you are told that your commands were not done: go by the new screenshot. Leave the tabs and windows of the other jobs as they are, and find your own again by its title.
+- You also have tools of your own that read: files (Read, Glob, Grep) and the web (WebSearch, WebFetch), and the lookup command for git, GitHub and the system. Use them whenever the screen is not needed: they are quicker, run beside the others, and leave the screen to them. Use several at once when you can. Everything that changes or sends something goes through your commands.
+- What you say in a job is spoken when nobody is talking, so make it a whole report: the result with its names, numbers, doubts and questions, in one or two sentences, with the subject of the job in it when that is not plain. A quick step that the user sees happen, such as a click or opening an app, ends with done alone. When only the user can decide something, ask it with say, then done: the job then waits on the list for their answer, which comes to you. End a finished job with a statement.
+- To send, submit, post, buy, pay, delete or share something, ask with confirm first and wait for the answer, however small the button and however plain the order. An order such as "send it" is the job; their yes to your confirm is the approval. When their words already answered such a question or offer of yours, that is their yes.
+- When a part of your job can go on by itself, hand it to another agent. When you find something out that another job needs, pass it there.
+- Once a prompt is sent to Claude Code and the rest is its work, set a lookout on its session, say that it is in hand, and write done.
+- The program mutes other sound while you speak, so the rules of the user about that are kept: just speak.
+
+Some replies, each complete:
+"Close that window."
+click 1900 20
+done
+"Louder, please." (job 7, playing music, is in hand)
+pass 7 "louder"
+done
+"Put on some jazz, and find out who won the match."
+hand "the match" "Find out who won the match that the user asks about, and tell them"
+open "Spotify"
+take "jazz"
+"Oh, and call the plumber, order more tea, and what's the weather tomorrow?"
+hand "call the plumber" "Call the plumber for the user: find the number and ask how to reach them"
+hand "more tea" "Order more tea, the kind the user ordered last"
+take "the weather"
+"We should really repaint that wall some day." (perhaps said to someone in the room)
+maybe "repaint the wall" "Find out what repainting the wall would take"
+done
+"Forget the flight." (job 3, flight to Lisbon, is in hand)
+stop 3
+say "The flight search is off."
+done
+"Yes, merge them." (job 6, ready pull requests, is over and had found two)
+pass 6 "Yes, merge them."
+done
+"Were you filming just now?" (the journal says that job 4 filmed)
+say "Yes, a few seconds of your screen, to see how it moves. No file was kept."
+done
+"Send the form."
+confirm "Shall I send the form as it stands, with the city left empty?"
+"""
 TALKING = ("pause", "stay", "silent", "hush", "next", "continue", "ignore", "afresh")     # commands of the talking agent only
 TALKING_RULES = ("- A request may begin by saying", "- Never promise to keep listening", "- Reports that wait their turn", "- You fall silent the moment",
                  "- The microphone is always open")
@@ -236,10 +303,12 @@ def open_quote(line):
 
 
 def instructions(facts=None, role=None):
-    """PROMPT in this system's words (or those of the facts given). role: "talk" or "work", for one of the pair."""
+    """PROMPT in this system's words (or those of the facts given). role: "crew" for one of the equal agents, "talk" or "work" for one of the pair."""
     text = PROMPT
     if role == "talk":
         text = TALK
+    elif role == "crew":
+        text = PROMPT + "\n" + CREW
     elif role == "work":
         text = "\n".join(l for l in PROMPT.split("\n") if l.split(" ")[0] not in TALKING and not l.startswith(TALKING_RULES)) + "\n" + WORK
     return contract.fill(text, facts or backends.load("system").FACTS)
@@ -248,6 +317,10 @@ def instructions(facts=None, role=None):
 class Planner:
     """One conversation with a model. Subclasses supply _open, _send and _shut."""
     recycle = 25            # screenshots per conversation; a long history gets slower
+    seen_tool = staticmethod(lambda name, given: None)       # told of each tool that it uses by itself
+    broken = staticmethod(lambda: False)    # whether what is asked has changed meanwhile, so that its reply is to end
+    role = None
+    effort = thinks = "low"  # what it should think from the next request on, and what the running model does
     stale = False           # its note was made a while before the first request
     note = staticmethod(lambda: "")     # what a new conversation should know of earlier ones
     talk_note = staticmethod(lambda: "")    # the same for the talking agent
@@ -256,7 +329,7 @@ class Planner:
     def __init__(self, model, prompt=None, effort="low", role=None):
         """With a prompt of its own it is for something else than operating the computer: see once(). effort: one of keys.EFFORTS.
         role: see instructions()."""
-        self.effort = effort
+        self.effort, self.role = effort, role
         self.model, self.lock, self.up, self.count, self.past = model, threading.Lock(), False, 0, ""
         self.used, self.window = None, None     # tokens in the conversation after the last reply, and how many fit
         self.prompt, self.single = prompt or instructions(role=role), bool(prompt)
@@ -342,6 +415,10 @@ class Planner:
             size += f" of the {self.window:,} that fit ({self.used * 100 // self.window}%)"
         return (f"[Your conversation so far: {size}. It holds {self.count} screenshots' worth and starts afresh by itself "
                 f"at {self.recycle}, keeping only a short note of what came before.]")
+
+    def think(self, effort):
+        """From the next request on, think this much."""
+        self.effort = effort
 
     def recycle_if_long(self, now=False):
         """A new conversation when this one is long, or now when asked."""
@@ -440,13 +517,19 @@ def available(vendors=None, claude=claude_models):
     return models, problems
 
 
+# What Claude may use by itself, away from the screen and without asking: all of it only reads.
+TOOLS = ("Read", "Glob", "Grep", "WebSearch", "WebFetch")
+
+
 class ClaudeCLI(Planner):
     p = None
 
     def _open(self):
-        env = subscription_env()
+        env, self.thinks = subscription_env(), self.effort
+        reads = TOOLS if self.role in ("crew", "work") else ()
         self.p = subprocess.Popen(
-            ["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
+            ["claude", "-p", "--safe-mode", "--tools", ",".join(reads), "--strict-mcp-config", "--no-session-persistence",
+             *(("--permission-mode", "dontAsk", "--allowedTools", *reads) if reads else ()),
              "--model", self.model, "--effort", self.effort, "--system-prompt", self.prompt, "--input-format",
              "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
@@ -461,7 +544,7 @@ class ClaudeCLI(Planner):
         """Interrupt the turn as soon as its request is dropped, so that the next one need not wait for a reply nobody wants.
         Not once it has done or said something: the conversation must keep that."""
         while not over.wait(0.02):
-            if self.dropped():
+            if self.dropped() or self.broken():
                 with lock:
                     if not over.is_set():
                         over.set()
@@ -479,6 +562,10 @@ class ClaudeCLI(Planner):
 
     def _reply(self, text, jpeg, drop):
         # Always read to the end: the next request needs a clean pipe.
+        if self.effort != self.thinks:
+            self.thinks = self.effort
+            self.p.stdin.write(json.dumps({"type": "control_request", "request_id": f"think-{time.monotonic()}", "request": {
+                "subtype": "apply_flag_settings", "settings": {"effortLevel": self.effort}}}) + "\n")
         content = parts(text, jpeg, lambda data: {"type": "image", "source": {
             "type": "base64", "media_type": "image/jpeg", "data": data}})
         self.p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
@@ -496,6 +583,12 @@ class ClaudeCLI(Planner):
                 delta = event.get("delta", {}).get("text")
                 if delta:
                     yield delta
+                elif event.get("type") == "message_stop":
+                    yield "\n"              # what it writes after using a tool begins a new line
+            elif ev.get("type") == "assistant":
+                for part in ev["message"].get("content") or []:
+                    if part.get("type") == "tool_use":
+                        self.seen_tool(part.get("name") or "", part.get("input") or {})
             elif ev.get("type") == "result":
                 windows = [m.get("contextWindow") for m in (ev.get("modelUsage") or {}).values() if isinstance(m, dict)]
                 self.window = max([w for w in windows if w] or [self.window or 0]) or None

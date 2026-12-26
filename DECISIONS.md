@@ -2,6 +2,22 @@
 
 Choices made while nobody was there to ask, newest first, each with its reason.
 
+## 0.12.0: equal agents, one journal, a task list and a live view (2026-12-26)
+Given: everything in `docs/shared-journal-design.md`, Opus for the agent that listens, a live view of every job, a task list that is worked off by itself.
+What was measured is in section 7 there.
+
+- **The former pattern stays as a setting** (`pattern=pair`), so there is a way back without a new package.
+- **The front thinks little, long jobs more** (`front_effort`, low; `effort` for a job once it is handed over). The effort of a warm conversation can be
+  changed, so no second agent is needed for that.
+- **"Stop" ends what is running and leaves waiting tasks paused on the list.** Losing a list of wishes to one word would defeat its purpose.
+- **A question left unanswered puts its job on the list as needing the user.** After a restart it is asked again: words from before approve nothing.
+- **A plain answer or a click never enters the list.** Only what takes longer, or was handed to another agent, does.
+- **Each sentence gets its own agent while the one before is still being thought about.** Joining them lost a question in the first comparison.
+- **The live view sits at the bottom right** of the monitor in use, away from the pill at the top and most menus. 400 pixels wide.
+- **Other sound is muted, not paused.** Pausing depends on the app, and could start something that was not playing.
+- **Agents look things up through a fixed list of reading commands.** A free shell could change things without anybody seeing.
+- **On a Mac** the front agent still waits for its turn to look; making that picture separately needs a Mac to test on.
+
 ## 0.11.2: a work agent for every job (2026-12-25)
 Given: the talking agent opens as many work agents as it wants to coordinate; each job starts right away; they share the one screen safely.
 
