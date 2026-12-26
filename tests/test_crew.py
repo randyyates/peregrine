@@ -376,11 +376,11 @@ class CrewTest(unittest.TestCase):
         row = lambda name: next((r for r in self.rows[-1] if r["subject"] == name), None) if self.rows else None
         until(lambda: row("the match") and row("the match")["now"] == "read the page example.org/match")
         self.assertEqual(row("the match")["before"], ["searched the web for match result"])
-        self.assertEqual(row("jazz")["before"] + [row("jazz")["now"]], ["opened Spotify", "clicked"])
+        self.assertEqual(row("jazz")["before"] + [row("jazz")["now"]], ["opened Spotify", "clicked in Spotify"])
         self.assertEqual({r["state"] for r in self.rows[-1]}, {"in work"})
         start = time.monotonic()
         self.minds[0].go.set()
-        until(lambda: row("jazz")["now"] == "pressed f5" or row("jazz")["state"] == "done")
+        until(lambda: row("jazz")["now"] == "pressed f5 in Spotify" or row("jazz")["state"] == "done")
         self.assertLess(time.monotonic() - start, 0.5)
         seek.go.set()
         until(lambda: row("the match")["state"] == "done" and row("jazz")["state"] == "done")

@@ -139,7 +139,7 @@ class Member(duo.Worker):
     def _look(self):
         if not self.desktop.peeking:
             return super()._look()
-        self.blank = not self.teaches()
+        self.window, self.blank = "", not self.teaches()
         try:
             told = Agent._look(self)
         finally:
@@ -480,7 +480,7 @@ class Crew(duo.Talker):
 
         def doing(n, subject, steps):
             idle = not steps or steps[-1][1] > THINKS and steps[-1][2] not in (*SLOW, "tool")
-            return row(n, subject, "in work", steps, "working out the next step" if idle else "")
+            return row(n, subject, "in work", steps, "getting started" if not steps else "working out the next step" if idle else "")
         out = []
         for m in list(self.crew):
             if m.job and not m.work and not m.job.instant and (m.job.acted or m.job.auto):

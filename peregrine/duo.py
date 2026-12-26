@@ -95,6 +95,7 @@ class Worker(Agent):
         self.strayed = lambda what, answer: None    # told of an answer that was neither yes nor no
         self.boards = {"board": None, "of": None}   # the one board, shared by all
         self.work, self.thought, self.blank, self.read = None, False, False, 0
+        self.window = ""                    # the app it has just opened
         super().__init__(Seat(screen), planner, show, *args, **kw)
 
     # ---- the board: one for all, and it belongs to the lesson that put it up ----
@@ -123,8 +124,10 @@ class Worker(Agent):
 
     # ---- the journal ----
     def wrote(self, verb, args):
+        if verb == "open":
+            self.window = args[0]           # until its next look
         if self.journal:
-            self.journal.did(self, verb, args, self.work)
+            self.journal.did(self, verb, args, self.work, self.window or (self.desktop.at[1] if self.desktop.at else ""))
 
     def news(self, prompt, job):
         """What the others did and the user said since this one's last reply."""
@@ -162,6 +165,7 @@ class Worker(Agent):
 
     def _look(self):
         """The look and its screenshot are one turn."""
+        self.window = ""
         try:
             self.desktop.enter(False)
         except Gone:

@@ -58,6 +58,21 @@ class Masked:
 
 short = lambda text, n=160: text if len(text := " ".join(str(text).split())) <= n else text[:n - 1] + "…"
 quote = lambda text, n=160: f"“{short(text, n)}”"
+
+
+def looked_up(line):
+    """In plain words."""
+    w = line.split()
+    if w[0] == "gh":
+        what = {"pr": "pull requests", "issue": "issues", "run": "builds", "release": "releases", "repo": "a project"}.get(w[1] if len(w) > 1 else "", "projects")
+        return f"looked up {what} on GitHub ({short(line, 60)})"
+    if w[0] == "git":
+        where = f" in {w[2].rstrip('/').rpartition('/')[2]}" if w[1:2] == ["-C"] and len(w) > 3 else ""
+        return f"looked at the state of the code{where} ({short(line, 60)})"
+    return {"ps": "looked at which programs run", "df": "looked at the free disk space", "free": "looked at the free memory",
+            "uptime": "looked at how busy the computer is"}.get(w[0], "looked at the computer") + f" ({short(line, 60)})"
+
+
 MARKS = {**dict.fromkeys(actions.DRAW, "drew on the screen: {}"), "clear": "took the drawings off the screen", "write": "wrote on the screen: {}"}
 # What each command did, for the others to read. Every command there is has a line here: a test sees to that.
 WORDS = {
@@ -72,7 +87,7 @@ WORDS = {
     **{k: (lambda t: lambda a: t.format(quote(a[1], 60)) if "{" in t and len(a) > 1 and a[1] else t.replace(": {}", ""))(t) for k, t in MARKS.items()},
     "board": lambda a: {"off": "took the board down", "aside": "put the board aside", "back": "brought the board back"}.get(a[0], f"put up the board over {a[0]}"),
     "teach": lambda a: f"began a lesson on {short(a[0], 60)}", "recall": lambda a: f"searched the saved conversations for {quote(a[0], 60)}",
-    "lookup": lambda a: f"looked up: {short(a[0])}",
+    "lookup": lambda a: looked_up(a[0]),
     "pause": lambda a: "stopped listening, as the user wished", "stay": lambda a: "will keep listening until told otherwise" if a[0] else "stops listening by itself again after two quiet minutes",
     "silent": lambda a: f"turned silent mode {'on' if a[0] else 'off'}", "hush": lambda a: "fell silent, as the user wished",
     "continue": lambda a: "went on with what it was saying", "next": lambda a: "tells the next waiting report", "ignore": lambda a: "took the words as meant for someone else",
@@ -83,6 +98,7 @@ WORDS = {
     "rule": lambda a: f"saved a rule of the user: {quote(a[1], LONG)}", "unrule": lambda a: f"dropped rule {short(a[0], 60)}",
     "remember": lambda a: f"noted about {short(a[0], 40)}: {quote(a[1])}"}
 EVERYDAY = {"click", "move", "drag", "scroll", "wheel", "press", "type", "wait", "view", "open", "recall", "lookup", "lookouts", "schedules", "tool"}
+IN_WINDOW = {"click", "drag", "scroll", "wheel", "press", "type", "brief"}
 UNSAID = {"say", "done", "ignore", "confirm"}       # told by what comes of them: the words heard, the job over, the question asked
 
 
@@ -110,10 +126,10 @@ class Journal:
         self.changed()
         return n
 
-    def did(self, who, verb, args, job=None):
-        """A command is carried out."""
+    def did(self, who, verb, args, job=None, window=""):
+        """A command is carried out. window: the title of the one in which it is."""
         if verb not in UNSAID:
-            self.add(verb, WORDS[verb](args), who, job, verb in ("watch", "brief"))
+            self.add(verb, WORDS[verb](args) + (f" in {short(window, 40)}" if window and verb in IN_WINDOW else ""), who, job, verb in ("watch", "brief"))
 
     def heard(self, text):
         self.add("user", f"the user: {quote(text, LONG)}")
@@ -149,7 +165,7 @@ class Journal:
         out = []
         with self.lock:
             for e in reversed(self.lines):
-                if e.n > after and e.kind not in ("opened", "user", "said") and (e.job is job if job else e.who is who and e.job is None):
+                if e.n > after and e.kind not in ("opened", "user", "said", "report", "over") and (e.job is job if job else e.who is who and e.job is None):
                     out.append((e.text, time.time() - e.at, e.kind))
                     if len(out) == most:
                         break
