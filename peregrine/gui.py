@@ -788,17 +788,32 @@ class Voices(QtWidgets.QScrollArea):
         QtCore.QTimer.singleShot(0, lambda: self.ensureWidgetVisible(chosen, 0, 60))
 
 
+def together(fetch):
+    """fetch, but whoever asks while it runs gets the same answer: there are two lists of models."""
+    lock, last = threading.Lock(), [0.0, None]
+
+    def shared():
+        asked = time.monotonic()
+        with lock:
+            if last[1] is None or last[0] < asked:
+                found = fetch()
+                last[:] = time.monotonic(), found
+            return last[1]
+    return shared
+
+
 class Models(QtWidgets.QComboBox):
     """The models to choose from, fetched afresh each time the list opens (and once at the start), in a thread: every
     model the accounts can use now. Each shows its name and its vendor:model; a vendor:model can also be typed."""
     fetched = QtCore.Signal(object)
 
-    def __init__(self, current, use, fetch):
+    def __init__(self, current, use, fetch, default=None):
+        """default: what is the default here, if it is not the newest Opus."""
         super().__init__(editable=True, insertPolicy=QtWidgets.QComboBox.NoInsert)
-        self.fetch, self.busy, self.default = fetch, False, None
+        self.fetch, self.busy, self.default, self.fixed = fetch, False, None, default
         self.setToolTip("Every model your accounts can use, fetched when the list opens. Or type vendor:model, for example "
                         "openai:ID: see peregrine --help for keys")
-        self.setMinimumContentsLength(24)
+        self.setMinimumContentsLength(18)
         self.fetched.connect(self._fill)
         self.textActivated.connect(lambda text: use(self.spec(text)))
         self.setCurrentText(current)
@@ -830,7 +845,7 @@ class Models(QtWidgets.QComboBox):
                 self.setToolTip("The list could not be fetched: " + "; ".join(problems))
             return
         from . import planner
-        self.default = planner.newest_opus(models)
+        self.default = self.fixed or planner.newest_opus(models)
         current, was_open = self.currentText(), self.view().isVisible()
         shown = self.spec(current)
         self.blockSignals(True)
@@ -845,6 +860,7 @@ class Models(QtWidgets.QComboBox):
             self.setCurrentIndex(i)
         else:
             self.setCurrentText(current)        # typed, or not offered now: kept as it is
+        self.lineEdit().setCursorPosition(0)    # a long name shows its beginning
         self.blockSignals(False)
         if problems:
             self.setToolTip(self.toolTip().split("\n")[0] + "\nNot reached: " + "; ".join(problems))
@@ -862,7 +878,7 @@ class Window(QtWidgets.QWidget):
     def __init__(self, colors, ask, toggle, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
                  preview=lambda voice: None, models=lambda: ([], [])):
         super().__init__()
-        self.models = models                # fetches the live model list: see Models
+        self.models = together(models)                # fetches the live model list: see Models
         self.stop_watching, self.unschedule = forget, unschedule
         self.colors, self.ask, self.listening = colors, ask, False
         self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
@@ -950,18 +966,29 @@ class Window(QtWidgets.QWidget):
         self.wait.setToolTip("How long a silence ends what you say. After half a sentence it waits 0.6 s longer, after "
                              "“yes”, “no” or “stop” no more than 0.65 s")
         self.wait.valueChanged.connect(lambda ms: setting(f"wait={ms}"))
-        self.model = Models(conf["model"], use, self.models)
-        self.effort = QtWidgets.QComboBox(accessibleName="Reasoning effort")
-        self.effort.setToolTip("How much the model thinks before it acts. Low is the quickest; higher levels are slower and use more of "
-                               "your plan, and can do better on hard tasks. A change starts a new conversation with the model")
-        for level in keys.EFFORTS:
-            self.effort.addItem({"low": "Low (default)", "xhigh": "Extra high"}.get(level, level.capitalize()), level)
-        self.effort.setCurrentIndex(self.effort.findData(conf["effort"]))
-        self.effort.activated.connect(lambda i: setting(f"effort={self.effort.itemData(i)}"))
-        model = QtWidgets.QHBoxLayout()
-        model.addWidget(self.model, 1)
-        model.addWidget(QtWidgets.QLabel("Effort:"))
-        model.addWidget(self.effort)
+        def efforts(option):
+            box = QtWidgets.QComboBox(accessibleName="Reasoning effort")
+            box.setToolTip("How much this agent thinks before it acts. Low is the quickest; higher levels are slower and use more of your plan, "
+                           "and can do better on hard tasks. A change starts a new conversation with the model")
+            for level in keys.EFFORTS:
+                box.addItem({"low": "Low (default)", "xhigh": "Extra high"}.get(level, level.capitalize()), level)
+            box.setCurrentIndex(box.findData(conf[option]))
+            box.activated.connect(lambda i: setting(f"{option}={box.itemData(i)}"))
+            return box
+
+        self.model, self.effort = Models(conf["model"], use, self.models), efforts("effort")
+        self.talk_model = Models(conf["talk_model"], lambda spec: setting(f"talk_model={spec}"), self.models, "claude:haiku")
+        self.talk_effort = efforts("talk_effort")
+        agents = QtWidgets.QGridLayout()
+        for row, (name, tip, model, effort) in enumerate((
+                ("Talking", "The agent you speak with. It hands all work to the other one, so a quick model does well here", self.talk_model, self.talk_effort),
+                ("Work", "The agent that does the work in the background: the screen, the web, your files, scheduled tasks. A capable model "
+                 "does well here", self.model, self.effort))):
+            agents.addWidget(QtWidgets.QLabel(name + ":", toolTip=tip), row, 0)
+            agents.addWidget(model, row, 1)
+            agents.addWidget(QtWidgets.QLabel("Effort:"), row, 2)
+            agents.addWidget(effort, row, 3)
+        agents.setColumnStretch(1, 1)
         self.forget = QtWidgets.QPushButton("Clear history…")
         self.forget.clicked.connect(lambda: self.sure() and clear())
         self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
@@ -982,7 +1009,7 @@ class Window(QtWidgets.QWidget):
                     check("silent", "Silent mode", "For calls: Peregrine hears, but says and does nothing until you say “Hey Peregrine”. "
                           "What it heard in the last ten minutes goes to the model with what you then ask, and is not saved", False),
                     line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait)]),
-                ("Model", [model]),
+                ("Agents", [agents]),
                 ("Privacy and screen", [
                     line(check("history", "Save history", "Conversations are kept on this computer. What Peregrine recalls goes to the "
                                "model you chose"), self.forget),
@@ -1091,8 +1118,12 @@ class Window(QtWidgets.QWidget):
     def set_option(self, name, value):
         if name in self.options:
             self.options[name].setChecked(value)
-        if name == "effort":
-            self.effort.setCurrentIndex(self.effort.findData(value))
+        if name in ("effort", "talk_effort"):
+            box = getattr(self, name)
+            box.setCurrentIndex(box.findData(value))
+        if name == "talk_model" and self.talk_model.spec(self.talk_model.currentText()) != value:
+            i = self.talk_model.findData(value)
+            self.talk_model.setCurrentIndex(i) if i >= 0 else self.talk_model.setCurrentText(value)
         if name == "voice_name":
             self.voices.show_chosen(value)
         if name == "wait" and self.wait.value() != value:

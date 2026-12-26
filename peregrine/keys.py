@@ -15,10 +15,11 @@ def set_key(vendor, key):
     backends.load("system").secret_set(vendor, key)
 
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max")      # how much the model thinks before it acts
+EFFORTS = ("low", "medium", "high", "xhigh", "max")      # how much a model thinks before it acts
+# model and effort are the work agent's, talk_model and talk_effort those of the agent that talks: see duo.py.
 # The model: at start the app makes it the newest Opus in the live list (see app.main); claude:opus means that too.
 DEFAULTS = {"model": "claude:opus", "voice": True, "subtitles": True, "wake": False, "history": True, "lock": True, "sleep": True, "wait": 1100,
-            "effort": "low", "listen_at_start": True, "voice_name": "bm_george", "voice_speed": 1.25}
+            "effort": "low", "talk_model": "claude:haiku", "talk_effort": "low", "listen_at_start": True, "voice_name": "bm_george", "voice_speed": 1.25}
 
 
 def settings():

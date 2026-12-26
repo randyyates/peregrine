@@ -106,7 +106,8 @@ class Model(FakePlanner):
     def tell(self, note): pass
 
 
-model = Model(['say "The ninth."'], ['confirm "Send it to Dana?"'], ['say "Sent."'], ['say "Typed answer."'], ['say "Aloud again."'])
+model = Model(['say "The ninth."'], ['work "Send the date to Dana"'], ['confirm "Send it to Dana?"'], ['say "Sent."', "done"],
+              ['say "Sent."'], ['say "Typed answer."'], ['say "Aloud again."'])
 app.Speech, app.Voice, prepare.ready = Speech, Voice, lambda: True
 planner.make, planner.once = lambda *a: model, lambda *a: sent.append(a) or []
 desk = app.backends.load("desktop")
@@ -227,13 +228,19 @@ def play():
     made = []
     planner.make = lambda *a: made.append(a) or model
     box["on"]["Set"]("effort=high")
-    until(lambda: ("idle", "Reasoning effort: high") in statuses)
+    until(lambda: ("idle", "Reasoning effort for the work: high") in statuses)
     box["on"]["Use"]("claude:sonnet")               # another model keeps it
-    until(lambda: ("idle", "Using claude:sonnet") in statuses)
+    until(lambda: ("idle", "Working with claude:sonnet") in statuses)
+    box["on"]["Set"]("talk_effort=medium")          # the other agent has its own
+    until(lambda: ("idle", "Reasoning effort for talking: medium") in statuses)
+    box["on"]["Set"]("talk_model=claude:opus")
+    until(lambda: ("idle", "Talking with claude:opus") in statuses)
     box["on"]["Set"]("effort=huge")
     until(lambda: any(s[0] == "error" for s in statuses))
     time.sleep(0.3)
-    out = {"made": [(a[0], a[2]) for a in made], "saved": keys.settings()["effort"], "shown": box["window"].effort.currentData()}
+    now, w = keys.settings(), box["window"]
+    out = {"made": [(a[0], a[2], a[3]) for a in made], "saved": [now[k] for k in ("model", "effort", "talk_model", "talk_effort")],
+           "shown": [w.effort.currentData(), w.talk_effort.currentData(), w.talk_model.currentText()]}
     sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
     os._exit(0)
 
@@ -249,8 +256,11 @@ class CallTest(unittest.TestCase):
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         out = json.loads(line.split("RESULT ", 1)[1])
-        self.assertEqual([m[1] for m in out["made"]], ["high", "high"])
-        self.assertEqual((out["made"][1][0], out["saved"], out["shown"]), ("claude:sonnet", "high", "high"))
+        self.assertEqual([m[1:] for m in out["made"]], [["high", "work"], ["high", "work"], ["medium", "talk"], ["medium", "talk"]])
+        self.assertEqual((out["made"][1][0], out["made"][2][0], out["made"][3][0]), ("claude:sonnet", "claude:haiku", "claude:opus"))
+        self.assertEqual(out["saved"], ["claude:sonnet", "high", "claude:opus", "medium"])
+        self.assertEqual(out["shown"][:2], ["high", "medium"])
+        self.assertIn("claude:opus", out["shown"][2])
 
     def test_a_reply_that_was_never_heard_is_weighed_again(self):
         with tempfile.TemporaryDirectory() as home:
@@ -301,7 +311,7 @@ class CallTest(unittest.TestCase):
         self.assertIn("We ship on the ninth.", out["asked"])
         self.assertIn("which date did they say?", out["asked"])
         self.assertEqual((out["aloud"], out["still silent"]), ([], []))
-        self.assertEqual(out["after a yes to someone else"], 2)     # it did not count
+        self.assertEqual(out["after a yes to someone else"], 3)     # it did not count
         self.assertEqual((out["heard after"], out["words sent"]), (False, 1))
         log = run.stdout.replace(line, "")
         self.assertIn("[silent]", log)
