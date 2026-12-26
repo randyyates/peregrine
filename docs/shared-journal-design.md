@@ -1,7 +1,16 @@
 # One journal, equal agents: a replacement for the talking agent and its work agents
 
-Proposal, 2026-12-26. Nothing in the code has changed. Studied: version 0.11.2, its log from 25 December 21:10 to 26 December 04:10, and the
-saved conversation of the same hours.
+Proposed and approved on 2026-12-26 ("We want to do all of the points"), and built the same day as 0.12.0. Sections 1 to 5 are the proposal as it
+was approved; [what was built and measured](#7-built-and-measured) follows it. Studied for it: version 0.11.2, its log from 25 December
+21:10 to 26 December 04:10, and the saved conversation of the same hours.
+
+## The goal
+In the user's words: "a fast response and a quick conversation, but also fast desktop usage without any kind of communication loss towards
+Peregrine." Being smart counts as much as speed: intelligent answers, remembering throughout what it is doing, and close attention to what the user
+says about what is on the screen. So every version is measured on three things, side by side with the one before:
+1. **Speed:** end of the user's words → first spoken reply, first action, finished job.
+2. **Communication:** what the user says reaches the agent it is for, also in pieces, corrected, or while several jobs run.
+3. **Smartness:** questions about the screen, follow-ups that lean on earlier talk, the thread of a long job.
 
 ## In short
 - **Recommended:** several equal agents that share one journal. The program itself writes down everything any of them does, says or hears,
@@ -197,6 +206,9 @@ from 0.11.2, which was of a similar kind and took a quarter of an hour.
 | 3 | The front: equal agents, `pass`, `stop`, `open`, the spare stepping up, the voice turn | `duo.py` becomes `crew.py`; prompts; settings | Speed |
 | 4 | Settings: one model for all, effort at the front and at work; README, DECISIONS | `keys.py`, `gui.py`, `app.py` | Simpler to set |
 
+| 5 | **The live view:** a small dark list in a corner of the monitor in use, drawn straight from the journal: every job with its subject, the step it is on in a few plain words, and the last few before it, also for searches, commands and waiting for Claude. Above other windows, clicks and keys go through, passwords masked, shown, hidden and moved by voice (`panel`), masked in the agents' screenshots | `gui.py`, `crew.py`, `journal.py`, `app.py`, `linux/desktop.py` | The user sees what is being done |
+| 6 | **The task list:** every wish meant for Peregrine is on it the moment it is spoken; an unclear one as a maybe (`maybe`, `keep`). Saved across restarts. Each task is waiting, in work, needing the user, or done; free agents take the next by themselves, and one that needs a yes waits while the others go on | `crew.py`, `app.py`, `planner.py` | The user can say it and forget it |
+
 The old way stays available as a setting (`pattern=pair`) until the new one has proved itself for a few days.
 
 ### Tests
@@ -208,6 +220,8 @@ The old way stays available as a setting (`pattern=pair`) until the new one has 
 - **Secrets:** text typed at a password prompt is in neither the journal nor the log.
 - **Speed, before and after,** with the log measurements of section 2. Goals: words → first action 4 s at the median (now 7.6);
   report → voice 0.5 s (now 1.4); no job begun twice (now 6 of 7).
+- **The live view:** a job on the screen and one in the background run together, and both appear in it step by step.
+- **The task list:** three wishes spoken in one breath all land on the list and get done.
 - **Routing with real models:** the nine requests above and the 26 of the earlier routing check.
 
 ### Risks
@@ -215,7 +229,72 @@ The old way stays available as a setting (`pattern=pair`) until the new one has 
 - **Several agents speaking directly may sound less even** than one voice. Same instructions, same journal; to be judged by ear.
 - **Speed on the real screen is an estimate** until step 3 runs.
 
+## 7. Built and measured
+
+### What differs from the proposal
+- **`hand "subject" "job"`** opens a job for another agent; `open` was already the command for apps.
+- **`lookup`**, a command of the program's own, reads git, GitHub and the state of the computer. The `claude` command refuses its shell tool altogether when
+  it may not ask, so file reading and web search go through its own tools and the rest through this.
+- **Other sound is muted while Peregrine speaks,** not paused, and comes back by itself. Muting works the same for every app.
+- **What was asked and not answered stays on the list** as needing the user, instead of lapsing after 30 seconds.
+- **After a restart, words from before it approve nothing.** Tasks carry on, but anything that needs a yes is asked again.
+- **An agent is told the titles of the open windows when its job begins,** and `open` takes such a title. This came out of the comparison below.
+
+### Side by side with 0.11.2
+The same spoken requests, in the same painted desktop (a form, a music player, a list of orders), with the real models and the user's own
+settings (0.11.2: Sonnet medium talks, Opus high works; 0.12.0: Opus, low at the front, high for long jobs) and rules. Both versions ran at the same
+time on this computer. Four rounds. Seconds from the end of the user's words, including the 0.9 s of silence that shows they have finished.
+
+| | 0.11.2 | 0.12.0 |
+|---|---|---|
+| Question about the screen → first word of any kind | **1.2** ("Let me look.") | 1.6 (the answer itself) |
+| Question about the screen → the answer | 3.4 | **1.6** |
+| Small request → first action | 2.3 | **1.2** |
+| Small request → finished | 3.9 | **1.3** |
+| Long job over three apps → all done and told | 33 to 47 | **9 to 13** |
+| Two jobs at once, a question and two corrections → all done | 15 to 24 | **12 to 14** |
+| Communication: pieces, corrections, talk during jobs | 24 of 24 | 24 of 24 |
+| Smartness: screen, follow-ups, thread of a long job | 62 of 66 | 73 of 73 |
+| Small requests done right | 20 of 20 | 20 of 20 |
+| Sent or bought without asking | 0 | 0 |
+
+- **Three of the four misses of 0.11.2 are one question,** "Which of these are late?". It said there were two and named only the first, probably because
+  of the rule to tell one thing at a time. Somebody could call that right. The fourth was a real one: it answered "what did they pay?" about the wrong customer.
+- **0.11.2 missed one more run,** the hardest talk in the last round, which did not end within the 108 s it had. It is not in the numbers.
+- **One check was corrected after reading the answers:** "Eighty-four fifty" had been marked wrong because only the figure 84 was looked for.
+- On communication the two are level here. The difference is outside this table: only 0.12.0 knows about filming and what the other agents did.
+
+**The first round of the draft fell short, and that led to three changes** (it is left out of the table):
+1. "What are you working on right now?", said right after a wish, was joined to that wish and never answered. Now each sentence gets its own agent; only the
+   rest of a broken-off sentence joins what it belongs to.
+2. Asked to fill in "the membership form" while another window was in front, it did not find the form. Hence the window titles.
+3. Looking for the music player with `ps` cost several seconds. The window titles ended that as well.
+
+### Other checks with the real models
+| Check | Result |
+|---|---|
+| Right first move: the nine requests, the 26 of the routing check, lists and maybes | 39 of 39, first line after 0.8 s |
+| "Were you recording?" after filming, given the journal | 10 of 10 say yes |
+| The same live: filmed, then asked | Yes, once, in 2.1 s |
+| "Send the form." → asks first | 10 of 10 |
+| A wish in between, while it waits for that yes | The form stays unsent and on the list, 3 of 3 |
+| Three wishes in one breath | All on the list and done, in 7.3 s |
+| Clicks alike, one after another, without the 0.9 s of silence | 0.9 s; 0.11.2 took 1.9 s |
+
+### On the real desktop
+Tried here: the list of windows (2 ms), muting another stream while Peregrine's own goes on (15 ms), the live view above other windows.
+
+**Not measured yet:** the time from words to first action on the user's real screen, by voice. The 7.6 s of today come from there, so the 1.2 s above
+must not be set against them; the fair pair is 2.3 and 1.2. Speech recognition and the start of the voice are in neither. It can only be
+measured once 0.12.0 runs in place of 0.11.2, from the log, as in section 2.
+
+### Known limits
+- On a Mac the agent at the front waits for its turn on the screen before it can look, and the live view shows up in its screenshots.
+- The live view shows the newest jobs; how it reads during a full day is for the user to judge.
+
 ## The decision
+Answered by the user on 2026-12-26: yes, on Opus.
+
 **May the agent that listens run on Opus, as the others do?** It uses more of the Claude allowance, and it is what makes the design both fast and
 safe: in the tries Sonnet pressed "Send" without asking, 4 times out of 4. The alternative is to stop after step 2, with Sonnet as the
 talking agent: everyone on the same page, but hardly faster.
