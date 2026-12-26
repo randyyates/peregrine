@@ -106,6 +106,8 @@ class Task(duo.Work):
 class Member(duo.Worker):
     """One of the agents. work: the job that is its own; without one it is at the front, or next to be."""
     barred = ()
+    beyond = "\nAnother agent has heard this too, and does whatever they ask beyond this job. Do your part of it only. When this job still waits " \
+        "for their word, end it with say and a question that names what waits, then done: it stays on the list for them."
     team = None
     since = 0                               # where the journal was when its present request began
 

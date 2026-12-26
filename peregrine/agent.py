@@ -51,6 +51,7 @@ class Job:
 
 class Agent:
     max_turns = MAX_TURNS
+    beyond = ""                             # who does what they ask instead: see crew.Member
     barred = ()                             # commands that are not for this one: see duo.Worker
 
     def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None, watcher=None, aside=None, draw=lambda mark: None,
@@ -728,7 +729,7 @@ class Agent:
                 else:
                     prompt = f"The user said yes. Do it now, without asking again. Their words: {self.answer}" if allowed else \
                         f"The user did not agree. They said: {self.answer or 'nothing'}\nGo by what they mean. Do not ask for the same thing " \
-                        "again unless they bring it up."
+                        "again unless they bring it up." + self.beyond
                 continue
             if end and end[0] == "board":
                 try:
