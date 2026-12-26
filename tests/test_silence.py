@@ -81,7 +81,6 @@ import json, os, sys, threading, time, types
 from peregrine import app, gui, keys, planner, prepare
 from tests.test_agent import FakePlanner, until
 spoken, sent, statuses, box = [], [], [], {}
-keys.DEFAULTS["pattern"] = globals().get("PATTERN", "pair")
 keys.DEFAULTS["listen_at_start"] = globals().get("AT_START", False)
 class Window(gui.Window):
     def __init__(self, *a, **k): super().__init__(*a, **k); box["window"] = self
@@ -107,8 +106,7 @@ class Model(FakePlanner):
     def tell(self, note): pass
 
 
-model = Model(['say "The ninth."'], ['work "Send the date to Dana"'], ['confirm "Send it to Dana?"'], ['say "Sent."', "done"],
-              ['say "Sent."'], ['say "Typed answer."'], ['say "Aloud again."'])
+model = Model(['say "The ninth."'], ['confirm "Send it to Dana?"'], ['say "Sent."'], ['say "Typed answer."'], ['say "Aloud again."'])
 app.Speech, app.Voice, prepare.ready = Speech, Voice, lambda: True
 planner.make, planner.once = lambda *a: model, lambda *a: sent.append(a) or []
 desk = app.backends.load("desktop")
@@ -130,7 +128,6 @@ def say(text, early=True):
 """
 CALL = r"""
 def play():
-    model.replies = globals().get("REPLIES") or model.replies
     until(lambda: "hear" in box and "on" in box and getattr(box.get("d"), "shortcut", None))
     time.sleep(0.5)
     out = {}
@@ -230,19 +227,13 @@ def play():
     made = []
     planner.make = lambda *a: made.append(a) or model
     box["on"]["Set"]("effort=high")
-    until(lambda: ("idle", "Reasoning effort for the work: high") in statuses)
+    until(lambda: ("idle", "Reasoning effort: high") in statuses)
     box["on"]["Use"]("claude:sonnet")               # another model keeps it
-    until(lambda: ("idle", "Working with claude:sonnet") in statuses)
-    box["on"]["Set"]("talk_effort=medium")          # the other agent has its own
-    until(lambda: ("idle", "Reasoning effort for talking: medium") in statuses)
-    box["on"]["Set"]("talk_model=claude:opus")
-    until(lambda: ("idle", "Talking with claude:opus") in statuses)
+    until(lambda: ("idle", "Using claude:sonnet") in statuses)
     box["on"]["Set"]("effort=huge")
     until(lambda: any(s[0] == "error" for s in statuses))
     time.sleep(0.3)
-    now, w = keys.settings(), box["window"]
-    out = {"made": [(a[0], a[2], a[3]) for a in made], "saved": [now[k] for k in ("model", "effort", "talk_model", "talk_effort")],
-           "shown": [w.effort.currentData(), w.talk_effort.currentData(), w.talk_model.currentText()]}
+    out = {"made": [(a[0], a[2]) for a in made], "saved": keys.settings()["effort"], "shown": box["window"].effort.currentData()}
     sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
     os._exit(0)
 
@@ -258,11 +249,8 @@ class CallTest(unittest.TestCase):
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         out = json.loads(line.split("RESULT ", 1)[1])
-        self.assertEqual([m[1:] for m in out["made"]], [["high", "work"]] * 4 + [["medium", "talk"]] * 2)     # to try it, and the next work agent
-        self.assertEqual((out["made"][3][0], out["made"][4][0], out["made"][5][0]), ("claude:sonnet", "claude:haiku", "claude:opus"))
-        self.assertEqual(out["saved"], ["claude:sonnet", "high", "claude:opus", "medium"])
-        self.assertEqual(out["shown"][:2], ["high", "medium"])
-        self.assertIn("claude:opus", out["shown"][2])
+        self.assertEqual([m[1] for m in out["made"]], ["high", "high"])
+        self.assertEqual((out["made"][1][0], out["saved"], out["shown"]), ("claude:sonnet", "high", "high"))
 
     def test_a_reply_that_was_never_heard_is_weighed_again(self):
         with tempfile.TemporaryDirectory() as home:
@@ -299,47 +287,12 @@ class CallTest(unittest.TestCase):
         out = self.start(False)
         self.assertEqual((out["open"], out["loading"], out["hears"]), (False, 0, [0, False]))
 
-    def test_a_call_with_equal_agents(self):
-        self.test_a_call("PATTERN = 'crew'\nREPLIES = [['say \"The ninth.\"'], ['confirm \"Send it to Dana?\"'], ['say \"Sent.\"', 'done'], "
-                         "['say \"Typed answer.\"'], ['say \"Aloud again.\"']]\n")
-
-    def test_the_settings_of_equal_agents(self):
-        play = r"""
-def play():
-    until(lambda: "on" in box and "window" in box and getattr(box.get("d"), "shortcut", None))
-    made = []
-    planner.make = lambda *a: made.append(a) or model
-    box["on"]["Set"]("front_effort=medium")
-    until(lambda: ("idle", "Reasoning effort while you speak: medium") in statuses)
-    box["on"]["Set"]("effort=high")
-    until(lambda: ("idle", "Reasoning effort for the work: high") in statuses)
-    box["on"]["Set"]("panel_place=somewhere odd")
-    until(lambda: any(s[0] == "error" for s in statuses))
-    box["on"]["Set"]("panel_place=top left")
-    until(lambda: keys.settings()["panel_place"] == "top left")
-    out = {"made": [(a[2], a[3]) for a in made], "shown": [box["window"].front_effort.currentData(), box["window"].effort.currentData()]}
-    sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
-    os._exit(0)
-
-"""
-        with tempfile.TemporaryDirectory() as home:
-            env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
-            env.pop("PEREGRINE_VAULT", None)
-            run = subprocess.run([sys.executable, "-c", "PATTERN = 'crew'\n" + SETUP + play + RUN], env=env, capture_output=True, text=True, timeout=40,
-                                 stdin=subprocess.DEVNULL)
-        line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
-        self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
-        out = json.loads(line.split("RESULT ", 1)[1])
-        self.assertEqual({m[1] for m in out["made"]}, {"crew"})
-        self.assertIn(["medium", "crew"], out["made"])
-        self.assertEqual(out["shown"], ["medium", "high"])
-
-    def test_a_call(self, before=""):
+    def test_a_call(self):
         """The whole app off screen, with a scripted microphone, voice and model."""
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
             env.pop("PEREGRINE_VAULT", None)
-            run = subprocess.run([sys.executable, "-c", before + SETUP + CALL + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+            run = subprocess.run([sys.executable, "-c", SETUP + CALL + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
             kept = "".join(pathlib.Path(d, f).read_text(errors="replace") for d, _, files in os.walk(home) for f in files)
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
@@ -348,9 +301,8 @@ def play():
         self.assertIn("We ship on the ninth.", out["asked"])
         self.assertIn("which date did they say?", out["asked"])
         self.assertEqual((out["aloud"], out["still silent"]), ([], []))
-        self.assertEqual(out["after a yes to someone else"], 2 if before else 3)     # it did not count
-        if not before:                      # the next agent at the front reads the journal, with what was heard
-            self.assertEqual((out["heard after"], out["words sent"]), (False, 1))
+        self.assertEqual(out["after a yes to someone else"], 2)     # it did not count
+        self.assertEqual((out["heard after"], out["words sent"]), (False, 1))
         log = run.stdout.replace(line, "")
         self.assertIn("[silent]", log)
         for place in (kept, log + run.stderr):                            # neither saved nor logged

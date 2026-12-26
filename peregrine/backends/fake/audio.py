@@ -33,14 +33,6 @@ def play(rate):
     return Pipe()
 
 
-def quieten(muted=()):
-    return []
-
-
-def loud(muted):
-    pass
-
-
 def speech_packages():
     return []
 
