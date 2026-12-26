@@ -242,7 +242,7 @@ The old way stays available as a setting (`pattern=pair`) until the new one has 
 
 ### Side by side with 0.11.2
 The same spoken requests, in the same painted desktop (a form, a music player, a list of orders), with the real models and the user's own
-settings (0.11.2: Sonnet medium talks, Opus high works; 0.12.0: Opus, low at the front, high for long jobs) and rules. Both versions ran at the same
+settings (0.11.2: Sonnet medium talks, Opus high works; 0.12.0: Opus, low at the front, high for long jobs; the user has since set the work to max, which was not measured) and rules. Both versions ran at the same
 time on this computer. Four rounds. Seconds from the end of the user's words, including the 0.9 s of silence that shows they have finished.
 
 | | 0.11.2 | 0.12.0 |
