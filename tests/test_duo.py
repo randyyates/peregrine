@@ -328,6 +328,7 @@ class DuoTest(unittest.TestCase):
         for verb in ("work", "side", "add", "drop", "resume", "say", "recall", "next", "continue", "hush", "pause", "stay", "silent", "ignore", "done"):
             self.assertIn(f"\n{verb} ", talk)
         self.assertNotIn("\nclick", talk)
+        self.assertIn("Once a brief is sent and the rest is the other agent's work, set a lookout on its session", work)
         for text in (talk, work):
             self.assertNotIn("[[", text)
         for text in (planner.TALK, planner.WORK):       # the user's rule for instructions: what to do, never what not to do

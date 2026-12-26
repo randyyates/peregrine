@@ -2,6 +2,10 @@
 
 Choices made while nobody was there to ask, newest first, each with its reason.
 
+## 0.11.1: work in another agent's hands frees the screen (2026-12-25)
+- **A job ends once its work is handed to Claude Code or another agent**, with a lookout to report the finish. Before, the work agent kept
+  watching with `live`, and the user's next request waited for it. The queue is unchanged: jobs still take turns on the screen.
+
 ## 0.11.0: two agents (2026-12-25)
 Given: one agent talks, one works, each with its own model and effort; all work is handed over; the user's exact words decide approvals.
 
