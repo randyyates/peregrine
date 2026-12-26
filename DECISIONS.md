@@ -20,3 +20,11 @@ Given: one agent talks, one works, each with its own model and effort; all work 
 - **A scheduled task on the screen gives way when a job needs the screen**, and is tried again later. Talking alone no longer ends it.
 - **The work agent may take 60 steps for a job** (one agent had 25): it now gets whole goals.
 - **Reports that nobody asked for are worded by the talking model**, since that is talking.
+
+### Checks by voice, with the real microphone
+From the log of 2026-12-25.
+
+| Check | Status |
+|---|---|
+| Spoken approval | PASS. 19:18:44 the work agent asked with `confirm`, "Yeah." was heard at 19:19:02 and it went on; 19:50:30 "Approved." was handed over as a job and acted on; 19:51:46 "Yes." was taken as a yes. A first "Yes." at 19:51:42 was taken for a murmur, and had to be said again |
+| Correcting a running job | NOT RUN. The one spoken addition so far (19:48:07) reached a job that was still waiting its turn |
