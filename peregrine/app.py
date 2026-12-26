@@ -13,7 +13,7 @@ Models are named vendor:model, for example claude:sonnet (your Claude
 subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
   peregrine --models openai           list what a vendor offers
   peregrine --set-key openai          save its API key in [[keyring]]
-  peregrine --use openai:ID           switch, now and from now on
+  peregrine --use openai:ID           the work agent's model, now and from now on
 
   peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
                                       listen_at_start=on|off (listen as soon as Peregrine opens),
@@ -21,7 +21,8 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
                                       lock=on|off (whether the screen may lock while Peregrine runs),
                                       sleep=on|off (stop listening after 2 minutes of quiet; off: keep listening),
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
-                                      effort=low (or medium, high, xhigh, max: how much the model thinks before it acts),
+                                      effort=low (or medium, high, xhigh, max: how much the work agent thinks),
+                                      talk_model=claude:haiku, talk_effort=low (the agent that talks with you),
                                       voice_name=bm_george, voice_speed=1.25
 
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
@@ -86,8 +87,10 @@ def parse_setting(text):
     name, _, value = text.partition("=")
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
-        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, voice_speed")
-    if name == "effort" and value not in keys.EFFORTS:
+        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, talk_model, talk_effort, voice_name, voice_speed")
+    if name == "talk_model":
+        planner.split(value)
+    if name in ("effort", "talk_effort") and value not in keys.EFFORTS:
         raise ValueError(f"{name} is one of: {', '.join(keys.EFFORTS)}")
     if kind is bool:
         if value not in ("on", "off"):
@@ -314,7 +317,7 @@ def serve(a):
     shortcut = words()["shortcut"]
     app = desk.application()                # before Qt is loaded here: a backend may have to prepare for that
     from PySide6 import QtCore, QtWidgets
-    from .agent import Agent
+    from .duo import Talker, Worker
     from .gui import Overlay, Pill, Subtitles, Tray, Window, icon
     app.setApplicationName("peregrine")
     app.setApplicationDisplayName(f"Peregrine {paths.version()}")     # Qt adds it to titles that do not end in it
@@ -342,6 +345,7 @@ def serve(a):
     history = History(conf["history"])
     personality, apps, rules = Personality(history), Apps(history), Rules(history)
     lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
+    planner.Planner.talk_note = staticmethod(lambda: personality.note() + history.note())
     planner.Planner.note = staticmethod(lambda: personality.note() + apps.note() + lessons.note() + history.note())
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
 
@@ -354,6 +358,16 @@ def serve(a):
             return voice.stop()
         if state == "continue":
             return None if voice.hold else carry_on()
+        if state == "idle" and agent.working():
+            st["idle"] = text               # shown when all of the request is over, if nothing was said
+            return None
+        if state == "finished":
+            if agent.working() or agent.job:
+                return None
+            if st.get("idle"):
+                show("idle", st.pop("idle"))
+        if state in ("say", "confirm", "idle"):
+            st["idle"] = ""
         if state != "finished":
             print(f"[{state}] {text}", flush=True)
         try:
@@ -486,8 +500,12 @@ def serve(a):
         if name == "wait":
             speech.wait = value
             speech.tell(f"wait {value}")
-        if name == "effort" and change_model(conf["model"], value):
-            show("idle", f"Reasoning effort: {value}")
+        if name == "effort" and change_model("work", conf["model"], value):
+            show("idle", f"Reasoning effort for the work: {value}")
+        if name == "talk_effort" and change_model("talk", conf["talk_model"], value):
+            show("idle", f"Reasoning effort for talking: {value}")
+        if name == "talk_model" and change_model("talk", value, conf["talk_effort"]):
+            show("idle", f"Talking with {value}")
         bridge.setting.emit(name, value)
 
     def clear_history():
@@ -498,10 +516,11 @@ def serve(a):
         logs.forget()                       # the logs kept from runs before have them too
         if os.path.exists(LOG):
             os.truncate(LOG, 0)             # it has the words too
-        with agent.planner.lock:
-            agent.planner.close()           # the model forgets as well
-        personality.new, voice.cut, agent.missed = 0, None, []
-        agent.planner.warm()
+        personality.new, voice.cut, agent.missed, agent.lines, agent.works = 0, None, [], [], []
+        for model in (agent.planner, agent.worker.planner):
+            with model.lock:
+                model.close()               # the models forget as well
+            model.warm()
         bridge.cleared.emit()
         show("idle", "History cleared")
 
@@ -513,12 +532,13 @@ def serve(a):
         except Exception as e:              # it can wait until after the next conversation
             print(f"personality not updated: {e}", flush=True)
 
-    def change_model(spec, effort):
+    def change_model(role, spec, effort):
         try:
-            new = planner.make(spec, None, effort)
+            new = planner.make(spec, None, effort, role)
         except Exception as e:
             return show("error", str(e))
-        old, agent.planner = agent.planner, new
+        one = agent if role == "talk" else agent.worker
+        old, one.planner = one.planner, new
 
         def close():
             with old.lock:                  # let a running turn finish
@@ -527,15 +547,15 @@ def serve(a):
         return True
 
     def use(spec):
-        if change_model(spec, conf["effort"]):
+        if change_model("work", spec, conf["effort"]):
             conf.update(keys.save(model=spec))
-            show("idle", f"Using {spec}")
+            show("idle", f"Working with {spec}")
 
     def toggle():
         if voice.speaking:
             reporter.hush()
             return voice.stop()
-        if agent.acting or agent.question:
+        if agent.now or agent.worker.acting or agent.question:
             return agent.stop("Stopped")
         if silence.on:
             return silent(False)
@@ -566,8 +586,9 @@ def serve(a):
             loud()
             return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
         if not silence.on:
-            agent.stop("")
+            agent.stop("", sides=False)
             silence.start()
+            st["silent"] = time.monotonic()
             voice.stop()
             voice.release()
             st.update(on=True, paused=False, brief=False, reply=False, heard=time.monotonic())
@@ -616,7 +637,7 @@ def serve(a):
     def quiet(pause=3):
         """A good moment to speak up unasked: nobody has talked for that many seconds."""
         now = time.monotonic()
-        return not (voice.speaking or voice.hold or agent.job or agent.acting or agent.question or st["reply"]) and \
+        return not (voice.speaking or voice.hold or agent.busy() or st["reply"]) and \
             now - max(voice.ended, st["talking"]) > pause and not (st["on"] and now - st["heard"] < pause)
 
     def report(text, needs_answer, full=""):
@@ -724,7 +745,7 @@ def serve(a):
         speech.listen(on or conf["wake"])
         voice.release()
         if not on:
-            agent.stop("")
+            agent.stop("", sides=False)     # what needs no screen goes on
             show("off", why)
             return desktop.close()          # no screen sharing while asleep
         show("listening", "Listening" if st["ready"] else "Loading speech recognition…")
@@ -868,22 +889,31 @@ def serve(a):
             conf = keys.settings()
     except Exception as e:
         print(f"no live model list: {e}", flush=True)
-    try:
-        first = planner.make(conf["model"], None, conf["effort"])
-    except Exception as e:                  # a missing key must not stop the app from opening
-        first = planner.make("claude:sonnet", None, conf["effort"])
-        st["problem"] = f"{e}. Using claude:sonnet"
-    agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
-                  saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
-                  screens=lambda: overlay.named, lessons=lessons, setting=setting)
-    agent.lost = lost
-    reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,
+    def first(role, spec, effort, spare):
+        try:
+            return planner.make(spec, None, effort, role)
+        except Exception as e:              # a missing key must not stop the app from opening
+            st["problem"] = f"{e}. Using {spare}"
+            return planner.make(spare, None, effort, role)
+
+    find = lambda q: apps.about(q) + history.recall(q)
+    worker = Worker(desktop, first("work", conf["model"], conf["effort"], "claude:sonnet"), show, find, Phrases(history),
+                    hints=apps.about, remember=apps.learn, aside=aside, draw=bridge.draw.emit,
+                    screens=lambda: overlay.named, lessons=lessons, setting=setting)
+    agent = Talker(worker, first("talk", conf["talk_model"], conf["talk_effort"], "claude:haiku"), show, find, saying,
+                   lambda text, cancelled: schedule.background({"text": text, "approved": False}, claude_model(), cancelled,
+                                                               rules=rules.texts(), effort=conf["effort"]))
+    agent.lost, agent.setting = lost, setting
+    agent.hold = lambda work: silence.on and work.given < st.get("silent", 0)      # what was asked for since then, by name, is answered
+    reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["talk_model"], prompt, text), report,
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
-    watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
+    watcher = worker.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
     watcher.forgotten = reporter.forget
-    agent.rules, agent.reports, agent.fit = rules, reporter, lambda: fit()
-    agent.talking = lambda: voice.speaking or voice.hold or time.monotonic() - st["talking"] < 1
-    scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
+    agent.rules = worker.rules = rules
+    agent.reports, worker.fit = reporter, lambda: fit()
+    agent.user_talking = lambda: voice.hold or time.monotonic() - st["talking"] < 0.7
+    agent.talking = worker.talking = lambda: voice.speaking or voice.hold or time.monotonic() - st["talking"] < 1
+    scheduler = worker.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
     speech, voice, ear = Speech(on_speech, conf["wait"]), Voice(on_voice), Interruption()
 
@@ -962,16 +992,16 @@ def serve(a):
                 run(listen)(True, True)
         if st["brief"] and not st["ready"]:
             st["heard"] = now               # speech recognition is still loading
-        if silence.on and pill.isVisible() and not agent.job and not agent.question and now - st["used"] > 8:
+        if silence.on and pill.isVisible() and not agent.busy() and now - st["used"] > 8:
             pill.hide()                     # others may see the screen
-        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting))
+        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.busy()))
         if due == "warn":
             st["warned"] = st["heard"]
             pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")
         if due == "sleep":
             wake = f"Say “Hey Peregrine” or press {shortcut}" if conf["wake"] else f"Press {shortcut}"
             run(listen)(False, False, "" if st["brief"] else f"Stopped listening after {SLEEP_AFTER // 60} quiet minutes. {wake}")
-        elif not st["on"] and not agent.job and not agent.acting and not agent.question:
+        elif not st["on"] and not agent.busy():
             if personality.due() and now - st["used"] > 20:
                 personality.new = 0
                 run(grow)()
@@ -989,7 +1019,7 @@ def serve(a):
     app.exec()
     desktop.watch_pointer(False)
     desktop.close()
-    agent.planner.close()
+    agent.close()
     for p in list(schedule.RUNNING):
         schedule.stop(p)
     for worker in (speech.p, voice.p):

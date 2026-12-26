@@ -186,13 +186,28 @@ class ModelListTest(unittest.TestCase):
 
     def test_it_is_fetched_again_each_time_the_list_opens(self):
         w, used, asked = self.make("claude:opus", lambda: (LIVE, []))
-        spin(lambda: not w.model.busy)
+        spin(lambda: not w.model.busy and not w.talk_model.busy)
+        n = len(asked)
         w.show()
         w.pages.setCurrentIndex(1)
         w.model.showPopup()
-        spin(lambda: len(asked) == 2 and not w.model.busy)
+        spin(lambda: len(asked) == n + 1 and not w.model.busy)
         w.model.hidePopup()
-        self.assertEqual(len(asked), 2)
+        self.assertEqual(len(asked), n + 1)
+
+    def test_both_lists_share_a_fetch(self):
+        import time
+        w, used, asked = self.make("claude:opus", lambda: time.sleep(0.2) or (LIVE, []))
+        spin(lambda: not w.model.busy and not w.talk_model.busy)
+        self.assertEqual(len(asked), 1)
+        self.assertEqual((w.talk_model.count(), w.model.count()), (len(LIVE), len(LIVE)))
+
+    def test_the_two_agents(self):
+        w = StartingTest.window(self)
+        self.assertEqual((w.talk_model.currentText(), w.talk_effort.currentData()), ("claude:haiku", "low"))
+        w.set_option("talk_effort", "max")
+        w.set_option("talk_model", "ollama:x")
+        self.assertEqual((w.talk_model.currentText(), w.talk_effort.currentData(), w.effort.currentData()), ("ollama:x", "max", "low"))
 
     def test_a_list_that_cannot_be_fetched_keeps_the_model(self):
         w, used, asked = self.make("claude:opus", lambda: ([], ["claude: not signed in"]))

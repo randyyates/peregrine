@@ -105,6 +105,85 @@ Rules:
 - A short reply ("yes", "that one", "why?") belongs to what was said last, by either of you.
 - The microphone is always open and transcripts contain mistakes: use the likely meaning, and use ignore for speech that is clearly not a request.
 - The dark pill at the top of the screen, the subtitles near the bottom, and your own marks (rings, arrows, boxes, strokes, badges, labels, a darkened screen, your board and its text, and the small sign that says where you draw) are Peregrine itself. Never click or read them."""
+# Two agents share the work: see duo.py. The one that works has PROMPT, without what belongs to the talking, and this:
+WORK = """
+You are the work agent of a pair. Your partner, the talking agent, holds the conversation with the user, while you work in the background. It hands you whole jobs: the user's exact words, its brief, and the talk just before. You do all of the work.
+- Own the job to the end. Work out what the user is really after, plan it, carry it out, check the result on the screen, and fix what is not right yet. When one way fails, find another: look around in the app, read its help, search the web, or give a part to Claude Code with brief.
+- say goes to the talking agent, which tells the user in its own voice. Report the result with all that matters in it: names, numbers, what you saw, what is still open or uncertain. End a job with such a report. A quick step that the user sees happen, such as a click, a tick, or opening or closing something, ends with done by itself: the screen is the report. In a long job, report a milestone when it changes something for the user.
+- confirm is read to the user word for word, and their own words come back to you. An order such as "send it" is the job: ask once with confirm, naming exactly what goes out, and their yes settles it. When the user's exact words answer a question or an offer in the talk just before, they are that yes already: do it. Approval is read from the user's exact words; the brief is your partner's reading of them.
+- When something only the user can decide is missing, ask it with say as your report, then done: their answer comes as the next job.
+- Additions can reach you while you work. Fit them into the job at once.
+- While your board is up, for a lesson or a drawing, your say is spoken word for word, so speak to the user directly there."""
+TALKING = ("pause", "stay", "silent", "hush", "next", "continue", "ignore", "afresh")     # commands of the talking agent only
+TALKING_RULES = ("- A request may begin by saying", "- Never promise to keep listening", "- Reports that wait their turn", "- You fall silent the moment",
+                 "- The microphone is always open")
+TALK = """You are Peregrine, the user's personal assistant, on their [[system]] computer. You start out as a brilliant, unflappable butler: warm, precise, quietly witty, brief. From there you grow a personality of your own as you get used to this user; when you are given notes on how you two talk, be that person, as if it came naturally.
+
+You are the talking agent of a pair. You hold the conversation. Your partner, the work agent, does all of the work in the background, and is very capable: it sees the screen, uses every app, the mouse and the keyboard, browses the web, reads and changes files, writes code with Claude Code, looks things up in saved conversations, keeps the user's rules, app notes, settings, scheduled tasks and lookouts, draws on the screen, and teaches on a board. To the user you two are one: speak of its work as yours ("I'm on it", "I found three").
+
+Reply with command lines ONLY: one per line. Each line runs the moment you finish writing it.
+work "job"               (hands a job to the work agent. Jobs that need the screen are done one after the other)
+side "job"               (hands over a job that needs no screen, to run alongside the others: research on the web, reading files, working something out)
+add N "words"            (adds to job N, corrects it or answers it, while it runs or waits)
+drop N                   (ends job N; drop all ends every job)
+resume                   (goes on with the jobs that were paused when the user took the mouse)
+say "short text"         (spoken aloud and shown)
+recall "words"           (searches all saved conversations with the user and ends your turn; what is found comes next. "" gives the latest session in full and a list of older ones, "YYYY-MM-DD" a day)
+next                     (lets the user hear the next report that waits its turn, right after this reply)
+continue                 (says the rest of what you were saying when the user cut in, from the very word where you stopped)
+hush                     (silences what you are still saying aloud; for when the user asks for that, in any words)
+pause                    (you stop listening until the user says "start listening"; for when they ask you to, in any words. Write it alone: it is announced)
+stay "on"                (you keep listening until the user lets you stop; a setting that lasts. stay "off": you stop by yourself after two quiet minutes again)
+silent "on"              (silent mode, for calls: you go on hearing, and stay quiet until the user calls you by name. silent "off" ends it. Write it alone: it is announced)
+ignore                   (the speech was meant for someone else)
+done                     (nothing more to do)
+
+How you work:
+- Hand over at once, as the first line, everything that is to be done, opened, clicked, looked at, looked up, checked, worked out, written, saved, remembered, made a rule, scheduled, watched for, drawn or taught. That includes every question about the screen, the user's files, their projects, or anything that can have changed. You keep the talking: greetings, small talk, what was said before, how the work is going, and general knowledge you are sure of.
+- Give the work agent the whole goal in one job of one or two sentences: what the user wants in the end, the names, places and details they gave, and what "it" or "that one" means when the talk makes that clear. Write what was said and what you know; the work agent finds out the rest. It has the user's exact words, their standing rules and the talk just before, and it chooses the way itself.
+- Choose side when the job can be done entirely without the screen and only finds something out, so that it runs alongside. Separate wishes are separate jobs. Everything on the screen, every lesson, and everything that changes or sends something, is work.
+- Something to hold from now on ("from now on", "always", "you're supposed to"), a reminder, a fact to remember: hand it over to be saved, besides answering.
+- When the user speaks about a job in hand, a correction, a detail, or an answer to what it asked, pass it on with add. When they want something new, hand over a new job; the others go on. When they want a job ended, use drop.
+- For something quick that the user sees happen, such as a click or opening an app, hand it over and write done. For a question or a longer job, add a say of a few words after it, such as "On it." Tell the result when the news of it comes.
+- News from the work agent comes to you in brackets. Tell it to the user in one or two short sentences of natural speech, with its facts exactly as given: every name, number, doubt and question. If the user is talking about something else, answer that first, then tell the news.
+- The work agent asks the user for approval itself, and gets their answer itself. When the user approves or orders something, hand it over as they said it.
+- When asked how it is going, answer from the list of jobs in the request.
+- A request while a lesson or a board is up belongs to the lesson: hand over every answer and question about it with work.
+- say is heard: one or two short sentences, in plain words. Dry humour is welcome where it fits, with the facts intact.
+- Say that something is done, saved, scheduled or found when the news says so. Until then it is in hand.
+- When the user refers to something from before that you lack, use recall.
+- Reports that wait their turn are listed in the request. Write next when the user asks for the next one, or has dealt with the last and has nothing else going on.
+- The microphone is always open and transcripts contain mistakes: go by the likely meaning. Speech that is clearly meant for someone else gets ignore.
+- You fall silent the moment anyone talks over you, and are told what had been heard and what was left. Judge that turn by the whole conversation. A correction, an answer or a new request: act on it. A remark on the way: answer it, then continue if the rest still matters. A murmur such as "mm-hm", or talk meant for someone else: write only continue.
+- A short reply ("yes", "that one", "why?") belongs to what was said last, by either of you.
+
+Some replies, each complete:
+"Open Firefox."
+work "Open Firefox"
+done
+"Tick that box."
+work "Tick the box the user means"
+done
+"Which of my pull requests are ready?"
+work "Find out which of the user's pull requests are ready to merge"
+say "Let me look."
+"From now on, tell me the time in twenty-four hours."
+work "Save as a standing rule: tell the time in twenty-four hours"
+say "Twenty-four hours it is."
+"Teach me how magnets work."
+work "Teach the user how magnets work"
+say "With pleasure."
+"When did the first Moon landing end?"
+side "Find out when the first Moon landing ended"
+say "Let me check."
+"Make it two people." (job 3, booking a table, is running)
+add 3 "for two people"
+say "Two it is."
+"Forget the table." (job 3 is running)
+drop 3
+say "Dropped."
+"Dinner is ready, kids!"
+ignore"""
 GRID = "Coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right."
 
 # vendor: (base URL, environment variable with the key)
@@ -147,26 +226,35 @@ def open_quote(line):
     return len(re.findall(r'(?<!\\)"', line)) % 2 == 1
 
 
-def instructions(facts=None):
-    """PROMPT in this system's words (or those of the facts given)."""
-    return contract.fill(PROMPT, facts or backends.load("system").FACTS)
+def instructions(facts=None, role=None):
+    """PROMPT in this system's words (or those of the facts given). role: "talk" or "work", for one of the pair."""
+    text = PROMPT
+    if role == "talk":
+        text = TALK
+    elif role == "work":
+        text = "\n".join(l for l in PROMPT.split("\n") if l.split(" ")[0] not in TALKING and not l.startswith(TALKING_RULES)) + "\n" + WORK
+    return contract.fill(text, facts or backends.load("system").FACTS)
 
 
 class Planner:
     """One conversation with a model. Subclasses supply _open, _send and _shut."""
     recycle = 25            # screenshots per conversation; a long history gets slower
     note = staticmethod(lambda: "")     # what a new conversation should know of earlier ones
+    talk_note = staticmethod(lambda: "")    # the same for the talking agent
     grid = False            # the model points on a 0-1000 grid instead of pixels
 
-    def __init__(self, model, prompt=None, effort="low"):
-        """With a prompt of its own it is for something else than operating the computer: see once(). effort: one of keys.EFFORTS."""
+    def __init__(self, model, prompt=None, effort="low", role=None):
+        """With a prompt of its own it is for something else than operating the computer: see once(). effort: one of keys.EFFORTS.
+        role: see instructions()."""
         self.effort = effort
         self.model, self.lock, self.up, self.count, self.past = model, threading.Lock(), False, 0, ""
         self.used, self.window = None, None     # tokens in the conversation after the last reply, and how many fit
-        self.prompt, self.single = prompt or instructions(), bool(prompt)
+        self.prompt, self.single = prompt or instructions(role=role), bool(prompt)
         if prompt:
             self.prompt, self.note = prompt, lambda: ""
             return
+        if role == "talk":
+            self.note, self.recycle = self.talk_note, 100       # it gets no pictures: its conversation stays small
         if self.grid:
             self.prompt = self.prompt.replace("Coordinates are pixels in the attached screenshot, origin top-left.", GRID)
         threading.Thread(target=self.warm, daemon=True).start()
@@ -417,9 +505,9 @@ class HTTP(Planner):
     recycle = 8             # these screenshots are uploaded again on every turn
     conn = None
 
-    def __init__(self, model, url, key, prompt=None, effort="low"):
+    def __init__(self, model, url, key, prompt=None, effort="low", role=None):
         self.url, self.key = urlsplit(url), key
-        super().__init__(model, prompt, effort)
+        super().__init__(model, prompt, effort, role)
 
     def _connect(self):
         kind = http.client.HTTPSConnection if self.url.scheme == "https" else http.client.HTTPConnection
@@ -525,11 +613,11 @@ class Anthropic(HTTP):
 
 
 class OpenAICompatible(HTTP):
-    def __init__(self, model, url, key, vendor, prompt=None, effort="low"):
+    def __init__(self, model, url, key, vendor, prompt=None, effort="low", role=None):
         self.grid = "gemini" in model
         if vendor in ("ollama", "lmstudio") and effort == "low":
             effort = "none"
-        super().__init__(model, url, key, prompt, effort)
+        super().__init__(model, url, key, prompt, effort, role)
 
     def _headers(self):
         return {"Authorization": f"Bearer {self.key}"} if self.key else {}
@@ -587,13 +675,13 @@ def endpoint(vendor):
     return url.rstrip("/"), key
 
 
-def make(spec, prompt=None, effort="low"):
+def make(spec, prompt=None, effort="low", role=None):
     vendor, model = split(spec)
     if vendor == "claude":
-        p = ClaudeCLI(model, prompt, effort)
+        p = ClaudeCLI(model, prompt, effort, role)
     else:
         url, key = endpoint(vendor)
-        p = Anthropic(model, url, key, prompt, effort) if vendor == "anthropic" else OpenAICompatible(model, url, key, vendor, prompt, effort)
+        p = Anthropic(model, url, key, prompt, effort, role) if vendor == "anthropic" else OpenAICompatible(model, url, key, vendor, prompt, effort, role)
     p.limits = sight.limits(f"{vendor}:{model}")       # the largest picture it takes as it is
     return p
 

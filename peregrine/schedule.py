@@ -489,12 +489,12 @@ def waiting(raw):
     return (raw[:m.start()] + raw[m.end():], m[1]) if m else (raw, None)
 
 
-def background(task, model="sonnet", cancelled=lambda: False, command=("claude",), limit=BACKGROUND_LIMIT, rules=""):
+def background(task, model="sonnet", cancelled=lambda: False, command=("claude",), limit=BACKGROUND_LIMIT, rules="", effort=None):
     """Run a task through Claude Code, without the screen. Returns its outcome, as Scheduler expects."""
     allow = ["--permission-mode", "bypassPermissions"] if task["approved"] else \
         ["--permission-mode", "dontAsk", "--allowedTools", "Read", "Glob", "Grep", "WebSearch", "WebFetch"]
     result = claude_result(execute([*command, "-p", task["text"], "--output-format", "json", "--no-session-persistence",
-                                    "--permission-prompts", "none", "--model", model, "--append-system-prompt",
+                                    "--permission-prompts", "none", "--model", model, *(["--effort", effort] if effort else []), "--append-system-prompt",
                                     BACKGROUND + (f"\nThe user's standing rules:\n{rules}\n{WINS} A permission you were not given is still not yours: leave that." if rules else ""), *allow],
                                    cancelled, limit, os.path.expanduser("~"), claude_env()))
     if "failed" in result or "stopped" in result:

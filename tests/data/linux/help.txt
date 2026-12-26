@@ -13,7 +13,7 @@ Models are named vendor:model, for example claude:sonnet (your Claude
 subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
   peregrine --models openai           list what a vendor offers
   peregrine --set-key openai          save its API key in the desktop keyring
-  peregrine --use openai:ID           switch, now and from now on
+  peregrine --use openai:ID           the work agent's model, now and from now on
 
   peregrine --set voice=off           also subtitles=on|off, wake=on|off ("Hey Peregrine"),
                                       listen_at_start=on|off (listen as soon as Peregrine opens),
@@ -21,7 +21,8 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
                                       lock=on|off (whether the screen may lock while Peregrine runs),
                                       sleep=on|off (stop listening after 2 minutes of quiet; off: keep listening),
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
-                                      effort=low (or medium, high, xhigh, max: how much the model thinks before it acts),
+                                      effort=low (or medium, high, xhigh, max: how much the work agent thinks),
+                                      talk_model=claude:haiku, talk_effort=low (the agent that talks with you),
                                       voice_name=bm_george, voice_speed=1.25
 
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a

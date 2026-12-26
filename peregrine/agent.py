@@ -14,6 +14,8 @@ class Job:
     """One request being worked on. Planning may start before it is committed."""
     def __init__(self, text, committed, raw=None, auto=None):
         self.raw, self.begun = raw or text, False       # what was just said; whether the user has noticed anything
+        self.title = ""                     # what to show for it, if its text says more than the user needs to see
+        self.notes = []                     # said to add to it or change it while it is worked on: see _plan
         self.quiet = False                  # the user wanted silence, or was not talking to Peregrine: no reply to a report
         self.asks = False                   # its last words were a question to the user
         self.auto = auto                    # a scheduled task, carried out with nobody there: see Agent.scheduled
@@ -25,6 +27,12 @@ class Job:
         if committed:
             self.go.set()
 
+    def take(self):
+        """What was added since the last look, for the model."""
+        notes, self.notes = self.notes, []
+        return "[While you worked, this was added to the job. It counts from now on, and anything you had written after it came in was " \
+               "not carried out:\n" + "\n".join(notes) + "]\n" if notes else ""
+
     def cancel(self, why=""):
         self.why = self.why or why
         self.cancelled.set()
@@ -32,6 +40,9 @@ class Job:
 
 
 class Agent:
+    max_turns = MAX_TURNS
+    barred = ()                             # commands that are not for this one: see duo.Worker
+
     def __init__(self, desktop, planner, show, recall=lambda query: "[Nothing is saved]", phrases=None, speaking=lambda: "", hints=lambda text: "", remember=lambda name, fact: None, watcher=None, aside=None, draw=lambda mark: None,
                  screens=lambda: [], lessons=None, setting=lambda text: None):
         self.desktop, self.planner, self.show, self.recall = desktop, planner, show, recall
@@ -62,6 +73,7 @@ class Agent:
         self.jobs = queue.Queue()
         self.dropped = ""                   # what the model must be told about its last reply
         self.acting = False
+        self.ended = lambda job: None       # told of each request that is over, before the next begins
         threading.Thread(target=self._loop, daemon=True).start()
 
     # ---- what the user says ----
@@ -93,8 +105,7 @@ class Agent:
                     self.reports.hush()
                 return self.stop("Stopped")
             if self.question and early == "unheard":
-                self.question[0].set()
-                self._cancel("The user went on talking before your question could be heard. It was not asked.")
+                self._unheard()
             elif self.question:
                 self.question[1:] = text, early
                 return self.question[0].set()
@@ -104,6 +115,10 @@ class Agent:
             if self.acting or self.job and (self.job.begun or self.job.auto):
                 self._cancel("The user spoke while you were working. If it was not for you, carry on with the task.")
             self._start(self._whole(text), committed=True, raw=text, early=early)
+
+    def _unheard(self):
+        self.question[0].set()
+        self._cancel("The user went on talking before your question could be heard. It was not asked.")
 
     def offered(self):
         """What the user was told last, if that is not long ago."""
@@ -349,6 +364,7 @@ class Agent:
                     if self.job is job:
                         self.job = None
                 self.desktop.watch_pointer(False)
+                self.ended(job)
                 self.show("finished", "")
                 if job.auto:
                     self._report(job)
@@ -418,7 +434,7 @@ class Agent:
         answered = fresh = False            # the user just replied to a question; it was told what they had not heard
         shown, clip = {"say": False}, None
         self.chosen, checks, turn = None, 0, -1             # each request starts on the monitor in use
-        while turn < MAX_TURNS - 1:
+        while turn < self.max_turns - 1:
             turn += 1
             state = {"end": None, "did": 0, "errors": []}
 
@@ -430,8 +446,12 @@ class Agent:
                     if cancelled():
                         return False
                     job.begun = True
+                if job.notes:
+                    return False            # the next turn begins with them
                 try:
                     verb, args = actions.parse(line)
+                    if verb in self.barred:
+                        raise ValueError(f"{verb} belongs to your talking half. Report with say what the user needs to know, and it takes it from there")
                     if getattr(self.planner, "grid", False):
                         args = actions.from_grid(verb, args, self.desktop.frame_size)
                     if verb == "unschedule" and auto:
@@ -542,8 +562,9 @@ class Agent:
                 prompt, self.dropped = f"[{self.dropped}]\n{prompt}", ""
             if self.missed:
                 prompt, self.missed = "[Also said since your last reply:\n" + "\n".join(self.missed) + f"]\n{prompt}", []
+            prompt = job.take() + prompt
             if turn == 0:
-                self.show("thinking", job.text)
+                self.show("thinking", job.title or job.text)
             seen = self._look()
             if seen:
                 prompt = f"{seen}\n{prompt}"
@@ -562,6 +583,10 @@ class Agent:
                 return
             self.told, answered = note or self.told, False
             end = state["end"]
+            if job.notes and (not end or end[0] in ("done", "ignore")):
+                self.desktop.settle(cancelled)
+                prompt = "New screenshot. Continue the task with what was added, or write done."
+                continue
             if end and end[0] == "confirm" and auto:
                 if approved:
                     prompt = "Approved in advance: do it now, without asking."
@@ -661,12 +686,15 @@ class Agent:
                     prompt = f"You have looked often enough. Tell the user that you stopped watching for {what}, then done."
                     continue
                 try:
-                    found = self._live(seconds, what, tuple(area), cancelled)
+                    found = self._live(seconds, what, tuple(area), lambda: cancelled() or bool(job.notes))
                 except ValueError as e:
                     prompt = f"Nothing was watched: {e}. Continue: {job.text}"
                     continue
                 if cancelled():
                     return
+                if job.notes and found is None:
+                    prompt = f"You stopped watching for {what}, because of what was added. Continue: {job.text}"
+                    continue
                 checks += 1
                 turn -= 1                   # watching is not a step of the task
                 if found is None:
@@ -704,7 +732,7 @@ class Agent:
                 prompt = ""
             prompt += "New screenshot. Continue the task, or write done." + \
                 "".join(f"\nThat failed, and later lines were skipped: {e}" for e in state["errors"])
-        self.show("error", f"Gave up after {MAX_TURNS} steps")
+        self.show("error", f"Gave up after {self.max_turns} steps")
 
     def _record(self, seconds, *area, cancelled):
         """The pictures for the model: the frames with their times, then the screen as it is now."""

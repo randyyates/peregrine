@@ -307,7 +307,8 @@ class OneThingTest(Base):
 PLAY = r"""
 def play():
     until(lambda: "hear" in box and "on" in box and getattr(box.get("d"), "shortcut", None))
-    model.replies = [['say "Say the word and I will push and merge it."'], ['type "git push && gh pr merge\\n"'], ["none"], ["yes"], ['say "It is merged."']]
+    model.replies = [['say "Say the word and I will push and merge it."'], ['work "Push the change and merge it"'],
+                     ['type "git push && gh pr merge\\n"'], ["none"], ["yes"], ['say "It is merged."', "done"], ['say "It is merged."']]
     file = os.path.expanduser("~/.local/state/peregrine/schedule.json")
     until(lambda: "finished worktrees" in json.load(open(file))[0]["text"])
     out = {"tasks": json.load(open(file)), "fit": [a[2] for a in sent if "look after the scheduled tasks" in a[1]]}
@@ -356,7 +357,8 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(out["fit"]), 1)
         self.assertIn(CLEAN, out["fit"][0])
         self.assertEqual(out["questions"], [])
-        self.assertIn("this has been done", out["asked"][-1])
+        self.assertIn("this has been done", out["asked"][-2])
+        self.assertIn("It is merged.", out["asked"][-1])           # told by the talking agent
 
 
 if __name__ == "__main__":

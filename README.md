@@ -23,7 +23,9 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
   the board". For each subject it writes a teaching guide (how to teach it, in what order, the usual mistakes, how to check
   you have it) into your Obsidian vault, under `Peregrine/Teaching`, and follows it from then on. Edit the guide, and it
   teaches your way.
-- **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model.
+- **Talk while it works:** one agent talks with you, another does the work in the background, each with its own model. Correct
+  a job while it runs ("make that seven"), ask how it is going, or add another. See [Two agents](#two-agents).
+- **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model, unless a job is using the screen.
 - **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
   in, and then picks up at the word where it stopped.
 - **See clearly:** each screenshot shows the monitor you are using, at its real size with the newer Claude models. To read small
@@ -33,7 +35,7 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - **Know how much it remembers:** it knows how large your conversation has grown ("how full is your memory?"), and starts
   afresh when you ask, keeping only a short note of it.
 - **Wait for something on the screen:** "tell me when this page has loaded", "click Continue when the download finishes". It
-  watches the screen itself, at no cost, and shows the model only what changed. Say anything, or "stop", to end it.
+  watches the screen itself, at no cost, and shows the model only what changed. Say "stop" to end it.
 - **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the
   microphone off, and speaks up by itself.
 - **Do things later, on its own:** "in an hour, …", "tomorrow at 9, …", "every weekday at 8, …". It carries the task out
@@ -149,17 +151,20 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `lock` | `on`, `off` ("Screen lock" in the window): let the screen lock when idle while Peregrine runs. While a task is scheduled it never locks | `on` |
 | `sleep` | `on`, `off` ("Stop listening after 2 quiet minutes" in the window): stop listening after two minutes without speech, with a warning 10 seconds before. `off` keeps it listening until you turn this on again. Say "keep listening" or "you can stop listening by yourself" to switch it | `on` |
 | `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
-| `effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" next to the model in the window): how much the model thinks before it acts. Higher is slower and uses more of your plan. It is for what you ask; side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
+| `talk_model` | ("Talking" in the window) the model of the agent you speak with, as `vendor:model` | `claude:haiku` |
+| `talk_effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" on the same row): how much it thinks before it replies. Higher is slower | `low` |
+| `effort` | the same for the agent that does the work ("Effort" on the "Work" row); its model is chosen there or with `--use`. Side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
 
 Change the shortcut in KDE's System Settings. Peregrine follows the default microphone.
 
-**Models** are named `vendor:model`. Pick one on the settings page or with `peregrine --use claude:opus`. It must accept images.
+**Models** are named `vendor:model`. Pick them on the settings page, or with `peregrine --use claude:opus` for the work and
+`peregrine --set talk_model=claude:haiku` for the talking. The one for the work must accept images; the one that talks sees none.
 The settings page lists every model your accounts can use, fetched each time the list opens: your subscription's, as Claude
 Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM Studio when they run.
 
-- `claude:opus` (the default: the newest Opus), `claude:sonnet`, `claude:fable`, `claude:haiku`, or a version such as `claude:claude-opus-5-5`: your Claude subscription, through the `claude` command
+- `claude:opus` (the default for the work: the newest Opus), `claude:sonnet`, `claude:fable`, `claude:haiku`, or a version such as `claude:claude-opus-5-5`: your Claude subscription, through the `claude` command
 - `anthropic:`, `openai:`, `gemini:`, `openrouter:`, `xai:`, `groq:`, `mistral:`, `deepseek:`: an API key, saved in the desktop
   keyring with `peregrine --set-key VENDOR` or read from the vendor's usual environment variable
 - `ollama:`, `lmstudio:`: models on this computer
@@ -167,6 +172,20 @@ Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM
 
 `peregrine --models VENDOR` lists what a vendor offers. Daily use so far has been with the `claude` command; the API vendors are
 tested mainly against a stand-in server.
+
+## Two agents
+- **The talking agent** listens, answers from the conversation, tells you how the work is going, and hands every job over. It has no
+  way to use the screen or your apps.
+- **The work agent** gets the job with your exact words, the talk just before and your rules. It plans, does and checks the work, and
+  reports to the talking agent, which tells you.
+- Jobs on the screen run one after the other. Up to three that only look something up run alongside, through the `claude` command,
+  with the right to read and to search the web; what such a job finds it would have to change goes to the work agent.
+- A correction goes into the running job before its next step. "Stop" ends every job at once. Taking the mouse pauses the jobs on the
+  screen, until you say to go on.
+- **Approvals** are asked by the work agent and answered to it, in your exact words. What the talking agent makes of them
+  approves nothing.
+- Scheduled tasks, scripts and the jobs that run alongside use the work model. If that is not a Claude model, those without the
+  screen use Claude Sonnet.
 
 ## Rules
 Your rules are kept in `Rules.md` in [the vault](#the-vault), one a line, until you change or drop them; you may edit the note as well.
@@ -225,7 +244,8 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
 
 ## Privacy
 - **Sound stays on your computer.** Speech is recognised and spoken there.
-- **Your words and your screen go to the model you chose** (Anthropic, unless you change it): each request sends its text and a
+- **Your words and your screen go to the models you chose** (Anthropic, unless you change them): your words to the one that talks, and
+  each job, with your words and the talk just before, to the one that works. A job sends a
   screenshot of the monitor in use, then one more per step, or up to 30 small pictures if you asked it to watch something or to
   wait for something on the screen. With a
   model on your own computer they stay there.
@@ -239,6 +259,7 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
   call it, is neither saved nor sent. In silent mode the last ten minutes are kept in memory, and go to your model with your request when you
   call Peregrine. With loudspeakers that includes what others in the call said.
 - **API keys** are kept in the desktop keyring, never in this folder.
+- **Jobs that run alongside**, without the screen, go to Claude through the `claude` command, with whatever they read.
 - **Scheduled tasks** send their text and screenshots to your model like any request. Background tasks, and the writing of their
   scripts, go to Claude through the `claude` command, with whatever they read. A script runs on your computer, and only what it
   prints goes to your model, to be put into a sentence.
@@ -272,6 +293,7 @@ deletes those folders.
 - It can tell that you are in a call only if another app uses the microphone. Keeping watch needs Peregrine running; how a build ended is
   known from Linux 6.15 on, if Peregrine was running at the time.
 - If the screen stops sending pictures, it opens the capture again by itself; if that fails too, it says it cannot see rather than act on an old picture.
+- The talking agent sees neither the screen nor your files, so a question about them takes a moment longer than small talk.
 - It sees one monitor or part of one at a time, in still pictures: at most ten a second when it watches, so very fast flicker can
   escape it. On a Mac it sees the whole main display, at the old size, for now.
 - It hears everyone: speech from a video or another person can be taken for yours.
