@@ -39,7 +39,7 @@ class TasksTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.path, self.now = self.tmp.name + "/tasks.json", 1000.0
+        self.path, self.now = self.tmp.name + "/task-list.json", 1000.0
         self.t = self.open()
         self.t.go()
 
@@ -65,7 +65,7 @@ class TasksTest(unittest.TestCase):
     def test_nothing_is_saved_without_history(self):
         t = Tasks()
         t.add("a")
-        self.assertEqual(os.listdir(self.tmp.name), ["tasks.json"])
+        self.assertEqual(os.listdir(self.tmp.name), ["task-list.json"])
 
     def test_the_same_task_is_on_it_once(self):
         self.assertTrue(self.t.add("Book the dentist")[1])
@@ -173,7 +173,7 @@ class HandedTest(test_watcher.Base):
 
     def test_across_a_restart(self):
         w = self.hand()
-        path = self.home + "/tasks.json"
+        path = self.home + "/task-list.json"
         self.t.file = lambda: path
         self.t.save()
         self.session("idle", last=[self.says({"type": "text", "text": "All done."})])
@@ -462,7 +462,7 @@ def play():
         out["not by itself"] = names(), len(model.asked)
         model.replies = [['say "Good morning."'], ["press d", "done"]]
         box["on"]["Ask"]("good morning")
-        until(lambda: ("say", "Good morning.") in statuses)
+        until(lambda: any(o.get("say") == "Good morning." for o in spoken))     # the voice has it, not only the pill
         box["voice"]._event({"ev": "start", "text": "Good morning.", "secs": 0.1})
         box["voice"]._event({"ev": "done", "n": box["voice"].n})
         end = time.monotonic() + 9
@@ -495,7 +495,7 @@ class AppTest(unittest.TestCase):
                 line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
                 self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
                 out.append(json.loads(line.split("RESULT ", 1)[1]))
-            self.assertFalse(os.path.exists(home + "/vault/.peregrine/tasks.json"))
+            self.assertFalse(os.path.exists(home + "/vault/.peregrine/task-list.json"))
         one, two = out
         self.assertEqual(one["while it speaks"], ["Do b waiting", "Do c waiting", "Do a done"])
         self.assertEqual(one["and still"], one["while it speaks"])                  # it waits until it has been heard

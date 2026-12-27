@@ -1068,7 +1068,7 @@ def serve(a):
     reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
-    tasks = agent.tasks = Tasks(bridge.tasks.emit, lambda: kept("tasks.json"))
+    tasks = agent.tasks = Tasks(bridge.tasks.emit, lambda: kept("task-list.json"))
     watcher.forgotten = lambda watches: (reporter.forget(watches), tasks.unwatched(watches))
     watcher.happened = tasks.heard
     agent.recollection = recollection
