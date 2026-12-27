@@ -11,10 +11,10 @@ COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "pr
           "afresh": (0, 0), "next": (0, 0)}
 # Marks Peregrine draws on the screen to point things out. Each kind: what its numbers are (x and y count across and down
 # the screenshot, r across, n is a plain number; "+" repeats the pair, for 2 to 16 points), and whether a text follows.
-DRAW = {"circle": ("xyr", True), "arrow": ("xyxy", True), "highlight": ("xyxy", True), "rect": ("xyxy", True),
+DRAW = {"circle": ("xyr", True), "arrow": ("xyxy", True), "highlight": ("xywh", True), "rect": ("xywh", True),
         "line": ("xyxy", True), "path": ("xy+", True), "cross": ("xyr", True), "check": ("xyr", True),
-        "number": ("xyn", True), "ping": ("xy", True), "spotlight": ("xyxy", True), "label": ("xy", None), "clear": ("", False),
-        "write": ("xy", None), "box": ("xyxy", True), "plot": ("xyxy", None)}
+        "number": ("xyn", True), "ping": ("xy", True), "spotlight": ("xywh", True), "label": ("xy", None), "clear": ("", False),
+        "write": ("xy", None), "box": ("xywh", True), "plot": ("xywh", None)}
 # How a mark is drawn, as words after its numbers: one colour, one brush, maybe thin or thick, and a text size.
 INKS = ("amber", "red", "green", "blue", "purple", "white")
 BRUSHES = ("solid", "dashed", "dotted", "marker", "glow")
@@ -211,7 +211,7 @@ def from_grid(verb, args, size):
     """0-1000 grid coordinates to pixels."""
     if verb in DRAW and verb != "clear":
         axes = DRAW[verb][0].rstrip("+") * 16
-        scale = {"x": size[0], "r": size[0], "y": size[1], "n": 1000}
+        scale = {"x": size[0], "w": size[0], "r": size[0], "y": size[1], "h": size[1], "n": 1000}
         return [round(a * scale[k] / 1000) for a, k in zip(args[:-2], axes)] + args[-2:]
     if verb == "watch":
         return args[:1] + [round(a * size[i % 2] / 1000) for i, a in enumerate(args[1:])]

@@ -1,6 +1,6 @@
 import math, os, tempfile, time, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions, board
 from peregrine.lessons import Lessons, title
@@ -187,6 +187,150 @@ class BoardOverlayTest(unittest.TestCase):
         o.apply({"kind": "board-off"})
         self.assertFalse(o.slates[0].isVisible() or o.isVisible())
         self.assertEqual(o.marks, [])
+
+
+class Screen:
+    def __init__(self, name, *rect):
+        self.rect, self.name = rect, lambda: name
+
+    def geometry(self):
+        return QtCore.QRect(*self.rect)
+
+
+class Two:
+    """An app on two monitors side by side, or one over the other."""
+    def __init__(self, screens):
+        self.all = [Screen(*s) for s in screens]
+
+    def screens(self):
+        return self.all
+
+    def primaryScreen(self):
+        return self.all[0]
+
+
+class InsideTest(unittest.TestCase):
+    """What is drawn, looked at pixel by pixel: in 0.17.0 the right monitor's place was added to every width."""
+    SIZED = {"rect": "", "highlight": "", "spotlight": "", "box": "Now, 8 cores", "plot": "x^2 - 2"}
+    LAYOUTS = {"left": (TWO, (0, 0)), "right": (TWO, (2560, 0)), "below": ([("A", 0, 0, 2560, 1440), ("B", 0, 1440, 2560, 1440)], (0, 1440))}
+    BACK = QtGui.QColor("white")
+
+    def make(self, side, frame=(2560, 1440), whole=False, small=False):
+        """small: on monitors of half the size, which are looked at faster."""
+        from peregrine.gui import Overlay
+        screens, origin = self.LAYOUTS[side]
+        size = (1280, 720) if small else (2560, 1440)
+        if small:
+            screens, origin = [(n, *(v // 2 for v in r)) for n, *r in screens], tuple(v // 2 for v in origin)
+            frame = tuple(v // 2 for v in frame)
+        o = Overlay(Two(screens))
+        self.addCleanup(o.close)
+        everything = (max(s[1] + s[3] for s in screens), max(s[2] + s[4] for s in screens))
+        self.place = {"origin": (0, 0) if whole else origin, "size": everything if whole else size,
+                      "frame": frame, "stream": ((0, 0), everything)}
+        return o, QtCore.QRect(*origin, *size), everything
+
+    def draw(self, o, kind, numbers, text="", **style):
+        if kind in ("plot", "box", "write"):
+            style.setdefault("range", [-3.0, 3.0])
+        o.apply({"kind": kind, "numbers": numbers, "label": text, "style": style, **self.place})
+        o.marks[-1]["at"] -= 5              # it has settled
+        return o.marks[-1]
+
+    def painted(self, o, everything):
+        """The rectangle of all that was painted, and the picture."""
+        image = QtGui.QImage(*everything, QtGui.QImage.Format_RGB32)
+        image.fill(self.BACK)
+        p = QtGui.QPainter(image)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        o.paint(p)
+        p.end()
+        return self.changed(image), image
+
+    def changed(self, image):
+        w, h, data = image.width() * 4, image.height(), bytes(image.constBits())
+        first, last = w * h - len(data.lstrip(b"\xff")), len(data.rstrip(b"\xff"))      # the background is white: nothing but ff
+        if not last:
+            return QtCore.QRect()
+        rows = [data[y:y + w] for y in range(first // w * w, last, w)]
+        left, right = min(w - len(r.lstrip(b"\xff")) for r in rows), max(len(r.rstrip(b"\xff")) for r in rows)
+        return QtCore.QRect(QtCore.QPoint(left // 4, first // w), QtCore.QPoint((right - 1) // 4, (last - 1) // w))
+
+    def test_a_size_is_not_a_place(self):
+        from peregrine.gui import on_desktop
+        for side, (_, (ox, oy)) in self.LAYOUTS.items():
+            for kind in self.SIZED:
+                mark = {"kind": kind, "numbers": [200, 380, 688, 180], "origin": (ox, oy), "size": (2560, 1440), "frame": (2560, 1440)}
+                self.assertEqual(on_desktop(mark, 1), [ox + 200, oy + 380, 688, 180], (side, kind))
+        self.assertEqual(actions.from_grid("box", [100, 100, 500, 500, "", {}], (1000, 500))[:4], [100, 50, 500, 250])
+
+    def test_the_box_of_the_report(self):
+        for side in self.LAYOUTS:
+            o, monitor, everything = self.make(side)
+            o.apply({"kind": "board", "rect": [0, 0, 2560, 1386], "name": "the Google Chrome window", "glass": False, **self.place})
+            self.draw(o, "box", [200, 380, 688, 180], "Now")
+            o.board["aside"] = False
+            _, image = self.painted(o, everything)
+            wanted = QtCore.QRect(200, 380, 688, 180).translated(monitor.topLeft())
+            amber = QtGui.QColor(o.INKS["amber"]).rgb()
+            for x, y in ((wanted.left() - 1, wanted.center().y()), (wanted.right() + 2, wanted.center().y()),
+                         (wanted.center().x(), wanted.top() - 1), (wanted.center().x(), wanted.bottom() + 2)):
+                self.assertEqual(image.pixel(x, y), amber, (side, x, y))
+            self.assertEqual(image.pixel(wanted.right() + 40, wanted.center().y()), self.BACK.rgb())
+
+    def test_the_frame_of_the_board_has_four_edges(self):
+        for side in self.LAYOUTS:
+            for frame in ((2560, 1440), (1536, 864)):
+                k = frame[0] / 2560
+                for rect in ((0, 0, 2560, 1440), (0, 0, 2560, 1386), (1660, 200, 900, 700)):
+                    o, monitor, everything = self.make(side, frame)
+                    o.apply({"kind": "board", "rect": [round(n * k) for n in rect], "name": "b", "glass": False, **self.place})
+                    seen, image = self.painted(o, everything)
+                    self.assertTrue(monitor.contains(seen), (side, frame, rect, seen))
+                    want = QtCore.QRect(*rect).translated(monitor.topLeft())
+                    for a, b in zip(seen.getCoords(), want.getCoords()):
+                        self.assertLessEqual(abs(a - b), 2, (side, frame, rect, seen))
+                    self.assertEqual([monitor.contains(s.geometry()) for s in o.slates if s.isVisible()], [True])
+
+    def test_every_shape_stays_inside(self):
+        places = ([100, 190, 344, 90], [0, 0, 1280, 720], [1150, 650, 300, 200], [0, 0, 90, 60])
+        for side in ("left", "right"):
+            for board_ in (None, [0, 0, 1280, 720], [250, 150, 700, 400]):
+                for kind, text in self.SIZED.items():
+                    for x, y, w, h in places:
+                        o, monitor, everything = self.make(side, small=True)
+                        limit = monitor
+                        if board_:
+                            o.apply({"kind": "board", "rect": board_, "name": "b", "glass": True, **self.place})
+                            limit = QtCore.QRect(*board_).translated(monitor.topLeft())
+                            x, y = min(x, board_[2] - 80) + board_[0], min(y, board_[3] - 60) + board_[1]
+                            o.board["aside"] = True             # only the shape is painted now
+                        mark = {"kind": kind, "numbers": [x, y, w, h], "label": text, "style": {"range": [-3.0, 3.0]}, **self.place}
+                        o.apply(mark)
+                        o.marks[0]["at"] -= 5
+                        if board_:
+                            o.board["aside"] = True
+                        seen, _ = self.painted(o, everything)
+                        self.assertTrue(limit.contains(seen) and not seen.isEmpty(), (side, board_, kind, (x, y, w, h), seen))
+                        o.style, o.limit = o.marks[0]["style"], o.marks[0]["limit"]
+                        edge = o._area(o.marks[0]["shape"], 0)
+                        self.assertTrue(limit.contains(edge.adjusted(-2, -2, 2, 2).toRect()), (side, board_, kind, edge))
+                        o.close()
+
+    def test_other_marks_and_both_monitors(self):
+        for side in ("left", "right"):
+            for whole, x in ((False, 0), (True, 1280 if side == "right" else 0)):
+                for kind, numbers in (("circle", [x + 5, 350, 60]), ("circle", [x + 1275, 350, 60]), ("ping", [x + 3, 9]),
+                                      ("cross", [x + 1276, 20, 40]), ("highlight", [x, 0, 300, 100]), ("rect", [x + 1020, 580, 260, 140]),
+                                      ("line", [x + 10, 5, x + 1270, 5])):
+                    o, monitor, everything = self.make(side, (5120, 1440) if whole else (2560, 1440), whole, True)
+                    self.draw(o, kind, numbers, "a label")
+                    seen, _ = self.painted(o, everything)
+                    self.assertTrue(monitor.contains(seen) and not seen.isEmpty(), (side, whole, kind, numbers, seen))
+        o, _, everything = self.make("left", (5120, 1440), True, True)
+        self.draw(o, "arrow", [500, 350, 2000, 350])
+        seen, _ = self.painted(o, everything)
+        self.assertTrue(seen.left() < 510 and seen.right() > 1950, seen)           # from one monitor to the other, as asked
 
 
 if __name__ == "__main__":

@@ -152,7 +152,8 @@ def on_desktop(mark, k):
     width, whether that is one monitor or several side by side."""
     (ox, oy), (sw, sh), (fw, fh) = mark["origin"], mark["size"], mark["frame"]
     kx, ky = sw * k / fw, sh * k / fh
-    to = {"x": lambda n: (ox + n * sw / fw) * k, "y": lambda n: (oy + n * sh / fh) * k, "r": lambda n: n * kx, "n": lambda n: n}
+    to = {"x": lambda n: (ox + n * sw / fw) * k, "y": lambda n: (oy + n * sh / fh) * k, "r": lambda n: n * kx, "n": lambda n: n,
+          "w": lambda n: n * kx, "h": lambda n: n * ky}         # a size, unlike a place, does not depend on where the monitor is
     axes = actions.DRAW[mark["kind"]][0].rstrip("+") * 16
     return [to[a](n) for n, a in zip(mark["numbers"], axes)]
 
@@ -294,17 +295,47 @@ class Overlay(QtCore.QObject):
             self.marks = []                 # what is shared changed: the old marks would land in the wrong place
         self.region, self.screens = region, [QtCore.QRectF(g) for g in screens]
         if mark["kind"] == "board":
-            x, y, w, h = on_desktop({**mark, "kind": "rect", "numbers": mark["rect"]}, k)
+            rect = QtCore.QRectF(*on_desktop({**mark, "kind": "rect", "numbers": mark["rect"]}, k))
+            rect = rect.intersected(self._limit(rect, mark, k))
             self.marks, self.leaving = [], None         # a new board is a clean one
-            self.board = {"rect": QtCore.QRectF(x, y, w, h), "name": mark["name"], "glass": mark["glass"], "aside": False}
+            self.board = {"rect": rect, "name": mark["name"], "glass": mark["glass"], "aside": False}
         else:
             style = {"ink": "amber", "brush": "solid", "width": "", **(mark.get("style") or {})}
-            self.marks.append({"kind": mark["kind"], "shape": on_desktop(mark, k), "label": mark["label"], "style": style,
+            shape = on_desktop(mark, k)
+            self.marks.append({"kind": mark["kind"], "shape": shape, "limit": self._limit(self._extent(mark["kind"], shape), mark, k), "label": mark["label"], "style": style,
                                "at": time.monotonic(), "keep": bool(self.board)})     # what is on the board stays
             self.leaving = None
         if self.board and self.board["aside"]:
             self.board["aside"] = False     # drawing on it brings it back
         self._show()
+
+    @staticmethod
+    def _extent(kind, shape):
+        """The area that the numbers of a mark span."""
+        axes = actions.DRAW[kind][0]
+        if axes == "xywh":
+            return QtCore.QRectF(*shape)
+        points = list(zip(shape[::2], shape[1::2])) if axes in ("xyxy", "xy+") else [shape[:2]]
+        xs, ys = [x for x, _ in points], [y for _, y in points]
+        return QtCore.QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+    def _limit(self, extent, mark, k):
+        """Where a mark has to stay: the monitor it lies on, else those that the screenshot shows; and on the board, if it begins there."""
+        (ox, oy), (sw, sh), (fw, _) = mark["origin"], mark["size"], mark["frame"]
+        slack = sw * k / fw + 1             # a screenshot's pixel can be several of the screen's
+        within = lambda g, room: g.left() - room <= extent.left() and extent.right() <= g.right() + room and \
+            g.top() - room <= extent.top() and extent.bottom() <= g.bottom() + room         # contains() is never true of a line
+        shown = [g for g in self.screens if g.intersects(self.region)]
+        view = QtCore.QRectF(ox * k, oy * k, sw * k, sh * k).adjusted(slack, slack, -slack, -slack)
+        on = next(([g] for room in (0, slack) for g in shown if within(g, room)), None) or [g for g in shown if g.intersects(view)]
+        limit = QtCore.QRectF()
+        for g in on:
+            limit = limit.united(g)
+        limit = limit.intersected(self.region) if on else self.region
+        board = self.board and mark["kind"] != "board" and self.board["rect"]
+        if board and board.adjusted(-slack, -slack, slack, slack).contains(extent.topLeft()) and board.intersects(limit):
+            limit = limit.intersected(board)
+        return limit
 
     def _show(self):
         screens = [QtCore.QRectF(g) for g in self.screens]
@@ -403,9 +434,13 @@ class Overlay(QtCore.QObject):
         lit = [m for m in self.marks if m["kind"] == "spotlight"]
         if lit:                             # one dark layer with a hole for each: spotlights never darken each other
             dark = QtGui.QPainterPath()
-            dark.addRect(self.region)
+            for m in lit:
+                around = QtGui.QPainterPath()
+                around.addRect(m["limit"])
+                dark = dark.united(around)
             for m in lit:
                 hole = QtGui.QPainterPath()
+                self.style, self.limit, self.ink = m["style"], m["limit"], QtGui.QColor("black")
                 hole.addRoundedRect(self._area(m["shape"], 8), 12, 12)
                 dark = dark.subtracted(hole)
             p.setOpacity(max(self.opacity(m, now) for m in lit))
@@ -422,11 +457,14 @@ class Overlay(QtCore.QObject):
                 continue
             p.setOpacity(alpha)
             self.ink = QtGui.QColor(self.INKS.get(m["style"]["ink"], self.INKS["amber"]))
-            self.style, self.text = m["style"], m["label"]
+            self.style, self.text, self.limit = m["style"], m["label"], m["limit"]
             grow = 1 + 0.35 * (1 - min(1.0, (now - m["at"]) / self.GROW)) ** 2      # comes in a little larger, then settles
+            p.save()
+            p.setClipRect(self.limit)       # nothing reaches onto the monitor or the windows beside it
             box = getattr(self, "_" + m["kind"])(p, m["shape"], grow, now - m["at"])
             if m["label"] and m["kind"] not in ("write", "box", "plot"):     # those show their text themselves
                 self._tag(p, m["label"], box, m["kind"], m["shape"])
+            p.restore()
 
     def _bounds(self, point):
         """The monitor a label at point belongs on, so that it is never cut in two at the edge between monitors."""
@@ -484,9 +522,14 @@ class Overlay(QtCore.QObject):
         self._stroke(p, lambda: p.drawEllipse(QtCore.QPointF(x, y), r, r))
         return QtCore.QRectF(x - r, y - r, 2 * r, 2 * r)
 
-    def _area(self, shape, pad):
+    def _area(self, shape, pad, below=0):
+        """The rectangle of a shape with a size, pad larger on each side, cut so that all four of its edges can be seen. below: what else
+        needs room under it."""
         x, y, w, h = shape
-        return QtCore.QRectF(x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+        rect = QtCore.QRectF(x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+        edge = max(pen.widthF() for pen in self._pens(False)) / 2
+        seen = rect.intersected(self.limit.adjusted(edge, edge, -edge, -edge - below))
+        return seen if seen.width() > 1 and seen.height() > 1 else rect
 
     def _highlight(self, p, shape, grow, age):
         rect = self._area(shape, 4 + 10 * (grow - 1))
@@ -648,7 +691,7 @@ class Overlay(QtCore.QObject):
 
     def _plot(self, p, shape, grow, age):
         """Axes, the curve of the formula over its range of x, and the formula itself in the corner."""
-        rect = self._area(shape, 0)
+        rect = self._area(shape, 0, 24)     # the ends of the axis are named below it
         low, high = self.style.get("range", (-10.0, 10.0))
         points, (bottom, top) = samples(curve(self.text), low, high)
         to = lambda x, y: QtCore.QPointF(rect.left() + (x - low) / (high - low) * rect.width(),
@@ -696,6 +739,7 @@ class Overlay(QtCore.QObject):
         """The label in a dark pill: on its point, behind the tail of an arrow, beside a number, or under (else over) the rest."""
         size = QtGui.QFontMetricsF(self.font).size(0, text) + QtCore.QSizeF(28, 14)
         edge = self._bounds(near.center())
+        edge = edge.intersected(self.limit) if edge.intersects(self.limit) else edge
         x, y = near.center().x() - size.width() / 2, near.center().y() - size.height() / 2
         if kind == "arrow":                 # carry on the line backwards, so that the pill never covers it
             x1, y1, x2, y2 = shape
