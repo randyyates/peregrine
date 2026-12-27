@@ -1,6 +1,7 @@
 """Pasting on Linux: the text goes in through the clipboard, and what the user had there comes back afterwards."""
 import threading, time, unittest
 from peregrine.backends.linux.clipboard import Paster
+from peregrine.backends.linux.still import Watcher
 try:
     from peregrine.backends.linux import desktop
 except (ImportError, ValueError):           # not Linux, or without its libraries
@@ -120,6 +121,7 @@ class DesktopTest(unittest.TestCase):
         self.desk = desk = desktop.Desktop.__new__(desktop.Desktop)
         desk.paster = Paster(board.get, board.set, 60)
         desk.sink = desk.session = None
+        desk.still = Watcher(lambda: None, lambda: None, lambda: ((0, 0), (0, 0)))         # no screen
         desk._chord = lambda codes: self.chords.append((codes, board.text))
         self.addCleanup(desk.paster.finish)
 

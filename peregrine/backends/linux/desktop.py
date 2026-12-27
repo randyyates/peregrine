@@ -10,6 +10,7 @@ from . import keys, system
 from .audio import CLEAN
 from .nested import Nested
 from .clipboard import Paster
+from .still import Watcher
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
 TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")         # with "-own" for a desktop of its own
@@ -82,10 +83,11 @@ class Desktop:
         self._frames()
         self.rect = (0, 0, 0, 0)            # the view: what the screenshots show, on the desktop
         self.made, self.made_lock = None, threading.Lock()     # the last screenshot made: (what it was made of, JPEG)
+        self.still = Watcher(lambda: self.newest(check=False), self.front, lambda: (self.origin, self.size))
         self.holds, self.hold_lock = {}, threading.Lock()      # what: (cookie, why)
         self.paster = Paster(lambda: self._call(*KLIPPER, "getClipboardContents")[0],
                              lambda text: self._call(*KLIPPER, "setClipboardContents", V("(s)", (text,))))
-        self.move_lock, self.script_lock, self.scripts = threading.Lock(), threading.Lock(), {}
+        self.move_lock, self.script_lock, self.scripts = threading.Lock(), threading.RLock(), {}
         if not self._claim(self.bus):
             raise RuntimeError("Peregrine is already running")
 
@@ -517,13 +519,32 @@ class Desktop:
                 "stream": (tuple(self.origin), tuple(self.size))}
 
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
-        """Wait until the screen stops changing, but never long."""
-        begin = time.monotonic()
-        while not cancelled():
-            now = time.monotonic()
-            if now - begin >= most or (now - begin >= start and now - self.frame_at >= still):
-                return
-            time.sleep(0.01)
+        """Wait until the window in use stops changing, but never long."""
+        self.still.settle(cancelled, start, still, most)
+
+    def front(self):
+        """The window in use, with its menus, for Watcher: its id, title and place, and what does not count there:
+        Peregrine's own signs and the pointer."""
+        js = """const w=workspace.activeWindow, box=g=>[g.x,g.y,g.width,g.height], at=workspace.cursorPos, menus=[];
+            const own=[[at.x-32,at.y-64,144,160]];     // the pointer: KWin lets an icon bounce there while an app starts
+            const seen=workspace.stackingOrder.filter(o=>!o.minimized&&o!==w);
+            for(const o of seen){if(/peregrine/i.test(o.resourceClass))own.push(box(o.frameGeometry));
+              else if(o.popupWindow&&!o.tooltip)menus.push(box(o.frameGeometry))}
+            reply(JSON.stringify([w&&!w.desktopWindow?[String(w.internalId),w.caption,box(w.frameGeometry)]:null,menus,own]));"""
+        try:
+            found = self._kwin(js, 0.3)
+        except GLib.Error:                  # KWin starts anew, or its own desktop has ended
+            found = None
+        if not found:
+            return None
+        window, menus, covers = json.loads(found)
+        if window:
+            boxes = [window[2], *menus]
+            x, y = min(b[0] for b in boxes), min(b[1] for b in boxes)
+            rect = x, y, max(b[0] + b[2] for b in boxes) - x, max(b[1] + b[3] for b in boxes) - y
+        else:
+            window, rect = ("", ""), (*self.origin, *self.size)
+        return {"id": window[0], "title": window[1], "rect": rect, "covers": covers}
 
     def close(self):
         self.paster.finish()
@@ -573,6 +594,8 @@ class Desktop:
                 self._key(c, False)
 
     def run(self, verb, args, cancelled):
+        if verb not in ("wait", "move"):
+            self.still.mark()
         if verb == "press":
             names = actions.chord(args[0])
             if {"ctrl", "v"} <= set(names) or {"shift", "insert"} <= set(names):
@@ -583,9 +606,7 @@ class Desktop:
         elif verb == "open":
             self.open(args[0])
         elif verb == "wait":
-            end = time.monotonic() + min(args[0], 3000) / 1000
-            while time.monotonic() < end and not cancelled():
-                time.sleep(0.02)
+            self.still.wait(min(args[0], 3000) / 1000, cancelled)
         elif verb == "wheel":
             self._notify("PointerAxisDiscrete", "ui", 0, args[0])
         elif verb == "scroll":
@@ -645,6 +666,7 @@ class Desktop:
                 "(ids.includes(String(w.desktopFileName).toLowerCase())||ids.includes(String(w.resourceClass).toLowerCase()));"
         found = self._kwin(match + "const w=workspace.stackingOrder.filter(hit).pop();"
                            "if(w){w.minimized=false;workspace.activeWindow=w} reply(w?'yes':'no');")
+        self.still.opened = "there" if found == "yes" else "new"
         if found != "yes":
             # Focus the new window even if KWin would hold it back.
             name_ = self._load(match + "workspace.windowAdded.connect(w=>{if(hit(w))workspace.activeWindow=w});")
@@ -680,7 +702,7 @@ class Desktop:
     # KWin numbers a script by how many are loaded, so once an earlier one is unloaded, a new one can get the number of
     # one that still runs, and is then never run itself. Until 0.13.0 a question to KWin got no answer then, for a second.
     # Now a script that would share a number is loaded once more, which gives it the next number.
-    script_lock, scripts = threading.Lock(), {}         # scripts: {name: number} of ours that are loaded
+    script_lock, scripts = threading.RLock(), {}        # scripts: {name: number} of ours that are loaded
 
     def _load(self, js, bus=None):
         bus, spare = bus or self.at, []
@@ -706,12 +728,13 @@ class Desktop:
 
     def _unload(self, name, bus=None):
         bus = bus or self.at
-        self.scripts.pop(name, None)
-        try:
-            self._call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", V("(s)", (name,)), bus=bus)
-        except GLib.Error:
-            if bus is self.bus:
-                raise                       # else its own desktop has ended, and the script with it
+        with self.script_lock:              # one loaded meanwhile could get its number, and would go with it
+            self.scripts.pop(name, None)
+            try:
+                self._call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", V("(s)", (name,)), bus=bus)
+            except GLib.Error:
+                if bus is self.bus:
+                    raise                   # else its own desktop has ended, and the script with it
 
     def _kwin(self, js, timeout=1.0, bus=None):
         """Run a KWin script and return what it passes to reply(). bus: the user's KWin, instead of the one worked on."""

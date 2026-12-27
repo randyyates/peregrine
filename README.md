@@ -26,6 +26,8 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - **Do simple things at once:** "scroll down", "new tab" or "open Firefox" never go to a model.
 - **Hold a conversation:** it waits through short pauses, talks on through murmurs such as "mm-hm", falls silent when you cut
   in, and then picks up at the word where it stopped.
+- **Go on at once:** between steps it watches the window it works in, and continues as soon as that has come to rest. What moves on
+  the other monitor does not hold it up. (On a Mac it still goes by the whole screen, and waits for fixed times.)
 - **See clearly:** each screenshot shows the monitor you are using, at its real size with the newer Claude models. To read small
   text such as a terminal's tab names, it looks at that part alone, enlarged, and can click on what it sees there.
 - **Watch movement:** asked to ("watch how he walks"), it records up to 10 seconds of the screen, ten pictures a second, and

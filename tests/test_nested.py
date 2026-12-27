@@ -93,7 +93,7 @@ class FilesTest(unittest.TestCase):
 class WhereTest(unittest.TestCase):
     def setUp(self):
         d = self.d = desktop.Desktop.__new__(desktop.Desktop)
-        d.move_lock, d.script_lock, d.scripts, d.watching, d.session, d.sink = threading.Lock(), threading.Lock(), {}, None, None, None
+        d.move_lock, d.script_lock, d.scripts, d.watching, d.session, d.sink = threading.Lock(), threading.RLock(), {}, None, None, None
         d.bus, d.size, d.origin, d.rect, d.frame_size = "user", (2560, 1440), (0, 0), (100, 0, 1000, 1000), (500, 500)
         d.close = lambda: None
 

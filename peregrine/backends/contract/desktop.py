@@ -56,10 +56,12 @@ class Desktop:
         Raises ValueError if the area is not a part of the view."""
 
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
-        """Wait until the screen stops changing, but never longer than most seconds."""
+        """Wait until the window in use stops changing, but never longer than most seconds. A system that cannot tell windows apart goes by
+        the whole screen."""
 
     def run(self, verb, args, cancelled):
-        """Carry out press, type, open, wait, wheel, scroll, move, click or drag. Coordinates are screenshot
+        """Carry out press, type, open, wait, wheel, scroll, move, click or drag. wait takes the most milliseconds, and ends as soon as the last
+        action shows in the window in use and that is at rest; a system that cannot tell takes all of them. Coordinates are screenshot
         pixels; press takes key names joined by "+". Raises ValueError for a place outside the screen."""
 
     def find_app(self, name):
