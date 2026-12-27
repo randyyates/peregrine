@@ -352,6 +352,12 @@ deletes those folders.
 What differs from one system to the next (the screen, mouse and keyboard, windows, sound, the keyring) is in
 `peregrine/backends/`, one folder per system: `linux` and `mac`. `backends/contract/` says what every backend
 must offer, and `tests/test_contract.py` holds each one to it. The other tests use `backends/fake`, so they run anywhere.
+
+A test must not depend on one environment unless it is marked as specific to it. If it needs a certain system, a library that
+only one system has, or a certain version of either, mark it with the reason, so that it is skipped everywhere else:
+
+    @unittest.skipUnless(backends.detect() == "linux", "needs the Linux backend")
+
 To try this system's backend on the real desktop (it types into a window of its own and shows a notification), quit
 Peregrine and run `PEREGRINE_LIVE=1 /usr/bin/python3 -m unittest tests.test_live tests.test_contract`.
 
