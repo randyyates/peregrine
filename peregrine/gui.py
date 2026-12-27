@@ -803,8 +803,10 @@ class Chat(QtWidgets.QScrollArea):
     def _top(self):
         """The first message in view, and how far below the top it begins: 0 or less, unless there is a gap."""
         value = self.verticalScrollBar().value()
-        first = bisect.bisect_right(self.items, value, key=lambda label: label.y()) - 1
-        return (self.items[max(0, first)], self.items[max(0, first)].y() - value) if self.items else None
+        first = max(0, bisect.bisect_right(self.items, value, key=lambda label: label.y()) - 1)
+        if first + 1 < len(self.items) and self.items[first].y() + self.items[first].height() <= value:
+            first += 1                      # the view begins in the gap below that one
+        return (self.items[first], self.items[first].y() - value) if self.items else None
 
     def _place(self, *_):
         """The heights have changed: stay at the end, or at the message the user reads."""
