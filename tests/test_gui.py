@@ -1,4 +1,5 @@
 import os, unittest
+from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtGui, QtWidgets
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
@@ -297,6 +298,25 @@ class StartingTest(unittest.TestCase):
         self.assertEqual(changed, ["effort=high"])
         w.set_option("effort", "max")                               # changed elsewhere: shown, not saved again
         self.assertEqual((w.effort.currentData(), changed), ("max", ["effort=high"]))
+
+    def test_where_it_works(self):
+        changed = []
+        w = self.window(changed)
+        self.assertEqual((w.where.currentData(), w.where.count()), ("", 1))     # one monitor here: no other choice
+        w.set_option("desktop", "DP-3")
+        self.assertEqual((w.where.currentData(), w.where.count(), changed), ("DP-3", 2, []))
+        w.where.activated.emit(0)
+        self.assertEqual(changed, ["desktop="])
+        w.set_option("desktop", "")
+        self.assertEqual(w.where.currentData(), "")
+
+    def test_a_monitor_can_be_picked_when_there_are_two(self):
+        class Screen:
+            def __init__(self, name):
+                self.name = lambda: name
+        with mock.patch.object(QtWidgets.QApplication, "screens", lambda *_: [Screen("DP-2"), Screen("DP-3")]):
+            w = self.window()
+        self.assertEqual([w.where.itemData(i) for i in range(w.where.count())], ["", "DP-2", "DP-3"])
 
 
 class SplashTest(unittest.TestCase):

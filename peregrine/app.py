@@ -86,9 +86,11 @@ def parse_setting(text):
     name, _, value = text.partition("=")
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
-        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, voice_speed")
+        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, voice_speed, desktop")
     if name == "effort" and value not in keys.EFFORTS:
         raise ValueError(f"{name} is one of: {', '.join(keys.EFFORTS)}")
+    if name == "desktop":
+        return name, "" if value in ("", "shared") else value
     if kind is bool:
         if value not in ("on", "off"):
             raise ValueError(f"{name} is on or off")
@@ -102,6 +104,17 @@ def parse_setting(text):
             raise ValueError(f"{name} is between 0.5 and 2")
         return name, float(value)
     return name, value
+
+
+def own_note(monitor):
+    """What the model should know when it has a desktop of its own."""
+    return monitor and (
+        f"[You work on a desktop of your own, shown full screen on the user's monitor {monitor}, with your own mouse, keyboard, clipboard "
+        "and browser profile. The user works on their other monitor at the same time; their windows are on their desktop, out of your "
+        "view and reach. When a password, a sign-in or an authorization prompt comes up, ask the user aloud to move their mouse to the "
+        f"{monitor} monitor and type it in there themselves, then watch until it is done. A prompt for the administrator's password "
+        "opens on the user's own desktop: ask them to answer it there. An app that allows only one copy of itself and is already open "
+        "on the user's desktop opens its window there: tell the user when that happens.]\n")
 
 
 # ---- the terminal side ----
@@ -361,7 +374,7 @@ def serve(a):
     history = History(conf["history"])
     personality, apps, rules = Personality(history), Apps(history), Rules(history)
     lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
-    planner.Planner.note = staticmethod(lambda: personality.note() + apps.note() + lessons.note() + history.note())
+    planner.Planner.note = staticmethod(lambda: own_note(conf["desktop"]) + personality.note() + apps.note() + lessons.note() + history.note())
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
 
     def show(state, text):
@@ -491,6 +504,8 @@ def serve(a):
             name, value = parse_setting(text)
         except ValueError as e:
             return show("error", str(e))
+        if name == "desktop":
+            return move(value)
         conf.update(keys.save(**{name: value}))
         if name == "history":
             history.on = value
@@ -510,6 +525,30 @@ def serve(a):
         if name == "effort" and change_model(conf["model"], value):
             show("idle", f"Reasoning effort: {value}")
         bridge.setting.emit(name, value)
+
+    def move(monitor):
+        """Work on a desktop of its own on that monitor, or on the user's ("")."""
+        old = conf["desktop"]
+        if monitor == old:
+            return
+        agent.stop("")
+        show("acting", f"Setting up my own desktop on {monitor}" if monitor else "Closing my own desktop")
+        try:
+            desktop.move_to(monitor)
+        except Exception as e:
+            show("error", str(e))
+            try:
+                desktop.move_to(old)
+            except Exception as e:
+                print(f"not back on the desktop before: {e}", flush=True)
+            monitor = old
+        else:
+            conf.update(keys.save(desktop=monitor))
+            agent.missed.append(own_note(monitor).strip() or "[You work on the user's own desktop again, and share its mouse and keyboard.]")
+            show("idle", f"I now work on my own desktop, on {monitor}" if monitor else "I now work on your desktop")
+        bridge.setting.emit("desktop", monitor)
+        if st["on"]:
+            connect()
 
     def clear_history():
         agent.stop("")
@@ -881,7 +920,12 @@ def serve(a):
 
     desktop = desk.Desktop({"Ask": later(typed), "Toggle": later(toggle), "Use": later(use), "Set": later(setting),
                        "Stop": later(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": later(clear_history),
-                       "Quit": lambda: st.update(quit=True), "takeover": later(lambda: agent.takeover())})
+                       "Quit": lambda: st.update(quit=True), "takeover": later(lambda: agent.takeover()), "notice": lambda text: show("say", text)})
+    if conf["desktop"]:
+        try:
+            meanwhile(lambda: desktop.move_to(conf["desktop"]))
+        except Exception as e:              # tried again when it is needed
+            st["problem"] = str(e)
     try:                                    # without a model of the user's own: the Opus with the highest version
         newest = planner.newest_opus(meanwhile(lambda: planner.available([])[0]))
         if newest:
@@ -896,7 +940,7 @@ def serve(a):
         st["problem"] = f"{e}. Using claude:sonnet"
     agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
-                  screens=lambda: overlay.named, lessons=lessons, setting=setting)
+                  screens=lambda: desktop.monitors() or overlay.named, lessons=lessons, setting=setting)
     agent.lost = lost
     reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
@@ -1015,6 +1059,12 @@ def serve(a):
     app.exec()
     desktop.watch_pointer(False)
     desktop.close()
+    if conf["desktop"]:
+        try:
+            desktop.move_to("")
+        except Exception as e:              # for example, a document there is not saved
+            print(e, flush=True)
+            desktop.notify(str(e))
     agent.planner.close()
     for p in list(schedule.RUNNING):
         schedule.stop(p)

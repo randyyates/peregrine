@@ -5,6 +5,7 @@ from subprocess import DEVNULL, Popen
 from . import coreaudio, link, system
 
 ERRORS = (OSError,)
+OWN_DESKTOP = False                         # not yet: see the contract
 AWAKE = {"sleep": "-i", "lock": "-d"}       # what caffeinate keeps off: idle sleep; the screen going dark, and so locking
 SCRIPT = ("on run argv", "display notification (item 2 of argv) with title (item 1 of argv)", "end run")
 
@@ -24,6 +25,17 @@ class Desktop:
         self.input = input.Input(self.screen.place)
         self.holds, self.hold_lock = {}, threading.Lock()               # what: the caffeinate that holds it off
         self.watching = None                # an Event that ends the watch on the pointer
+
+    # ---- where it works ----
+    def move_to(self, monitor):
+        if monitor:
+            raise RuntimeError("Peregrine cannot have a desktop of its own on this system yet")
+
+    def monitors(self):
+        return []
+
+    def shown(self):
+        return self.place()
 
     # ---- the screen ----
     blind = ""                              # the Mac's screen reopens its stream by itself: see screen.Screen

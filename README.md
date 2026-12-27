@@ -152,6 +152,7 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" next to the model in the window): how much the model thinks before it acts. Higher is slower and uses more of your plan. It is for what you ask; side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
+| `desktop` | `shared`, or the name of a monitor such as `DP-3` ("Where Peregrine works" in the window): see below | `shared` |
 
 Change the shortcut in KDE's System Settings. Peregrine follows the default microphone.
 
@@ -222,6 +223,25 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
   they come as a notification. If something is waiting for your approval, the microphone opens for your answer. What a task says
   on the way is shown in the window but not spoken. A background run may take up to 30 minutes, a script 10.
 - Tasks are kept in `~/.local/state/peregrine/schedule.json`. "Clear history…" leaves them in place.
+
+## A desktop of its own
+Normally Peregrine works on your desktop, with your mouse and keyboard. With two monitors you can give it a desktop of its own
+instead (Linux only): on the settings page, under **Where Peregrine works**, pick the monitor. A second KDE Plasma session then fills that
+monitor. Peregrine has its own mouse, keyboard and clipboard there, and you keep yours on the other. It still hears you, speaks
+and shows its window on your desktop.
+
+- **The first time,** KDE asks there whether Peregrine may see and control that desktop. Move your mouse onto the monitor and
+  approve it. KDE remembers it.
+- **Passwords:** Peregrine calls you. Move your mouse onto its monitor, click the field and type it in yourself. While it acts,
+  moving your mouse there stops it, as on a shared desktop. Requests for the administrator's password are meant to open on your own desktop.
+- **Browsers** have profiles of their own there: sign in once. Its password wallet is its own too, so yours stays closed to it.
+- **An app that allows one copy,** such as Slack or VS Code, opens its window on your desktop if it is already open there.
+- **What you copy** on one desktop cannot be pasted on the other. Peregrine's drawings and board show on its monitor, but are not in
+  the pictures it sees.
+- **Going back,** or quitting Peregrine, asks the windows there to close. If one has something unsaved, that desktop stays open.
+- If your only mouse is unplugged, KWin can end that desktop, with what was not saved in it. Peregrine starts a new one when it needs it.
+
+Its files are in `~/.local/share/peregrine/desktop`. Other settings and files of your apps are the same on both desktops.
 
 ## Privacy
 - **Sound stays on your computer.** Speech is recognised and spoken there.

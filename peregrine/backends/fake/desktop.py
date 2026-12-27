@@ -3,6 +3,7 @@ import queue, threading, time
 from .system import SHORTCUTS
 
 ERRORS = (ConnectionError,)
+OWN_DESKTOP = True
 current = [None]                            # the Desktop that claimed to be the running Peregrine
 followers = []                              # a queue for each Link.follow going on
 followed = threading.Event()                # set once a follower listens: tests wait for it
@@ -20,6 +21,7 @@ class Desktop:
     shortcuts = SHORTCUTS
     jpeg = b"x"
     blind = ""
+    monitor = ""
     frame_size = (1536, 864)
     frame_at = 0.0
     connected = False
@@ -43,6 +45,20 @@ class Desktop:
     def place(self):
         return {"origin": self.rect[:2], "size": self.rect[2:], "frame": self.frame_size,
                 "stream": (self.shared[:2], self.shared[2:])}
+
+    def move_to(self, monitor):
+        if monitor == "gone":
+            raise RuntimeError("the monitor gone is not connected")
+        self.close()
+        self.monitor = monitor
+
+    def monitors(self):
+        return [(self.monitor, *self.shared)] if self.monitor else []
+
+    def shown(self):
+        x, y = (2560, 0) if self.monitor else (0, 0)
+        place = self.place()
+        return {**place, "origin": (place["origin"][0] + x, place["origin"][1] + y), "stream": ((x, y), self.shared[2:])}
 
     def view(self, rect, frame):
         x, y, w, h = self.shared

@@ -992,6 +992,16 @@ class Window(QtWidgets.QWidget):
         model.addWidget(self.model, 1)
         model.addWidget(QtWidgets.QLabel("Effort:"))
         model.addWidget(self.effort)
+        self.where = QtWidgets.QComboBox(accessibleName="Where Peregrine works")
+        self.where.setToolTip("On a desktop of its own Peregrine has its own mouse and keyboard, full screen on the monitor you pick, while "
+                              "you go on with yours on the other. For a password there, move your mouse onto that monitor and type it in")
+        self.where.addItem("Your desktop, sharing mouse and keyboard (default)", "")
+        names = [s.name() for s in QtWidgets.QApplication.screens()]
+        if backends.load("desktop").OWN_DESKTOP and len(names) > 1:
+            for name in names:
+                self.where.addItem(f"A desktop of its own, on monitor {name}", name)
+        self._place(conf["desktop"])
+        self.where.activated.connect(lambda i: setting(f"desktop={self.where.itemData(i)}"))
         self.forget = QtWidgets.QPushButton("Clear history…")
         self.forget.clicked.connect(lambda: self.sure() and clear())
         self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
@@ -1013,6 +1023,7 @@ class Window(QtWidgets.QWidget):
                           "What it heard in the last ten minutes goes to the model with what you then ask, and is not saved", False),
                     line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait)]),
                 ("Model", [model]),
+                ("Where Peregrine works", [self.where]),
                 ("Privacy and screen", [
                     line(check("history", "Save history", "Conversations are kept on this computer. What Peregrine recalls goes to the "
                                "model you chose"), self.forget),
@@ -1119,12 +1130,19 @@ class Window(QtWidgets.QWidget):
             self.options[name].setChecked(value)
         if name == "effort":
             self.effort.setCurrentIndex(self.effort.findData(value))
+        if name == "desktop":
+            self._place(value)
         if name == "voice_name":
             self.voices.show_chosen(value)
         if name == "wait" and self.wait.value() != value:
             self.wait.blockSignals(True)    # set elsewhere: do not save it again
             self.wait.setValue(value)
             self.wait.blockSignals(False)
+
+    def _place(self, monitor):
+        if self.where.findData(monitor) < 0:        # that monitor is not connected now
+            self.where.addItem(f"A desktop of its own, on monitor {monitor}", monitor)
+        self.where.setCurrentIndex(self.where.findData(monitor))
 
     def bring_up(self):
         self.showNormal()

@@ -150,7 +150,7 @@ class Agent:
         if verb == "clear":
             self.marked = None
             return self.draw({"kind": "clear"})
-        place = self.desktop.place()
+        place = self.desktop.shown()
         if job is not self.marked and not self.board:
             self.draw({"kind": "clear"})
         self.marked = job
@@ -199,7 +199,7 @@ class Agent:
             place = self.desktop.place()
             rect, name = board.area(where, self.screens(), place, window)
         self.board = {"name": name, "rect": rect, "glass": glass, "aside": False, "view": view}
-        self.draw({"kind": "board", "rect": rect, "name": name, "glass": glass, **place})
+        self.draw({"kind": "board", "rect": rect, "name": name, "glass": glass, **self.desktop.shown()})
         return f"The board is up over {name}, at {rect[0]} {rect[1]} {rect[2]} {rect[3]} (X Y W H) in the screenshot" + \
             (", see-through over what is there" if glass else "") + ". Write and draw inside it: what you put there stays " \
             "until you clear it or close the board."

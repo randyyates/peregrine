@@ -1,6 +1,7 @@
 """The desktop part: the screen, input, apps and windows, and the link to the peregrine command."""
 
 ERRORS: tuple = ()                          # what a failed call to the link or the keyring raises on this system
+OWN_DESKTOP: bool = False                   # whether Desktop.move_to can give Peregrine a desktop of its own
 
 
 class Desktop:
@@ -14,7 +15,8 @@ class Desktop:
     connected: bool                         # connect() has succeeded and close() has not been called since
 
     def __init__(self, handlers):
-        """handlers: a function for each of contract.LINK_METHODS (the first three take one text), and "takeover".
+        """handlers: a function for each of contract.LINK_METHODS (the first three take one text), and "takeover"; perhaps
+        "notice", which takes a text to tell the user.
         Claims to be the only Peregrine: raises RuntimeError("Peregrine is already running") if another is."""
 
     def connect(self):
@@ -24,6 +26,17 @@ class Desktop:
     def place(self):
         """{"origin": (x, y), "size": (w, h), "frame": (w, h), "stream": ((x, y), (w, h))}: the view's position and size
         on the desktop in the units the screen is shared in, the screenshots' size, and all that is shared."""
+
+    def move_to(self, monitor):
+        """Work on a desktop of its own, shown full screen on the user's monitor of this name, with its own mouse, keyboard
+        focus and clipboard; "" for the user's desktop, as at first. Takes seconds. Lets go of the screen and input, as
+        close() does. Raises RuntimeError, in words for the user, if it cannot, or if a window there did not close."""
+
+    def monitors(self):
+        """The monitors of its own desktop as (name, x, y, w, h) in the units of place(), or [] on the user's desktop."""
+
+    def shown(self):
+        """As place(), but where that is on the user's desktop: there marks are drawn."""
 
     def view(self, rect, frame):
         """Show rect (x, y, w, h), in the units of place(), in the screenshots from now on, at frame (w, h) pixels; rect

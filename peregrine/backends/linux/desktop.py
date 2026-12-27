@@ -6,10 +6,12 @@ gi.require_version("GstVideo", "1.0")
 from gi.repository import Gio, GLib, Gst, GstVideo
 from ... import actions, sight
 from . import keys, system
+from .nested import Nested
 from .clipboard import Paster
 
 PORTAL, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
-TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")
+TOKEN_FILE = os.path.expanduser("~/.local/state/peregrine/portal-token")         # with "-own" for a desktop of its own
+WORK = (PORTAL, "org.kde.KWin", "org.kde.klipper")      # what belongs to the desktop worked on, not always the user's
 FPS, IDLE = 10, 1                           # frames a second kept from the screen while pictures are wanted, and otherwise
 WANTED = 5.0                                # seconds after the last picture asked for that FPS goes on
 STALE = 2.0                                 # without a frame for this long, a screenshot first checks that the screen still sends
@@ -32,6 +34,7 @@ BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
 META_SPACE = 0x10000000 | 0x20
 V = GLib.Variant
 ERRORS = (GLib.Error,)
+OWN_DESKTOP = True                          # see Desktop.move_to
 
 
 class Frame:
@@ -63,6 +66,8 @@ def parent(pid):
 class Desktop:
     shortcuts = system.SHORTCUTS
     blind = ""                              # see _again
+    monitor, own, far = "", None, None      # the monitor its own desktop is on, that desktop, and its bus
+    spot = None                             # that monitor on the user's desktop: (name, x, y, w, h)
 
     def __init__(self, handlers):
         """handlers: {"Ask": fn(text), "Toggle": fn(), "Stop": fn(), "Quit": fn(), "takeover": fn()}"""
@@ -77,15 +82,25 @@ class Desktop:
         self.holds, self.hold_lock = {}, threading.Lock()      # what: (cookie, why)
         self.paster = Paster(lambda: self._call(*KLIPPER, "getClipboardContents")[0],
                              lambda text: self._call(*KLIPPER, "setClipboardContents", V("(s)", (text,))))
-        info = Gio.DBusNodeInfo.new_for_xml(SERVICE).interfaces[0]
-        self.bus.register_object(OBJ, info, self._method, None, None)
-        got = self._call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
-                         V("(su)", (BUS, 4)))[0]
-        if got != 1:
+        self.move_lock, self.script_lock, self.scripts = threading.Lock(), threading.Lock(), {}
+        if not self._claim(self.bus):
             raise RuntimeError("Peregrine is already running")
 
-    def _call(self, dest, path, iface, method, args=None, timeout=5000):
-        return self.bus.call_sync(dest, path, iface, method, args, None, 0, timeout, None).unpack()
+    def _claim(self, bus):
+        """Offer the peregrine command's service on a bus. KWin's scripts answer to it too."""
+        info = Gio.DBusNodeInfo.new_for_xml(SERVICE).interfaces[0]
+        bus.register_object(OBJ, info, self._method, None, None)
+        return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+                             V("(su)", (BUS, 4)), None, 0, 5000, None).unpack()[0] == 1
+
+    @property
+    def at(self):
+        """The bus of the desktop worked on."""
+        return self.far or self.bus
+
+    def _call(self, dest, path, iface, method, args=None, timeout=5000, bus=None):
+        bus = bus or (self.at if dest in WORK else self.bus)
+        return bus.call_sync(dest, path, iface, method, args, None, 0, timeout, None).unpack()
 
     def _method(self, _c, _s, _p, _i, name, params, invocation):
         args = params.unpack()
@@ -106,20 +121,103 @@ class Desktop:
     def connected(self):
         return bool(self.session)
 
+    # ---- where it works: the user's desktop, or one of its own on a monitor of theirs ----
+    def move_to(self, monitor):
+        """See the contract."""
+        with self.move_lock:
+            if self.watching:
+                self.watch_pointer(False)
+            self.close()
+            if monitor:
+                self.monitor = monitor      # kept if it fails: connect() then tries again, and never takes the user's mouse
+                return self._own_up()
+            own = self.own or Nested()
+            if own.alive():
+                try:
+                    if not self.far or self.far.is_closed():
+                        self.far = self._reach(own)
+                    left = self._empty()    # its KWin asks the windows to close
+                except GLib.Error:
+                    left = []               # it does not answer any more
+                if left:
+                    if not self.monitor:
+                        self.far = None     # one left from before, while this Peregrine works on the user's desktop
+                    raise RuntimeError(f"Peregrine's own desktop stays open, as “{left[0]}” did not close. Close it there, then try again")
+                own.stop()
+            self.monitor, self.own, self.spot, self.far = "", None, None, None
+
+    def _reach(self, own):
+        bus = Gio.DBusConnection.new_for_address_sync(
+            own.address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+        bus.set_exit_on_close(False)
+        self._claim(bus)
+        return bus
+
+    def _own_up(self):
+        """Its own desktop runs, is full screen on its monitor, and can be reached."""
+        found = json.loads(self._kwin("reply(JSON.stringify(workspace.screens.map(s=>[s.name,s.geometry.x,s.geometry.y,"
+                                      "s.geometry.width,s.geometry.height])));", bus=self.bus) or "[]")
+        self.spot = next((tuple(s) for s in found if s[0] == self.monitor), None)
+        if not self.spot:
+            raise RuntimeError(f"the monitor {self.monitor}, where Peregrine's own desktop goes, is not connected")
+        own = self.own = self.own or Nested()
+        if not own.start([round(n) for n in self.spot[3:]], self._show_own):
+            self._show_own(own.pids["kwin"])
+        if not self.far or self.far.is_closed():
+            self.far = self._reach(own)
+
+    def _show_own(self, pid):
+        """Its window full screen on its monitor, on every virtual desktop, over the panel there. What the user was
+        working in keeps the keyboard."""
+        name = self._load(f"const pid={pid},name={json.dumps(self.monitor)},before=workspace.activeWindow;" + """
+            const put=w=>{if(w.pid!==pid||!w.normalWindow)return;
+              workspace.sendClientToScreen(w,workspace.screens.find(s=>s.name===name));
+              w.fullScreen=true;w.onAllDesktops=true;w.keepAbove=true;w.skipSwitcher=true;
+              if(before&&before!==w&&workspace.activeWindow===w)workspace.activeWindow=before};
+            workspace.windowList().forEach(put); workspace.windowAdded.connect(put);
+            const began=Date.now();
+            workspace.windowActivated.connect(w=>{if(w&&w.pid===pid&&before&&before!==w&&Date.now()-began<4000)workspace.activeWindow=before});""", self.bus)
+        threading.Timer(35, self._unload, (name, self.bus)).start()
+
+    def _empty(self, seconds=6):
+        """Ask every window on its own desktop to close. Returns the titles of those that did not. An answer that does
+        not come counts as a window: nothing unsaved may be lost."""
+        end = time.monotonic() + seconds
+        self._kwin("workspace.windowList().filter(w=>w.normalWindow).forEach(w=>w.closeWindow());reply('')")
+        while True:
+            found = self._kwin("reply(JSON.stringify(workspace.windowList().filter(w=>w.normalWindow||w.dialog).map(w=>w.caption)))")
+            left = ["a window"] if found is None else json.loads(found)
+            if not left or time.monotonic() > end:
+                return left
+            time.sleep(0.2)
+
+    def monitors(self):
+        return [(self.monitor, *self.origin, *self.size)] if self.monitor else []
+
+    def shown(self):
+        place = self.place()
+        if not (self.monitor and self.spot):
+            return place
+        dx, dy = self.spot[1] - self.origin[0], self.spot[2] - self.origin[1]
+        return {**place, "origin": (place["origin"][0] + dx, place["origin"][1] + dy), "stream": (self.spot[1:3], self.spot[3:])}
+
     # ---- portal session: one approval covers the screen, mouse and keyboard ----
     def _request(self, iface, method, sig, args, options, timeout=300):
         token = "w" + secrets.token_hex(6)
-        path = f"{PATH}/request/{self.bus.get_unique_name()[1:].replace('.', '_')}/{token}"
-        done, box = threading.Event(), []
-        sub = self.bus.signal_subscribe(PORTAL, "org.freedesktop.portal.Request", "Response", path, None, 0,
+        path = f"{PATH}/request/{self.at.get_unique_name()[1:].replace('.', '_')}/{token}"
+        done, box, bus = threading.Event(), [], self.at
+        sub = bus.signal_subscribe(PORTAL, "org.freedesktop.portal.Request", "Response", path, None, 0,
                                         lambda *a: (box.append(a[5].unpack()), done.set()))
         try:
             self._call(PORTAL, PATH, f"org.freedesktop.portal.{iface}", method,
-                       V(sig, (*args, {**options, "handle_token": V("s", token)})))
+                       V(sig, (*args, {**options, "handle_token": V("s", token)})), timeout=30000 if self.monitor else 5000)
+            if method == "Start" and self.monitor and not done.wait(4):
+                self.handlers.get("notice", print)(f"Please move your mouse to the {self.monitor} monitor and approve the request there, "
+                                                   "so that I can use my own desktop. KDE normally asks this only once")
             if not done.wait(timeout):
                 raise RuntimeError("the permission window was not answered")
         finally:
-            self.bus.signal_unsubscribe(sub)
+            bus.signal_unsubscribe(sub)
         code, result = box[0]
         if code:
             raise RuntimeError(f"KDE did not allow {method}: " + ("you cancelled it" if code == 1 else f"it failed (code {code})"))
@@ -127,12 +225,19 @@ class Desktop:
 
     def connect(self):
         if self.session:
-            return
+            if not self.monitor or self.own and self.own.alive():
+                return
+            self._unshare()                 # its own desktop has ended: a new one
+        if self.monitor and not (self.own and self.own.alive() and self.far and not self.far.is_closed()):
+            with self.move_lock:
+                self.far = None
+                self._own_up()
+        token_file = TOKEN_FILE + ("-own" if self.monitor else "")
         s = self._request("RemoteDesktop", "CreateSession", "(a{sv})", (),
                           {"session_handle_token": V("s", "w" + secrets.token_hex(6))})["session_handle"]
         options = {"types": V("u", 3), "persist_mode": V("u", 2)}
-        if os.path.exists(TOKEN_FILE):
-            options["restore_token"] = V("s", open(TOKEN_FILE).read())
+        if os.path.exists(token_file):
+            options["restore_token"] = V("s", open(token_file).read())
         self._request("RemoteDesktop", "SelectDevices", "(oa{sv})", (s,), options)
         self._request("ScreenCast", "SelectSources", "(oa{sv})", (s,), {
             "types": V("u", 1), "multiple": V("b", False), "cursor_mode": V("u", 2)})
@@ -140,13 +245,13 @@ class Desktop:
         if r.get("devices", 0) & 3 != 3 or not r.get("streams"):
             raise RuntimeError("Peregrine needs the screen, mouse and keyboard; not all were allowed")
         if r.get("restore_token"):
-            os.makedirs(os.path.dirname(TOKEN_FILE), exist_ok=True)
-            with open(os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            os.makedirs(os.path.dirname(token_file), exist_ok=True)
+            with open(os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 f.write(r["restore_token"])
         self.node, props = r["streams"][0]
         self.size, self.origin = props["size"], props.get("position", (0, 0))
         self.rect, self.frame_size = (*self.origin, *self.size), sight.fit(*self.size, sight.OTHER[0])
-        out, fds = self.bus.call_with_unix_fd_list_sync(
+        out, fds = self.at.call_with_unix_fd_list_sync(
             PORTAL, PATH, "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
             V("(oa{sv})", (s, {})), None, 0, 5000, None, None)
         self.fd = fds.get(out.unpack()[0])
@@ -521,7 +626,15 @@ class Desktop:
             # Focus the new window even if KWin would hold it back.
             name_ = self._load(match + "workspace.windowAdded.connect(w=>{if(hit(w))workspace.activeWindow=w});")
             threading.Timer(15, self._unload, (name_,)).start()
-            app.launch([], None)
+            if self.monitor:                # in its environment; "gio launch" asks its bus, not the user's, for the app
+                self.own.launch(["gio", "launch", self._entry(app)])
+            else:
+                app.launch([], None)
+
+    def _entry(self, app):
+        """The menu entry for an app on its own desktop: browsers and snaps have changed ones there."""
+        changed = os.path.join(self.own.home, "data", "applications", app.get_id())
+        return changed if os.path.exists(changed) else app.get_filename()
 
     def window(self, name):
         """The window best matching the name (its title or app), on top first, as (title, x, y, w, h) in desktop
@@ -541,28 +654,44 @@ class Desktop:
         short = title.rsplit(" — ", 1)[-1].rsplit(" - ", 1)[-1].strip() or name     # "page — Mozilla Firefox": the app
         return (short, *rect)
 
-    def _load(self, js):
-        name = "peregrine-" + secrets.token_hex(4)
+    # KWin numbers a script by how many are loaded, so once an earlier one is unloaded, a new one can get the number of
+    # one that still runs, and is then never run itself. Until 0.13.0 a question to KWin got no answer then, for a second.
+    # Now a script that would share a number is loaded once more, which gives it the next number.
+    script_lock, scripts = threading.Lock(), {}         # scripts: {name: number} of ours that are loaded
+
+    def _load(self, js, bus=None):
+        bus, spare = bus or self.at, []
+        load = lambda name: self._call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript",
+                                       V("(ss)", (f.name, name)), bus=bus)[0]
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
             f.write(js)
         try:
-            n = self._call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript",
-                           V("(ss)", (f.name, name)))[0]
-            self._call("org.kde.KWin", f"/Scripting/Script{n}", "org.kde.kwin.Script", "run")
+            with self.script_lock:
+                while True:
+                    name = "peregrine-" + secrets.token_hex(4)
+                    n = load(name)
+                    if (id(bus), n) not in self.scripts.values() or len(spare) > 20:
+                        break
+                    spare.append(name)
+                self.scripts[name] = id(bus), n
+                self._call("org.kde.KWin", f"/Scripting/Script{n}", "org.kde.kwin.Script", "run", bus=bus)
+                for other in spare:
+                    self._unload(other, bus)
         finally:
             os.unlink(f.name)
         return name
 
-    def _unload(self, name):
-        self._call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", V("(s)", (name,)))
+    def _unload(self, name, bus=None):
+        self.scripts.pop(name, None)
+        self._call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", V("(s)", (name,)), bus=bus)
 
-    def _kwin(self, js, timeout=1.0):
-        """Run a KWin script and return what it passes to reply()."""
+    def _kwin(self, js, timeout=1.0, bus=None):
+        """Run a KWin script and return what it passes to reply(). bus: the user's KWin, instead of the one worked on."""
         key = secrets.token_hex(4)
         self.replies[key] = [threading.Event(), None]
-        name = self._load(f"const reply=v=>callDBus('{BUS}','{OBJ}','{BUS}','Reply','{key}',String(v));" + js)
+        name = self._load(f"const reply=v=>callDBus('{BUS}','{OBJ}','{BUS}','Reply','{key}',String(v));" + js, bus)
         self.replies[key][0].wait(timeout)
-        self._unload(name)
+        self._unload(name, bus)
         return self.replies.pop(key)[1]
 
     # ---- speaking up unasked ----

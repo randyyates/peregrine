@@ -245,7 +245,40 @@ def play():
 """
 
 
+WHERE = r"""
+def play():
+    until(lambda: "on" in box and "window" in box and getattr(box.get("d"), "shortcut", None))
+    d, where, steps = box["d"], lambda: box["window"].where.currentData(), []
+    def step(text, done):
+        box["on"]["Set"](text)
+        until(done)
+        time.sleep(0.3)
+        steps.append((d.monitor, keys.settings()["desktop"], where()))
+    step("desktop=DP-3", lambda: ("idle", "I now work on my own desktop, on DP-3") in statuses)
+    note = planner.Planner.note()
+    step("desktop=gone", lambda: any(s[0] == "error" and "not connected" in s[1] for s in statuses))
+    step("desktop=shared", lambda: ("idle", "I now work on your desktop") in statuses)
+    out = {"steps": steps, "note": note, "after": planner.Planner.note()}
+    sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
+    os._exit(0)
+
+"""
+
+
 class CallTest(unittest.TestCase):
+    def test_a_desktop_of_its_own_and_back(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
+            env.pop("PEREGRINE_VAULT", None)
+            run = subprocess.run([sys.executable, "-c", SETUP + WHERE + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+        line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
+        self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
+        out = json.loads(line.split("RESULT ", 1)[1])
+        self.assertEqual(out["steps"], [["DP-3", "DP-3", "DP-3"], ["DP-3", "DP-3", "DP-3"], ["", "", ""]])      # a failure changes nothing
+        self.assertIn("desktop of your own", out["note"])
+        self.assertIn("DP-3", out["note"])
+        self.assertNotIn("desktop of your own", out["after"])
+
     def test_the_effort_changes_at_once_and_stays(self):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
