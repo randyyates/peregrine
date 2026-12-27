@@ -172,7 +172,7 @@ class Desktop:
         name = self._load(f"const pid={pid},name={json.dumps(self.monitor)},before=workspace.activeWindow;" + """
             const put=w=>{if(w.pid!==pid||!w.normalWindow)return;
               workspace.sendClientToScreen(w,workspace.screens.find(s=>s.name===name));
-              w.fullScreen=true;w.onAllDesktops=true;w.keepAbove=true;w.skipSwitcher=true;
+              w.fullScreen=true;w.onAllDesktops=true;w.keepAbove=true;w.skipSwitcher=true;w.skipTaskbar=true;w.skipPager=true;
               if(before&&before!==w&&workspace.activeWindow===w)workspace.activeWindow=before};
             workspace.windowList().forEach(put); workspace.windowAdded.connect(put);
             const began=Date.now();
@@ -625,7 +625,7 @@ class Desktop:
         if found != "yes":
             # Focus the new window even if KWin would hold it back.
             name_ = self._load(match + "workspace.windowAdded.connect(w=>{if(hit(w))workspace.activeWindow=w});")
-            threading.Timer(15, self._unload, (name_,)).start()
+            threading.Timer(15, self._unload, (name_, self.at)).start()
             if self.monitor:                # in its environment; "gio launch" asks its bus, not the user's, for the app
                 self.own.launch(["gio", "launch", self._entry(app)])
             else:
@@ -682,8 +682,13 @@ class Desktop:
         return name
 
     def _unload(self, name, bus=None):
+        bus = bus or self.at
         self.scripts.pop(name, None)
-        self._call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", V("(s)", (name,)), bus=bus)
+        try:
+            self._call("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", V("(s)", (name,)), bus=bus)
+        except GLib.Error:
+            if bus is self.bus:
+                raise                       # else its own desktop has ended, and the script with it
 
     def _kwin(self, js, timeout=1.0, bus=None):
         """Run a KWin script and return what it passes to reply(). bus: the user's KWin, instead of the one worked on."""

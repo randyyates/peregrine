@@ -150,6 +150,15 @@ class WhereTest(unittest.TestCase):
         third = self.d._load("3")
         self.assertEqual((ran, loaded), ([first, second, third], [second, third]))
 
+    def test_a_script_of_a_desktop_that_ended_is_forgotten(self):
+        def gone(*_, **__):
+            raise desktop.GLib.Error("The connection is closed")
+        self.d._call, self.d.scripts = gone, {"a": 1, "b": 2}
+        self.d._unload("a", "its own bus")
+        self.assertEqual(self.d.scripts, {"b": 2})
+        with self.assertRaises(desktop.GLib.Error):
+            self.d._unload("b", "user")
+
 
 if __name__ == "__main__":
     unittest.main()
