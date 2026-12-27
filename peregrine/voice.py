@@ -54,7 +54,7 @@ def woken(text, resting=False):
 
 MURMUR = re.compile(r"(?:(?:m+(?: h\w{1,2})?|m*h+m+|m+h+m*|uh|uh ?huh|huh|hum|ah+|aha|oh+|ooh|um|er|ye(?:ah?|p|s)|yup|ok|okay|right|sure|cool|nice|great|"
                     r"good|lovely|sweet|perfect|exactly|true|indeed|wow|(?:ha)+|all ?right|i see|got it|gotcha|thanks|thank you|cheers)\b ?)+")
-PHANTOM = re.compile(r"(?:(?:you|thanks? (?:you )?for watching)\b ?)+")     # what speech recognition makes of a breath or a noise
+PHANTOM = re.compile(r"(?:(?:you|thanks? (?:you )?for watching|(?:please )?subscribe|see you (?:in the )?next video)\b ?)+")     # what speech recognition makes of a breath or a noise
 
 
 def murmur(text):

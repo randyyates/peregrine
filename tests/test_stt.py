@@ -9,7 +9,7 @@ except ImportError:
     np = None
 else:
     sys.path.insert(0, os.path.join(ROOT, "peregrine"))     # it runs as a script in there
-    import speaker, stt_worker
+    import noise, speaker, stt_worker
 
 
 class Audio:
@@ -75,8 +75,17 @@ class LoadTest(unittest.TestCase):
         self.assertRegex(self.events[-1]["text"], "needs a network connection")
 
     def test_what_is_probably_no_speech_is_left_out(self):
-        transcribe = self.load(Audio(heard=[(" Open Safari.", 0.1), (" you", 0.6), ("Then stop. ", 0.59)]))
+        transcribe = self.load(Audio(heard=[(" Open Safari.", 0.1, -0.2), (" you", 0.6, -0.2), ("Then stop. ", 0.59, -0.3)]))
         self.assertEqual(transcribe(np.zeros(10, np.float32)), "Open Safari. Then stop.")
+
+    def test_what_is_made_up_from_a_noise_is_left_out(self):
+        audio = Audio(heard=[(" Thank you.", 0.0, -0.9)])
+        transcribe, sound = self.load(audio), np.zeros(10, np.float32)
+        self.assertEqual(transcribe(sound, 0.3), "")
+        self.assertEqual(transcribe(sound, 0.3, lambda: 0.05), "")
+        self.assertEqual(transcribe(sound, 0.3, lambda: 0.5), "Thank you.")      # but it is the user's voice
+        audio.heard = [(" Thank you.", 0.0, -0.2)]
+        self.assertEqual(transcribe(sound, 0.3), "Thank you.")
 
 
 @unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
@@ -132,7 +141,7 @@ class VoiceTest(unittest.TestCase):
         other.load()
         self.assertGreater(other.like(self.tone(200)), 0.9)
         self.assertLess(other.like(self.tone(1700)), 0.2)
-        self.assertIsNone(other.like(self.tone(200, 0.1)))
+        self.assertEqual(other.like(self.tone(200, 0.1)), speaker.SHORT)
         other.off()
         self.assertFalse(other.busy())
 
@@ -156,9 +165,10 @@ class VoiceTest(unittest.TestCase):
             self.assertIsNone(judge.like(self.tone(200)))
         self.assertIn("voices are not told apart", err.getvalue())
 
-    def listen(self):
+    def listen(self, secs=1.5):
         """What the worker reports of a second and a half of a tone, with a pause before and after."""
-        sound = np.concatenate([np.zeros(16000), self.tone(200, 1.5), np.zeros(24000)])
+        self.asked = []
+        sound = np.concatenate([np.zeros(16000), self.tone(200, secs), np.zeros(24000)])
         for name, value in (("judge", self.judge), ("listening", stt_worker.listening), ("AGAIN", 0)):
             self.addCleanup(setattr, stt_worker, name, getattr(stt_worker, name))
             setattr(stt_worker, name, value)
@@ -167,8 +177,8 @@ class VoiceTest(unittest.TestCase):
         pipe, out = io.BytesIO((sound * 32767).astype(np.int16).tobytes()), io.StringIO()
         vad = lambda x: np.full(31, float(np.abs(x[-1536:]).max() > 0.1))
         with contextlib.redirect_stdout(out), mock.patch.object(stt_worker.time, "sleep"):
-            stt_worker.listen(pipe, 1, vad, lambda x: "Open Safari.")
-        return {e["ev"]: e for e in map(json.loads, out.getvalue().splitlines())}
+            stt_worker.listen(pipe, 1, vad, lambda x, *a: self.asked.append(len(x)) or "Open Safari.")
+        return {e["ev"]: e for e in map(json.loads, out.getvalue().splitlines()) if e["ev"] != "error"}      # that the sound ended
 
     def test_the_worker_sends_the_likeness_along(self):
         self.assertNotIn("like", self.listen()["final"])     # not asked to compare
@@ -179,7 +189,51 @@ class VoiceTest(unittest.TestCase):
             self.assertGreater(heard[ev]["like"], 0.9)
             self.assertAlmostEqual(heard[ev]["secs"], 1.6, delta=0.2)     # the pauses do not count
 
+    def test_a_noise_is_not_transcribed(self):
+        self.assertEqual((self.listen(0.1), self.asked), ({}, []))           # a cough, a footstep
+        self.assertIn("final", self.listen(0.4))                             # "yeah"
+
     def test_sound_too_short_or_empty(self):
         self.assertIsNone(speaker.features(np.zeros(100, np.float32)))
         self.assertIsNone(speaker.features(self.tone(200, 0.2)))
         self.assertEqual(speaker.features(self.tone(200, 9)).shape, (speaker.ENDS, speaker.MELS))
+
+
+@unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
+class NoiseTest(unittest.TestCase):
+    def test_the_gate_follows_the_room(self):
+        rng, room = np.random.default_rng(2), noise.Room()
+        step = lambda level: rng.normal(0, level, 1600).astype(np.float32)
+        for _ in range(100):
+            room.above(step(0.0005))
+        self.assertTrue(room.above(step(0.002)))            # quiet speech in a quiet room
+        for _ in range(130):
+            room.above(step(0.02))                          # a fan was switched on
+        self.assertFalse(room.above(step(0.02)))
+        self.assertTrue(room.above(step(0.06)))
+        for _ in range(130):
+            room.above(step(0.0005))                        # and off
+        self.assertTrue(room.above(step(0.002)))
+        room = noise.Room()
+        for _ in range(20):
+            room.above(np.zeros(1600, np.float32))          # a muted microphone
+        self.assertFalse(room.above(np.zeros(1600, np.float32)))
+
+    def test_evidence(self):
+        blip, yeah, unsure = noise.Evidence(), noise.Evidence(), noise.Evidence()
+        blip.add(np.array([0.1, 0.6, 0.2]))
+        for _ in range(3):
+            yeah.add(np.array([0.6, 0.95, 0.9]))
+            unsure.add(np.array([0.55, 0.62, 0.6]))
+        self.assertEqual([(e.real(), e.real(True)) for e in (blip, yeah, unsure)], [(False, False), (True, True), (False, True)])
+
+    def test_what_recognition_makes_up(self):
+        for text in ("Thank you.", "Bye.", "Bye-bye.", "Yeah.", "you", "Oh, my God.", "We'll see you next time.", "I don't know."):
+            self.assertTrue(noise.invented(text, -0.9, 0.3), text)
+            self.assertFalse(noise.invented(text, -0.2, 0.3), text)
+            self.assertFalse(noise.invented(text, -0.9, 2.0), text)         # somebody did talk
+            self.assertFalse(noise.invented(text, -0.9, 0.3, 0.4), text)    # the user did
+        self.assertFalse(noise.invented("Stop.", -0.95, 0.3))
+        self.assertFalse(noise.invented("Open Firefox.", -0.9, 0.6))
+        self.assertTrue(noise.invented("Cough cough", -1.2, 0.6))
+        self.assertFalse(noise.invented("Thank you.", None, 0.3))

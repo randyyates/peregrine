@@ -252,7 +252,7 @@ def stt_load(name, device, kind):
     def hear(sound):
         said = whole.transcribe(sound, path_or_hf_repo=name, language="en", temperature=0.0, without_timestamps=True,
                                 condition_on_previous_text=False, verbose=None)
-        return [(s["text"], s["no_speech_prob"]) for s in said["segments"]]
+        return [(s["text"], s["no_speech_prob"], s["avg_logprob"]) for s in said["segments"]]
     return hear
 
 

@@ -15,7 +15,7 @@ the user's, if that is compared, and "secs" how much speech there was to tell it
 import json, os, subprocess, sys, threading, time
 from concurrent import futures
 import numpy as np
-import actions, backends, speaker       # beside this file
+import actions, backends, noise, speaker        # beside this file
 
 RATE, HOP = 16000, 1600                 # 100 ms steps
 MAYBE = 0.25                            # seconds of silence
@@ -84,7 +84,13 @@ def load_model():
             if choice == choices[-1]:
                 raise
             emit("error", text=f"GPU speech failed ({e}); using the CPU")
-    return lambda sound: " ".join(text.strip() for text, no_speech in hear(sound) if no_speech < 0.6).strip()
+
+    def transcribe(sound, secs=noise.SHORT + 1, like=lambda: None):
+        """The words in it. secs: how long somebody talked: a word or two may be made up. like: tells how much the voice is the user's."""
+        said = [(text.strip(), sure) for text, no_speech, sure in hear(sound) if no_speech < 0.6]
+        text = " ".join(t for t, _ in said).strip()
+        return "" if text and noise.invented(text, min(sure for _, sure in said), secs, like()) else text
+    return transcribe
 
 
 def load_or_tell():
@@ -100,10 +106,12 @@ def load_or_tell():
 def understand(speech, said, transcribe):
     """The text of these steps of sound and, at the same time, how much the voice is like the user's: {"text": ..., "like": ..., "secs": ...}.
     said: which steps somebody talks in. Only those tell a voice: a pause has no more than the noise of the room."""
-    voice = [x for x, talks in zip(speech, said) if talks]
+    voice, secs = [x for x, talks in zip(speech, said) if talks], sum(said) * HOP / RATE
+    if secs < 0.8:                      # a word: its beginning and end, which the detector misses, help to tell the voice
+        voice = [x for i, x in enumerate(speech) if any(said[max(0, i - 1):i + 2])]
     like = beside.submit(judge.like, np.concatenate(voice)) if voice and judge.busy() else None
-    text = transcribe(np.concatenate(speech))
-    return {"text": text, "like": like.result(), "secs": round(sum(map(len, voice)) / RATE, 1)} if like else {"text": text}
+    text = transcribe(np.concatenate(speech), secs, like.result if like else lambda: None)
+    return {"text": text, "like": like.result(), "secs": round(secs, 1)} if like else {"text": text}
 
 
 def begin():
@@ -153,12 +161,12 @@ def main():
 
 def listen(pipe, ch, vad, transcribe):
     tail = np.zeros(RATE, np.float32)   # last second, for VAD context and pre-roll
-    speech, quiet, guessed, steps = None, 0.0, None, 0
+    speech, quiet, guessed, steps, room = None, 0.0, None, 0, noise.Room()
     at = time.monotonic()               # when the newest sound was made: transcribing can put us behind
     while listening.is_set() and not (moved.is_set() and speech is None):
         raw = pipe.read(HOP * ch * 2)
         if len(raw) < HOP * ch * 2:
-            if speech:                  # act on what was said before it went
+            if speech and seen.real(judge.busy()):  # act on what was said before it went
                 emit("final", since=since, **(guessed if guessed is not None else understand(speech, said, transcribe)))
             if moved.is_set():
                 return
@@ -168,20 +176,24 @@ def listen(pipe, ch, vad, transcribe):
         x = np.frombuffer(raw, np.int16).reshape(-1, ch).astype(np.float32) / 32768
         x = x[:, np.argmax((x ** 2).mean(0))]   # audio interfaces: use the live channel
         tail = np.concatenate([tail[HOP:], x])
-        talking = float(np.max(vad(tail[-15872:])[-3:])) > 0.5
+        chances = np.ravel(vad(tail[-15872:]))[-3:]
+        talking, loud = float(np.max(chances)) > noise.TALK, room.above(x)
         if speech is None:
-            if talking:
+            if talking and loud:
+                seen = noise.Evidence()
+                seen.add(chances)
                 speech, said = [tail[-8000:-2 * HOP], tail[-2 * HOP:]], [False, True]
                 quiet, guessed, since, steps = 0.0, None, at - 0.5, 0
             continue
         speech.append(x)
         said.append(talking)
+        seen.add(chances)
         steps += 1
         if cut.is_set():
             cut.clear()
             speech, said = speech[-WINDOW:], said[-WINDOW:]
             since = max(since, at - WINDOW * HOP / RATE)
-        if partials.is_set() and steps >= 3 and time.monotonic() - at < 0.15:
+        if partials.is_set() and steps >= 3 and seen.real(judge.busy()) and time.monotonic() - at < 0.15:
             steps = 0
             emit("partial", since=max(since, at - WINDOW * HOP / RATE), **understand(speech[-WINDOW:], said[-WINDOW:], transcribe))
         if talking:
@@ -192,6 +204,9 @@ def listen(pipe, ch, vad, transcribe):
             emit("level", v=float(np.abs(x).max()))
             continue
         quiet += HOP / RATE
+        if quiet >= MAYBE and not seen.real(judge.busy()):
+            speech = None                   # a noise: nothing is made of it
+            continue
         if quiet >= MAYBE and guessed is None:
             t = time.monotonic()
             guessed = understand(speech, said, transcribe)

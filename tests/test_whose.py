@@ -28,6 +28,13 @@ class GateTest(unittest.TestCase):
         self.assertTrue(self.mine(heard(None)))
         self.assertTrue(self.mine({"ev": "final", "text": "open the calendar"}))     # no profile yet, or no model
 
+    def test_a_noise_has_no_voice(self):
+        for text in ("Thank you.", "Bye.", "Yeah.", "Stop."):
+            for own in ("", "It comes on Wednesday, sir."):
+                self.assertFalse(self.mine(heard(-1.0, text, secs=0.2), own=own), text)
+        self.assertTrue(self.mine(heard(0.24, "Yeah.", secs=0.4)))
+        self.assertTrue(self.mine(heard(-1.0, "Yeah.", secs=0.2), {**ON, "only_me": False}))
+
     def test_the_sensitivity(self):
         for like, passes in ((0.30, ["relaxed"]), (0.36, ["relaxed", "normal"]), (0.45, ["relaxed", "normal", "strict"])):
             self.assertEqual([m for m in whose.LIMITS if self.mine(heard(like), {**ON, "voice_match": m})], passes, like)

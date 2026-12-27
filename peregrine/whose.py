@@ -12,7 +12,7 @@ OVER = 0.06                                 # the same, while Peregrine talks: t
 
 def needed(secs):
     """The usual likeness: a word or two are less like the voice they come from than a sentence is."""
-    return min(0.34, 0.2 + 0.1 * max(0.0, secs - 0.6))
+    return min(0.34, 0.17 + 0.1 * max(0.0, secs - 0.3))
 
 
 SENTENCES = ("Hey Peregrine, please open my calendar and tell me what is planned for tomorrow morning.",
@@ -34,12 +34,13 @@ class Gate:
         self.passed = False                 # part of what is being said was the user's: then the rest of it counts too
 
     def mine(self, e, conf, own=""):
-        """e: a partial, maybe or final from the speech worker. own: what Peregrine said meanwhile."""
+        """e: a partial, maybe or final from the speech worker. own: what Peregrine said meanwhile. Once it knows the user's voice, only that
+        counts: what is too short to have a voice, with a likeness of -1, is a noise."""
         like, text = e.get("like"), e.get("text") or ""
         passed = self.passed
         if e["ev"] == "final":
             self.passed = False
-        if not conf["only_me"] or like is None or passed:       # like is None: not taught yet, or nothing to compare
+        if not conf["only_me"] or like is None or passed:       # like is None: not taught yet, or voices cannot be told here
             return True
         called = NAME.search(text) and not NAME.search(own)
         limit = needed(e.get("secs", 9)) + LIMITS.get(conf["voice_match"], 0) - (LEAN if called or stops(text, own) else OVER if own else 0)

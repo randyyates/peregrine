@@ -591,7 +591,7 @@ class SpeechSetupTest(unittest.TestCase):
 
         def transcribe(sound, **options):
             asked.append((sound, options))
-            return {"segments": [{"text": " Hello.", "no_speech_prob": 0.2, "start": 0}]}
+            return {"segments": [{"text": " Hello.", "no_speech_prob": 0.2, "avg_logprob": -0.3, "start": 0}]}
         module.ModelHolder, module.transcribe, package.transcribe, package.__path__ = ModelHolder, transcribe, transcribe, []
         mlx.core, mlx.__path__, core.float16 = core, [], "half"
         limits = []
@@ -602,7 +602,7 @@ class SpeechSetupTest(unittest.TestCase):
         hear = audio.stt_load("big", "metal", "float16")
         self.assertEqual(limits, [256 << 20])           # else it grows by the sentence
         self.assertEqual(loaded, [("big", "half")])     # already, so that a failure leads to the next model
-        self.assertEqual(hear("sound"), [(" Hello.", 0.2)])
+        self.assertEqual(hear("sound"), [(" Hello.", 0.2, -0.3)])
         self.assertEqual(asked, [("sound", {"path_or_hf_repo": "big", "language": "en", "temperature": 0.0, "without_timestamps": True,
                                             "condition_on_previous_text": False, "verbose": None})])
 

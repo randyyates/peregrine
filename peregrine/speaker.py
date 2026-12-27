@@ -10,6 +10,8 @@ RATE = 16000
 FRAME, STEP, FFT, MELS = 400, 160, 512, 80              # 25 ms every 10 ms
 ENDS = 500                                              # frames looked at, from the end: more take longer and tell little more
 SAME, ENOUGH = 0.45, 4                                 # how alike the sentences of one person are, and how many make a profile
+LEAST = 20                                              # frames that a voice can be told by: a fifth of a second
+SHORT = -1.0                                            # the likeness of what is too short to have a voice
 LOUD = 30                                               # dB below the loudest: quieter frames are pauses and hold no voice
 
 
@@ -27,7 +29,7 @@ FILTERS, SHAPE = _filters(), np.hamming(FRAME).astype(np.float32)
 
 
 def features(sound):
-    """The frames of a sound (16 kHz, -1 to 1) that hold speech, or None if there is less than a third of a second of it."""
+    """The frames of a sound (16 kHz, -1 to 1) that hold speech, or None if there is less than a fifth of a second of it."""
     if len(sound) < FRAME:
         return None
     x = np.lib.stride_tricks.sliding_window_view(sound.astype(np.float32) * 32768, FRAME)[::STEP]
@@ -38,7 +40,7 @@ def features(sound):
     mels = np.einsum("tf,mf->tm", power, FILTERS)       # not @, whose many threads wait for one another on a busy computer
     mels = np.log(np.maximum(mels, np.finfo(np.float32).eps))
     mels = mels[level > level.max() - LOUD][-ENDS:]
-    return mels - mels.mean(0) if len(mels) >= 33 else None
+    return mels - mels.mean(0) if len(mels) >= LEAST else None
 
 
 class Model:
@@ -87,10 +89,10 @@ class Judge:
         return self.model is not None and (self.user is not None or self.kept is not None)
 
     def like(self, sound):
-        """From about 0, somebody else, to 1. None: it cannot be told."""
+        """From about 0, somebody else, to 1. SHORT: too little sound to tell. None: nobody to compare with, or it failed."""
         try:
             self.last = self.model.print(sound)
-            return None if self.last is None or self.user is None else round(float(self.last @ self.user), 3)
+            return None if self.user is None else SHORT if self.last is None else round(float(self.last @ self.user), 3)
         except Exception as e:
             print(f"the voice was not compared: {e}", file=sys.stderr, flush=True)
 
