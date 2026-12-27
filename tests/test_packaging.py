@@ -1,4 +1,5 @@
-import os, stat, subprocess, tempfile, unittest
+import contextlib, hashlib, io, os, stat, subprocess, tempfile, unittest
+from unittest import mock
 from peregrine import backends, paths, prepare
 
 LINUX = backends.load("audio", "linux")       # what these tests install is Linux's; it loads on any system
@@ -86,7 +87,7 @@ if [ "$1" = venv ]; then mkdir -p {self.venv}/bin && printf '#!/bin/sh\\n' > {se
 
     def voice_files(self):
         os.makedirs(self.voices, exist_ok=True)
-        for name in prepare.VOICE_FILES:
+        for name in [*prepare.VOICE_FILES, paths.SPEAKER]:
             with open(os.path.join(self.voices, name), "w") as f:
                 f.write("x")
 
@@ -122,6 +123,25 @@ if [ "$1" = venv ]; then mkdir -p {self.venv}/bin && printf '#!/bin/sh\\n' > {se
     def test_the_voice_is_needed_too(self):
         self.assertFalse(prepare.voice_ready(self.voices))
         self.voice_files()
+        self.assertTrue(prepare.voice_ready(self.voices))
+
+    def test_the_model_that_tells_voices_apart(self):
+        def arrives(data):
+            return mock.patch.object(prepare.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(data))
+        with arrives(b"half"), self.assertRaisesRegex(RuntimeError, "did not arrive whole"):
+            prepare.fetch_speaker(self.voices)
+        self.assertEqual((prepare.speaker_ready(self.voices), os.listdir(self.voices)), (False, []))
+        with arrives(b"whole"), mock.patch.object(prepare, "SPEAKER_SHA256", hashlib.sha256(b"whole").hexdigest()):
+            prepare.fetch_speaker(self.voices)
+        self.assertEqual((prepare.speaker_ready(self.voices), os.listdir(self.voices)), (True, [paths.SPEAKER]))
+
+    def test_speech_is_set_up_without_it(self):
+        self.voice_files()
+        os.unlink(os.path.join(self.voices, paths.SPEAKER))
+        said = []
+        with mock.patch.object(prepare, "fetch_speaker", side_effect=RuntimeError("no network")), contextlib.redirect_stdout(io.StringIO()):
+            prepare.run(said.append, self.venv, self.voices, self.fake_uv(), LINUX)
+        self.assertEqual(said[-1], "Speech is ready")
         self.assertTrue(prepare.voice_ready(self.voices))
 
 

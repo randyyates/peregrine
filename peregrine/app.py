@@ -837,6 +837,7 @@ def serve(a):
         speech.listen(on or conf["wake"])
         voice.release()
         if not on:
+            lesson.stop()
             agent.stop("")
             show("off", why)
             return desktop.close()          # no screen sharing while asleep

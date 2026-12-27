@@ -1,5 +1,6 @@
 """The speech recognition worker, with stand-ins for the model and the sound. It needs numpy, which the workers' Python has."""
-import contextlib, io, json, os, sys, time, unittest
+import contextlib, io, json, os, sys, tempfile, time, unittest
+from unittest import mock
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -8,7 +9,7 @@ except ImportError:
     np = None
 else:
     sys.path.insert(0, os.path.join(ROOT, "peregrine"))     # it runs as a script in there
-    import stt_worker
+    import speaker, stt_worker
 
 
 class Audio:
@@ -91,3 +92,94 @@ class BeginTest(unittest.TestCase):
             self.assertEqual([stt_worker.begin() for _ in range(4)], [False, False, True, False])
         self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()],
                          [{"ev": "error", "text": "not allowed"}, {"ev": "open"}, {"ev": "error", "text": "not allowed"}])
+
+
+@unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
+class VoiceTest(unittest.TestCase):
+    """Whose voice it is, with a stand-in for the model: the voiceprint is the pitch of a tone."""
+    class Model:
+        def print(self, sound):
+            peak = np.argmax(np.abs(np.fft.rfft(sound))) * 16000 / len(sound)
+            return np.array([np.cos(peak / 1000), np.sin(peak / 1000)], np.float32) if len(sound) > 3200 else None
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.file = os.path.join(self.tmp.name, "voice-profile.json")
+        self.judge = self.make()
+
+    def make(self):
+        judge = speaker.Judge("model.onnx", self.file)
+        judge.model = self.Model()
+        return judge
+
+    def tone(self, hz, secs=1.0):
+        return np.sin(2 * np.pi * hz * np.arange(int(16000 * secs)) / 16000).astype(np.float32) * 0.3
+
+    def teach(self, *tones):
+        self.judge.enrol()
+        for hz in tones:
+            self.judge.like(self.tone(hz))
+            self.judge.keep()
+        return self.judge.save()
+
+    def test_a_profile(self):
+        self.assertTrue(self.teach(200, 210, 190, 200, 205))
+        self.assertEqual(os.stat(self.file).st_mode & 0o777, 0o600)
+        self.assertEqual(os.listdir(self.tmp.name), ["voice-profile.json"])
+        other = self.make()
+        self.assertFalse(other.busy())                      # nothing is compared until the app says so
+        other.load()
+        self.assertGreater(other.like(self.tone(200)), 0.9)
+        self.assertLess(other.like(self.tone(1700)), 0.2)
+        self.assertIsNone(other.like(self.tone(200, 0.1)))
+        other.off()
+        self.assertFalse(other.busy())
+
+    def test_what_makes_no_profile_changes_nothing(self):
+        self.teach(200, 200, 200, 200)
+        with open(self.file) as f:
+            before = f.read()
+        self.assertFalse(self.teach(200, 1700, 3400, 5000, 200, 6500))       # several voices
+        self.assertFalse(self.teach(300, 300))              # too few
+        with open(self.file) as f:
+            self.assertEqual(f.read(), before)
+        self.assertTrue(self.teach(300, 300, 300, 300, 1900))                # one that is unlike the others is left out
+        self.judge.load()
+        self.assertGreater(self.judge.like(self.tone(300)), 0.99)
+
+    def test_a_failure_lets_everybody_through(self):
+        judge = speaker.Judge(os.path.join(self.tmp.name, "missing.onnx"), self.file)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            judge.load()
+            self.assertFalse(judge.busy())
+            self.assertIsNone(judge.like(self.tone(200)))
+        self.assertIn("voices are not told apart", err.getvalue())
+
+    def listen(self):
+        """What the worker reports of a second and a half of a tone, with a pause before and after."""
+        sound = np.concatenate([np.zeros(16000), self.tone(200, 1.5), np.zeros(24000)])
+        for name, value in (("judge", self.judge), ("listening", stt_worker.listening), ("AGAIN", 0)):
+            self.addCleanup(setattr, stt_worker, name, getattr(stt_worker, name))
+            setattr(stt_worker, name, value)
+        stt_worker.listening.set()
+        self.addCleanup(stt_worker.listening.clear)
+        pipe, out = io.BytesIO((sound * 32767).astype(np.int16).tobytes()), io.StringIO()
+        vad = lambda x: np.full(31, float(np.abs(x[-1536:]).max() > 0.1))
+        with contextlib.redirect_stdout(out), mock.patch.object(stt_worker.time, "sleep"):
+            stt_worker.listen(pipe, 1, vad, lambda x: "Open Safari.")
+        return {e["ev"]: e for e in map(json.loads, out.getvalue().splitlines())}
+
+    def test_the_worker_sends_the_likeness_along(self):
+        self.assertNotIn("like", self.listen()["final"])     # not asked to compare
+        self.teach(200, 200, 200, 200)
+        self.judge.load()
+        heard = self.listen()
+        for ev in ("maybe", "final"):
+            self.assertGreater(heard[ev]["like"], 0.9)
+            self.assertAlmostEqual(heard[ev]["secs"], 1.6, delta=0.2)     # the pauses do not count
+
+    def test_sound_too_short_or_empty(self):
+        self.assertIsNone(speaker.features(np.zeros(100, np.float32)))
+        self.assertIsNone(speaker.features(self.tone(200, 0.2)))
+        self.assertEqual(speaker.features(self.tone(200, 9)).shape, (speaker.ENDS, speaker.MELS))

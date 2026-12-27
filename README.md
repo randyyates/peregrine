@@ -152,6 +152,8 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" next to the model in the window): how much the model thinks before it acts. Higher is slower and uses more of your plan. It is for what you ask; side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
+| `only_me` | `on`, `off` ("Act only on my voice" in the window): ignore other voices. It works once Peregrine knows yours: see below | `off` |
+| `voice_match` | `relaxed`, `normal`, `strict` ("Match" in the window): how sure Peregrine must be that it is your voice | `normal` |
 | `desktop` | `shared`, or the name of a monitor such as `DP-3` ("Where Peregrine works" in the window): see below | `shared` |
 
 Change the shortcut in KDE's System Settings. Peregrine follows the default microphone.
@@ -224,6 +226,18 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
   on the way is shown in the window but not spoken. A background run may take up to 30 minutes, a script 10.
 - Tasks are kept in `~/.local/state/peregrine/schedule.json`. "Clear history…" leaves them in place.
 
+## Acting only on your voice
+Peregrine can ignore everyone but you: other people, videos and its own voice from the loudspeakers. On the settings page press
+"Teach it my voice…" and read the six sentences it shows, where it is quiet and on the microphone you normally use. This turns
+"Act only on my voice" on. The same button teaches it again, for example after changing the microphone. Turn the switch off to have
+it listen to everyone.
+
+Every piece of speech is compared with your voice while it is being transcribed. Other voices then pass in silence: they start
+nothing and interrupt nothing. In silent mode what others say is still kept as background for ten minutes, but only you can call Peregrine.
+A borderline match counts if you say "Peregrine" or "stop". If it misses you, set "Match" to "Relaxed" or teach it again; if others
+get through, set it to "Strict". This is a convenience, not a lock: a similar voice or a recording of you can pass, and very short words
+from others sometimes do.
+
 ## A desktop of its own
 Normally Peregrine works on your desktop, with your mouse and keyboard. With two monitors you can give it a desktop of its own
 instead (Linux only): on the settings page, under **Where Peregrine works**, pick the left or the right monitor. A second KDE
@@ -245,6 +259,8 @@ Its files are in `~/.local/share/peregrine/desktop`. Other settings and files of
 
 ## Privacy
 - **Sound stays on your computer.** Speech is recognised and spoken there.
+- **Your voice profile**, if you make one, is a list of 256 numbers in `~/.local/share/peregrine/voice-profile.json` that only you can
+  read. It is compared on your computer and never sent; the sentences you read are not saved. Delete the file to remove it.
 - **Your words and your screen go to the model you chose** (Anthropic, unless you change it): each request sends its text and a
   screenshot of the monitor in use, then one more per step, or up to 30 small pictures if you asked it to watch something or to
   wait for something on the screen. With a
@@ -294,7 +310,8 @@ deletes those folders.
 - If the screen stops sending pictures, it opens the capture again by itself; if that fails too, it says it cannot see rather than act on an old picture.
 - It sees one monitor or part of one at a time, in still pictures: at most ten a second when it watches, so very fast flicker can
   escape it. On a Mac it sees the whole main display, at the old size, for now.
-- It hears everyone: speech from a video or another person can be taken for yours.
+- Until you teach it your voice it hears everyone: speech from a video or another person can be taken for yours. After that it can still
+  miss you now and then, mostly in noise, with a single short word, or while it is talking loudly itself.
 - Its own voice and other sound from the speakers are taken out of the microphone (Linux with PipeWire; `PEREGRINE_ECHO=off` turns this
   off). What gets through can still make it take its own voice for yours and stop. Some murmurs are misheard and stop it too.
 - A pause of more than about a second can be taken for the end of a request.
@@ -318,4 +335,5 @@ replying is the `wait` setting; `peregrine/actions.py` decides when it waits les
 each request, the silence that ended it and how long after you stopped talking the reply came and the voice began.
 
 ## Licence
-[MIT](LICENSE). The speech models and libraries that the installation downloads have licences of their own.
+[MIT](LICENSE). The speech models and libraries that the installation downloads have licences of their own. The model that tells voices apart is
+[WeSpeaker's ResNet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM), under CC BY 4.0.

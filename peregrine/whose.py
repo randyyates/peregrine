@@ -71,6 +71,7 @@ class Lesson:
             self.on = False
             self.tell("leave")
             self.show(text, False)
+            self.done(False)
 
     def hear(self, e):
         """What the worker reports. True if it belongs to the lesson: then it is no request."""

@@ -147,6 +147,34 @@ class WaitSettingTest(unittest.TestCase):
         self.assertEqual((w.wait.minimum(), w.wait.maximum()), (300, 3000))
 
 
+class OwnVoiceTest(unittest.TestCase):
+    def make(self, enrolled, **conf):
+        self.changed, nothing = [], lambda *_: None
+        with mock.patch("peregrine.whose.enrolled", lambda: enrolled):
+            return Window(COLORS, nothing, nothing, nothing, self.changed.append, {**keys.DEFAULTS, **conf}, nothing)
+
+    def test_the_switch_waits_for_a_voice(self):
+        w = self.make(False, only_me=True)
+        box = w.options["only_me"]
+        self.assertEqual((box.isEnabled(), box.isChecked(), w.teach.text()), (False, False, "Teach it my voice…"))
+        w.teach.click()
+        w.lesson("Read this aloud", True)
+        self.assertEqual((w.sentence.text(), w.sentence.isHidden(), w.teach.text()), ("Read this aloud", False, "Stop"))
+        w.teach.click()
+        w.lesson("Peregrine knows your voice now", False)
+        w.set_option("enrolled", True)
+        w.set_option("only_me", True)
+        self.assertEqual((box.isEnabled(), box.isChecked(), w.teach.text()), (True, True, "Teach it my voice again…"))
+        self.assertEqual(self.changed, ["enrol=on", "enrol=off"])
+
+    def test_switch_and_match(self):
+        w = self.make(True, only_me=True, voice_match="strict")
+        self.assertEqual((w.options["only_me"].isChecked(), w.match.currentData()), (True, "strict"))
+        w.options["only_me"].click()
+        w.match.activated.emit(w.match.findData("relaxed"))
+        self.assertEqual(self.changed, ["only_me=off", "voice_match=relaxed"])
+
+
 LIVE = [{"spec": "claude:opus", "name": "Opus 5.6", "model": "claude-opus-5-6"},
         {"spec": "claude:fable", "name": "Fable 5.2", "model": "claude-fable-5-2"},
         {"spec": "claude:sonnet", "name": "Sonnet 5.6", "model": "claude-sonnet-5-6"},
