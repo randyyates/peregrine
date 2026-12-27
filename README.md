@@ -200,7 +200,7 @@ most 300 characters.
   kept in the log, and a task never gains an approval that way.
 - **A rule can approve** what it names, if it says so itself ("clean up finished worktrees without asking"): that and nothing wider,
   as your model judges it. Buying, paying, sending and posting always need your own yes.
-- **Other agents get them too.** A prompt that Peregrine types for Claude Code or Codex carries your rules at its end, and the
+- **They are for Peregrine.** A prompt that it types for Claude Code or Codex holds only the work itself, without your rules. The
   scripts it has written for tasks are written by them.
 
 A rule on how many things to tell you at a time also sets a number (`1 at a time` at the end of its line), and Peregrine's own reports

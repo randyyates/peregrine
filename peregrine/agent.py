@@ -676,8 +676,8 @@ class Agent:
                             return self.aside(args[0])
                         self.told_user(args[0])
                         return self.show("say", args[0])
-                    if verb == "type" and self.rules and actions.PROMPTED.search(args[0]):
-                        raise ValueError("start claude or codex by its name alone, then give it its prompt with brief, which passes on the user's rules")
+                    if verb == "type" and actions.PROMPTED.search(args[0]):
+                        raise ValueError("start claude or codex by its name alone, then give it its prompt with brief")
                     if actions.risky("type" if verb == "brief" else verb, args) and not allowed and not approved:
                         state["end"] = ("confirm", ["", line])
                         return False
@@ -902,11 +902,11 @@ class Agent:
         return self._pictures(frames)
 
     def _given(self, verb, args):
-        """What a command does on the desktop. A prompt for another agent takes the user's rules along: see rules.py."""
+        """What a command does on the desktop. A prompt for another agent is typed on one line: a line break would send half of it."""
         if verb != "brief":
             return verb, args
         text, end = args[0].rstrip("\n"), "\n" if args[0].endswith("\n") else ""
-        return "type", [" ".join(text.split()) + (self.rules.handed() if self.rules else "") + end]
+        return "type", [" ".join(text.split()) + end]
 
     def _do(self, held, job, cancelled, why):
         """Exactly what was held back, now that it is approved. Returns what to tell the model."""

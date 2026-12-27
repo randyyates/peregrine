@@ -254,14 +254,13 @@ class TaskTest(Base):
 
 
 class HandedOnTest(Base):
-    def test_other_agents_get_the_rules(self):
+    def test_other_agents_get_only_the_prompt(self):
         self.rules.add(CLEAN)
         a, d, p = self.make(['brief "Look at the pull requests.\\nMerge none.\\n"', "done"])
         self.done(a, "have claude look at the pull requests")
         (verb, text), = d.ran
-        self.assertEqual((verb, text.count("\n"), text[-1]), ("type", 1, "\n"))         # a line break would send half of it
-        self.assertTrue(text.startswith("Look at the pull requests. Merge none. [Standing rules"))
-        self.assertIn(f"1) {CLEAN}", text)
+        self.assertEqual((verb, text), ("type", "Look at the pull requests. Merge none.\n"))    # a line break would send half of it
+        self.assertIn(CLEAN, p.asked[0])        # Peregrine itself still has them
         a, d, p = self.make(['type "cd ~/x && claude --model sonnet \\"Look at every pull request that is open, then merge none\\"\\n"'], ["done"])
         self.done(a, "have claude look at the pull requests")
         self.assertEqual(d.ran, [])
@@ -275,7 +274,7 @@ class HandedOnTest(Base):
         until(lambda: a.question)
         self.assertEqual(d.ran, [])
         self.done(a, "Yes.")
-        self.assertTrue(d.ran[0][1].startswith("Run sudo reboot now"))
+        self.assertEqual(d.ran[0][1], "Run sudo reboot now")
 
     def test_a_habit_is_not_an_app_note(self):
         a, d, p = self.make(['remember "Nova" "The user wants cleanup done in Nova Control, not in the terminal."'],

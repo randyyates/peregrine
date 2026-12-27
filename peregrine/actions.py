@@ -287,7 +287,7 @@ GRAVE = re.compile(r"\b(delet\w*|eras\w*|remov\w*|wip\w*|overwrit\w*|format\w*|u
 # What a standing rule can never approve: it needs the user's own yes each time.
 OWN_YES = re.compile(r"\b(buy\w*|purchas\w*|pay\w*|order\w*|transfer\w*|trad\w*|sell\w*|subscri\w*|send\w*|e?mail\w*|repl(?:y|ies)\w*|submit\w*|"
                      r"post\w*|publish\w*|shar\w*|upload\w*|passwords?|curl|wget|scp|rsync)\b|[$€£]", re.I)
-# claude "a long prompt": given like that, an agent never gets the user's rules
+# claude "a long prompt": work for an agent goes through brief, so that Peregrine knows it was handed over
 PROMPTED = re.compile(r"""\b(?:claude|codex)\b[^\n;|&]*?(["'])[^"'\n]*\s[^\n]{30,}""")
 HABIT = re.compile(r"\bthe user(?: \w+ly| always)? (?:wants?|prefers?|insists|asked|likes|would rather)\b|\bnever (?:open|use|ask|give|go|do)\b", re.I)
 
