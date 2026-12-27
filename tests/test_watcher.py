@@ -1,9 +1,11 @@
-import json, os, stat, subprocess, sys, tempfile, time, unittest
+import json, os, platform, re, stat, subprocess, sys, tempfile, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions, backends, keys
 from peregrine.watcher import EVERY, LIFE, MOST, NOVA_EVERY, PROMPT, Build, Claude, Nova, Reporter, Watcher, event
 from tests import test_agent
 from tests.test_agent import until
+
+OLD_LINUX = backends.detect() == "linux" and [int(n) for n in re.findall(r"\d+", platform.release())[:2]] < [6, 15]
 
 
 class Base(unittest.TestCase):
@@ -185,6 +187,7 @@ class BuildTest(Base):
         until(lambda: os.path.getsize(log.name))
         return p
 
+    @unittest.skipIf(OLD_LINUX, "needs Linux 6.15, which tells how a program ended")
     def test_how_it_ended(self):
         for code, how in (("", "has finished without errors"), ("sys.exit(3)", "has failed"), ("import os; os.kill(os.getpid(), 9)", "has failed")):
             p = self.program(code, "buildmark")
@@ -216,6 +219,7 @@ class BuildTest(Base):
         with self.assertRaises(ValueError):
             b.find("", False)
 
+    @unittest.skipIf(OLD_LINUX, "needs Linux 6.15, which tells how a program ended")
     def test_the_outermost_of_several_that_fit(self):
         p = subprocess.Popen(["sh", "-c", "sleep 61.25; exit 4"])
         until(lambda: subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True).stdout)
