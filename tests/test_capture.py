@@ -33,6 +33,7 @@ def bare(source):
     d.size, d.origin, d.frame_at, d.sink = (1280, 360), (0, 0), 0.0, None
     d.rect, d.frame_size = (0, 0, 1280, 360), (640, 180)
     d.made, d.made_lock = None, desktop.threading.Lock()
+    d.connect_lock, d.tries, d.refused = threading.RLock(), 0, ""
     d._frames()
     d.source = source
     d._play(source)

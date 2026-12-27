@@ -87,6 +87,7 @@ class Desktop:
         self.holds, self.hold_lock = {}, threading.Lock()      # what: (cookie, why)
         self.paster = Paster(lambda: self._call(*KLIPPER, "getClipboardContents")[0],
                              lambda text: self._call(*KLIPPER, "setClipboardContents", V("(s)", (text,))))
+        self.connect_lock, self.tries, self.refused = threading.RLock(), 0, ""     # see connect
         self.move_lock, self.script_lock, self.scripts = threading.Lock(), threading.RLock(), {}
         if not self._claim(self.bus):
             raise RuntimeError("Peregrine is already running")
@@ -240,6 +241,7 @@ class Desktop:
                 self.handlers.get("notice", print)(f"Please move your mouse to {self.called} and approve the request there, "
                                                    "so that I can use my own desktop. KDE normally asks this only once")
             if not done.wait(timeout):
+                self._end(bus, path, "Request")     # its window goes too: a late yes would share the screen unasked
                 raise RuntimeError("the permission window was not answered")
         finally:
             bus.signal_unsubscribe(sub)
@@ -248,7 +250,31 @@ class Desktop:
             raise RuntimeError(f"KDE did not allow {method}: " + ("you cancelled it" if code == 1 else f"it failed (code {code})"))
         return result
 
+    def _end(self, bus, path, what):
+        """Close a "Session" or "Request" of the portal's, if it is still there."""
+        try:
+            self._call(PORTAL, path, f"org.freedesktop.portal.{what}", "Close", bus=bus)
+        except GLib.Error:
+            pass
+
     def connect(self):
+        """See the contract. When it wakes, its listening and the request both come here at once: one of them asks, and
+        the other waits and shares what came of it, the session or the refusal. Until 0.17.1 each asked for a session of
+        its own, and the one not used stayed open."""
+        tries = self.tries
+        with self.connect_lock:
+            if self.tries != tries and self.refused:
+                raise RuntimeError(self.refused)
+            try:
+                self.refused = ""
+                self._connect()
+            except Exception as e:
+                self.refused = str(e) or repr(e)
+                raise
+            finally:
+                self.tries += 1
+
+    def _connect(self):
         if self.session:
             if not self.monitor or self.own and self.own.alive():
                 return
@@ -257,9 +283,20 @@ class Desktop:
             with self.move_lock:
                 self.far = None
                 self._own_up()
+        # The session's path is known beforehand, so that it can be closed even if the answer to CreateSession is lost.
+        bus, token = self.at, "w" + secrets.token_hex(6)
+        s = f"{PATH}/session/{bus.get_unique_name()[1:].replace('.', '_')}/{token}"
+        try:
+            self._share(s, token)
+        except Exception:
+            self._unshare()
+            self._end(bus, s, "Session")
+            raise
+
+    def _share(self, s, token):
+        """Open the session s, and the screen's pipeline on it."""
         token_file = TOKEN_FILE + ("-own" if self.monitor else "")
-        s = self._request("RemoteDesktop", "CreateSession", "(a{sv})", (),
-                          {"session_handle_token": V("s", "w" + secrets.token_hex(6))})["session_handle"]
+        self._request("RemoteDesktop", "CreateSession", "(a{sv})", (), {"session_handle_token": V("s", token)})
         options = {"types": V("u", 3), "persist_mode": V("u", 2)}
         if os.path.exists(token_file):
             options["restore_token"] = V("s", open(token_file).read())
@@ -284,7 +321,7 @@ class Desktop:
         self._play(self.source)
         self.session = s
         if not self._arrives(5):
-            self.close()
+            self.paster.finish()
             raise RuntimeError("no picture arrived from the screen")
 
     # ---- the screen's frames ----
@@ -406,8 +443,9 @@ class Desktop:
             return self.newest(check=False)
         print(f"no frame from the screen for {silent}, even with the stream opened again: sharing the screen anew", flush=True)
         try:
-            self._unshare()
-            self.connect()
+            with self.connect_lock:         # not in the middle of another part's connecting
+                self._unshare()
+                self.connect()
             self.blind = ""
             print("the screen is seen again", flush=True)
             return self.newest(check=False)
@@ -558,11 +596,8 @@ class Desktop:
             with self.frame_lock:
                 self.raw = self.pending = None
         if self.session:
-            try:
-                self._call(PORTAL, self.session, "org.freedesktop.portal.Session", "Close")
-            except GLib.Error:
-                pass
-            self.session = None
+            session, self.session = self.session, None
+            self._end(self.at, session, "Session")
 
     # ---- input ----
     def _notify(self, what, sig, *args):
