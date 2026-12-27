@@ -28,7 +28,7 @@ Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and 
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
 import argparse, getpass, json, os, re, signal, subprocess, sys, threading, time
-from . import actions, backends, keys, local, logs, paths, planner, prepare, schedule
+from . import actions, backends, keys, local, logs, paths, planner, prepare, schedule, whose
 from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
@@ -54,6 +54,7 @@ class Speech:
     """The speech worker. It starts on first use: it takes about 2 GB of GPU memory."""
     def __init__(self, on_event, wait=None):
         self.on_event, self.p, self.wait = on_event, None, wait      # wait: ms of silence that end a request
+        self.voice = False                  # compare what it hears with the user's voice
 
     def start(self):
         if self.p and self.p.poll() is None:
@@ -64,6 +65,8 @@ class Speech:
         threading.Thread(target=self._read, args=(self.p,), daemon=True).start()
         if self.wait:
             self.tell(f"wait {self.wait}")
+        if self.voice:
+            self.tell("voice")
 
     def _read(self, p):
         for line in p.stdout:
@@ -86,9 +89,11 @@ def parse_setting(text):
     name, _, value = text.partition("=")
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
-        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, voice_speed, desktop")
+        raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, voice_speed, only_me, voice_match, desktop")
     if name == "effort" and value not in keys.EFFORTS:
         raise ValueError(f"{name} is one of: {', '.join(keys.EFFORTS)}")
+    if name == "voice_match" and value not in whose.LIMITS:
+        raise ValueError(f"{name} is one of: {', '.join(whose.LIMITS)}")
     if name == "desktop":
         return name, "" if value in ("", "shared") else value
     if kind is bool:
@@ -363,6 +368,7 @@ def serve(a):
         watches = QtCore.Signal(list)
         schedules = QtCore.Signal(list)
         setting = QtCore.Signal(str, object)
+        lesson = QtCore.Signal(str, bool)   # what to read aloud, and whether it goes on: see whose.Lesson
         cleared = QtCore.Signal()
         draw = QtCore.Signal(object)        # a mark on the screen, or "clear": see Overlay
 
@@ -500,12 +506,17 @@ def serve(a):
     def setting(text):
         if text in ("silent=on", "silent=off"):         # for now only: never saved
             return silent(text == "silent=on")
+        if text in ("enrol=on", "enrol=off"):
+            return learn_voice() if text == "enrol=on" else lesson.stop()
         try:
             name, value = parse_setting(text)
         except ValueError as e:
             return show("error", str(e))
         if name == "desktop":
             return move(value)
+        if name == "only_me" and value and not whose.enrolled():
+            bridge.setting.emit(name, False)
+            return show("error", "First teach Peregrine your voice, on the settings page")
         conf.update(keys.save(**{name: value}))
         if name == "history":
             history.on = value
@@ -522,9 +533,47 @@ def serve(a):
         if name == "wait":
             speech.wait = value
             speech.tell(f"wait {value}")
+        if name == "only_me":
+            tell_voices()
         if name == "effort" and change_model(conf["model"], value):
             show("idle", f"Reasoning effort: {value}")
         bridge.setting.emit(name, value)
+
+    def tell_voices():
+        """Compare voices from now on, or no longer. Without the model everybody counts until it is there."""
+        speech.voice = conf["only_me"] and whose.enrolled()
+        if speech.voice and not prepare.speaker_ready():
+            try:
+                prepare.fetch_speaker()
+            except (RuntimeError, OSError) as e:
+                return print(e, flush=True)
+        speech.tell("voice" if speech.voice else "novoice")
+
+    def learn_voice():
+        """The user reads a few sentences aloud: see whose.Lesson."""
+        if not st["speech"]:
+            return bridge.lesson.emit(st.get("no_speech") or "Speech is still being set up. Try again when it is ready", False)
+        if not prepare.speaker_ready():
+            bridge.lesson.emit("Downloading the model that tells voices apart (26 MB)…", True)
+            try:
+                prepare.fetch_speaker()
+            except (RuntimeError, OSError) as e:
+                return bridge.lesson.emit(str(e), False)
+        agent.stop("")
+        voice.stop()
+        voice.release()
+        st["lesson"] = st["on"] and not silence.on      # whether it was listening before
+        listen(True)
+        lesson.start()
+
+    def learned(ok):
+        if ok:
+            conf.update(keys.save(only_me=True))
+            bridge.setting.emit("enrolled", True)
+            bridge.setting.emit("only_me", True)
+        tell_voices()
+        if not st["lesson"]:
+            listen(False)
 
     def move(monitor):
         """Work on a desktop of its own on that monitor, or on the user's ("")."""
@@ -635,11 +684,11 @@ def serve(a):
         bridge.setting.emit("silent", True)
         show("silent", SILENT)
 
-    def overhear(text):
+    def overhear(text, mine=True):
         """Silent, and something was said."""
-        if wish(text) is False:
+        if mine and wish(text) is False:
             return silent(False)
-        asked = silence.hear(text)
+        asked = silence.hear(text, mine)
         if asked is None:
             return
         st["typed"] = False
@@ -805,7 +854,7 @@ def serve(a):
         if kind == "open":
             if not st["open"] and st["on"]:
                 show("silent", SILENT) if silence.on else show("listening", "Listening")
-            st["open"] = True
+            st["open"], gate.passed = True, False
             return bridge.ready.emit("ears")
         if kind == "died":                  # for example, another program took the GPU's memory
             st["ready"] = st["open"] = False
@@ -829,16 +878,25 @@ def serve(a):
         if kind == "level":
             st["talking"] = time.monotonic()
             return
-        if silence.on:                      # nothing is planned ahead, printed or saved
-            if kind == "final" and text and not phantom(text):
-                overhear(text)
+        if lesson.hear(e):
+            st["heard"] = time.monotonic()
             return
         own = voice.recent(e.get("since", 0)) if kind in ("partial", "maybe", "final") else ""
+        mine = kind not in ("partial", "maybe", "final") or gate.mine(e, conf, own)
+        if silence.on:                      # nothing is planned ahead, printed or saved
+            if kind == "final" and text and not phantom(text):
+                overhear(text, mine)
+            return
+        if not mine and (kind != "partial" or voice.speaking):      # somebody else, or its own voice
+            if kind == "final" and voice.hold:
+                carry_on()
+            return
         if kind == "partial":               # only while Peregrine is talking
             if not voice.speaking:
                 ear.forget()
             elif st["on"] and ear.check(text, own):
                 cut_in(text)
+                gate.passed = True          # what follows in the same breath is the user's too
             elif not st["on"]:              # asleep or resting: the room may talk, but "stop" still works
                 st["stops"] = st.get("stops", 0) + 1 if stops(text, own) else 0
                 if st["stops"] == 2:
@@ -951,8 +1009,12 @@ def serve(a):
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
     speech, voice, ear = Speech(on_speech, conf["wait"]), Voice(on_voice), Interruption()
+    gate, lesson = whose.Gate(), whose.Lesson(speech.tell, bridge.lesson.emit, learned)
+    speech.voice = conf["only_me"] and whose.enrolled()
 
     def speak_and_hear():
+        if speech.voice and not prepare.speaker_ready():
+            threading.Thread(target=tell_voices, daemon=True).start()
         if conf["voice"]:
             voice.warm()
         if conf["wake"]:
@@ -996,6 +1058,7 @@ def serve(a):
     bridge.status.connect(splash.change)
     bridge.setting.connect(window.set_option)
     bridge.setting.connect(tray.set_option)
+    bridge.lesson.connect(window.lesson)
     if st.get("problem"):
         show("error", st["problem"])
     watcher.start()

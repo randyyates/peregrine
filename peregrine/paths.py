@@ -6,6 +6,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.expanduser("~/.local/share/peregrine")
 VAULT = os.environ.get("PEREGRINE_VAULT") or os.path.join(DATA, "vault")       # the Obsidian vault: see history.py
 VOICES = os.path.join(DATA, "voices")
+SPEAKER = "voxceleb_resnet34_LM.onnx"       # in VOICES: tells voices apart (see speaker.py)
+PROFILE = os.path.join(DATA, "voice-profile.json")      # what the user's own voice is like
 # The speech libraries: a checkout's own .venv if it has one, else the one set up on first start (see prepare.py).
 VENV = os.environ.get("PEREGRINE_VENV") or (os.path.join(ROOT, ".venv") if os.path.isdir(os.path.join(ROOT, ".venv"))
                                             else os.path.join(DATA, "venv"))

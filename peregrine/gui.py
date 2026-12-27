@@ -1,7 +1,7 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
 import math, os, threading, time
 from PySide6 import QtCore, QtGui, QtWidgets
-from . import actions, backends, keys, paths
+from . import actions, backends, keys, paths, whose
 from .board import curve, samples, scale_for
 from .voice import VOICES
 
@@ -980,6 +980,18 @@ class Window(QtWidgets.QWidget):
         self.wait.setToolTip("How long a silence ends what you say. After half a sentence it waits 0.6 s longer, after "
                              "“yes”, “no” or “stop” no more than 0.65 s")
         self.wait.valueChanged.connect(lambda ms: setting(f"wait={ms}"))
+        self.match = QtWidgets.QComboBox(accessibleName="How sure to be that it is your voice")
+        self.match.setToolTip("Relaxed: you are rarely missed, but a voice like yours may get through. Strict: the other way round")
+        for name, label in (("relaxed", "Relaxed"), ("normal", "Normal (default)"), ("strict", "Strict")):
+            self.match.addItem(label, name)
+        self.match.setCurrentIndex(self.match.findData(conf["voice_match"]))
+        self.match.activated.connect(lambda i: setting(f"voice_match={self.match.itemData(i)}"))
+        self.teach = QtWidgets.QPushButton()
+        self.teach.clicked.connect(lambda: setting("enrol=off" if self.teaching else "enrol=on"))
+        self.sentence = QtWidgets.QLabel(textFormat=T.PlainText, wordWrap=True, visible=False)
+        only_me = check("only_me", "Act only on my voice", "Other people, videos and Peregrine's own voice are ignored. Teach it your voice "
+                        "first. The comparison and your voice profile stay on this computer", conf["only_me"] and whose.enrolled())
+        self._taught(whose.enrolled())
         self.model = Models(conf["model"], use, self.models)
         self.effort = QtWidgets.QComboBox(accessibleName="Reasoning effort")
         self.effort.setToolTip("How much the model thinks before it acts. Low is the quickest; higher levels are slower and use more of "
@@ -1021,7 +1033,8 @@ class Window(QtWidgets.QWidget):
                           "again, or say “you can stop listening by yourself”. Speech is recognised on this computer either way"),
                     check("silent", "Silent mode", "For calls: Peregrine hears, but says and does nothing until you say “Hey Peregrine”. "
                           "What it heard in the last ten minutes goes to the model with what you then ask, and is not saved", False),
-                    line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait)]),
+                    line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait),
+                    only_me, line(self.teach, QtWidgets.QLabel("Match:"), self.match), self.sentence]),
                 ("Model", [model]),
                 ("Where Peregrine works", [self.where]),
                 ("Privacy and screen", [
@@ -1125,7 +1138,26 @@ class Window(QtWidgets.QWidget):
             column.addWidget(row)
         self.busy.setVisible(bool(self.watches.count() or self.schedules.count()))
 
+    def _taught(self, known):
+        """The switch works once Peregrine knows the user's voice."""
+        self.teaching, self.known = False, known
+        self.options["only_me"].setEnabled(known)
+        self.teach.setText("Teach it my voice again…" if known else "Teach it my voice…")
+
+    def lesson(self, text, on):
+        """What the user is to read aloud, or how that ended."""
+        self.sentence.setText(text)
+        self.sentence.show()
+        self._taught(self.known)
+        self.teaching = on
+        if on:
+            self.teach.setText("Stop")
+
     def set_option(self, name, value):
+        if name == "enrolled":
+            self._taught(value)
+        if name == "voice_match":
+            self.match.setCurrentIndex(self.match.findData(value))
         if name in self.options:
             self.options[name].setChecked(value)
         if name == "effort":

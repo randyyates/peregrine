@@ -1,11 +1,14 @@
 """Sets up what Peregrine needs beside its own code, the first time it starts: the speech libraries (about 4 GB
 with CUDA, 1.2 GB on a Mac, in paths.VENV) and the voice (about 350 MB, in paths.VOICES). Run again, it does only what is missing."""
-import os, shutil, subprocess, urllib.request
+import hashlib, os, shutil, subprocess, urllib.request
 from . import backends, paths
 
 PYTHON_VERSION = "3.13"                     # the speech libraries have no builds for the system's newer Python yet
 VOICE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 VOICE_FILES = ["kokoro-v1.0.onnx", "voices-v1.0.bin"]
+# Tells voices apart: WeSpeaker's own release of its ResNet34-LM model (CC BY 4.0), 26 MB
+SPEAKER = "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/"
+SPEAKER_SHA256 = "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"
 MARK = ".peregrine-ready"                   # written when the libraries are complete
 
 
@@ -24,6 +27,27 @@ def voice_ready(folder=None):
 
 def ready():
     return libraries_ready() and voice_ready()
+
+
+def speaker_ready(folder=None):
+    return os.path.exists(os.path.join(folder or paths.VOICES, paths.SPEAKER))
+
+
+def fetch_speaker(folder=None):
+    """Download the model that tells voices apart. Only acting on the user's voice alone needs it, so ready() does not ask for it."""
+    folder = folder or paths.VOICES
+    path = os.path.join(folder, paths.SPEAKER)
+    os.makedirs(folder, exist_ok=True)
+    try:
+        with urllib.request.urlopen(SPEAKER + paths.SPEAKER, timeout=30) as r:
+            data = r.read()
+    except OSError as e:
+        raise RuntimeError(f"Downloading the model that tells voices apart failed: {e}")
+    if hashlib.sha256(data).hexdigest() != SPEAKER_SHA256:
+        raise RuntimeError("The model that tells voices apart did not arrive whole. Try again")
+    with open(path + ".part", "wb") as f:
+        f.write(data)
+    os.replace(path + ".part", path)
 
 
 def uv():
@@ -67,4 +91,9 @@ def run(say=print, venv=None, folder=None, command=None, audio=None):
             except OSError as e:
                 raise RuntimeError(f"Downloading the voice failed: {e}")
             os.replace(path + ".part", path)
+    if not speaker_ready(folder):
+        try:
+            fetch_speaker(folder)
+        except RuntimeError as e:
+            print(e, flush=True)            # it is fetched when the user teaches Peregrine their voice
     say("Speech is ready")

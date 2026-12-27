@@ -1,17 +1,21 @@
 """Microphone -> text, all on this machine. Runs in the project's own venv.
 
 stdin:  "on" / "off" (microphone), "partials" / "whole" (report speech while it goes on), "cut" (forget
-        all but the last seconds), "wait MS" (silence after a whole sentence that ends a request)
-stdout: JSON lines: {"ev": ready | level | maybe | resume | final | partial | mic | open | error, ...}
+        all but the last seconds), "wait MS" (silence after a whole sentence that ends a request),
+        "voice" / "novoice" (compare what is said with the user's voice profile), "enrol" / "keep" / "profile" / "leave"
+        (make that profile: begin, the last sentence was right, save it, never mind)
+stdout: JSON lines: {"ev": ready | level | maybe | resume | final | partial | mic | open | profile | error, ...}
 
 "open": the microphone is on, so from now on it hears. "maybe" goes out after a short pause so the planner can start early; "final"
 follows if the silence lasts (longer after half a sentence, see actions.patience),
 "resume" if the speaker carried on. "since" is when
-the sound in a text began, on the clock that all programs share (time.monotonic).
+the sound in a text began, on the clock that all programs share (time.monotonic). "like" is how much the voice is like
+the user's, if that is compared, and "secs" how much speech there was to tell it by (see speaker.py).
 """
 import json, os, subprocess, sys, threading, time
+from concurrent import futures
 import numpy as np
-import actions, backends                # beside this file
+import actions, backends, speaker       # beside this file
 
 RATE, HOP = 16000, 1600                 # 100 ms steps
 MAYBE = 0.25                            # seconds of silence
@@ -22,6 +26,7 @@ listening, partials, cut = threading.Event(), threading.Event(), threading.Event
 wait = [actions.NORMAL]                             # seconds: see actions.patience
 lock, rec, mic = threading.Lock(), None, None       # the recorder and the microphone it was started on
 moved = threading.Event()                           # the default microphone is now another one
+judge, beside = speaker.Judge(), futures.ThreadPoolExecutor(1)       # whose voice it is, found out while the words are
 trouble = None                                      # why the microphone cannot be used, once told
 
 
@@ -41,7 +46,10 @@ def command(line):
     if word == "wait":
         wait[0] = max(0.3, min(3.0, int(arg) / 1000))
         return emit("wait", ms=round(wait[0] * 1000))
-    {"on": listening.set, "off": listening.clear, "partials": partials.set, "whole": partials.clear, "cut": cut.set}[word]()
+    if word == "profile":
+        return emit("profile", ok=judge.save())
+    {"voice": judge.load, "novoice": judge.off, "enrol": judge.enrol, "keep": judge.keep, "leave": judge.leave,
+     "on": listening.set, "off": listening.clear, "partials": partials.set, "whole": partials.clear, "cut": cut.set}[word]()
 
 
 def stdin_loop():
@@ -87,6 +95,15 @@ def load_or_tell():
                            "Typing still works")
         time.sleep(AGAIN)                   # the app starts us again when we end
         raise
+
+
+def understand(speech, said, transcribe):
+    """The text of these steps of sound and, at the same time, how much the voice is like the user's: {"text": ..., "like": ..., "secs": ...}.
+    said: which steps somebody talks in. Only those tell a voice: a pause has no more than the noise of the room."""
+    voice = [x for x, talks in zip(speech, said) if talks]
+    like = beside.submit(judge.like, np.concatenate(voice)) if voice and judge.busy() else None
+    text = transcribe(np.concatenate(speech))
+    return {"text": text, "like": like.result(), "secs": round(sum(map(len, voice)) / RATE, 1)} if like else {"text": text}
 
 
 def begin():
@@ -142,7 +159,7 @@ def listen(pipe, ch, vad, transcribe):
         raw = pipe.read(HOP * ch * 2)
         if len(raw) < HOP * ch * 2:
             if speech:                  # act on what was said before it went
-                emit("final", since=since, text=guessed if guessed is not None else transcribe(np.concatenate(speech)))
+                emit("final", since=since, **(guessed if guessed is not None else understand(speech, said, transcribe)))
             if moved.is_set():
                 return
             emit("error", text="the microphone stopped")
@@ -154,17 +171,19 @@ def listen(pipe, ch, vad, transcribe):
         talking = float(np.max(vad(tail[-15872:])[-3:])) > 0.5
         if speech is None:
             if talking:
-                speech, quiet, guessed, since, steps = [tail[-8000:]], 0.0, None, at - 0.5, 0
+                speech, said = [tail[-8000:-2 * HOP], tail[-2 * HOP:]], [False, True]
+                quiet, guessed, since, steps = 0.0, None, at - 0.5, 0
             continue
         speech.append(x)
+        said.append(talking)
         steps += 1
         if cut.is_set():
             cut.clear()
-            speech = speech[-WINDOW:]
+            speech, said = speech[-WINDOW:], said[-WINDOW:]
             since = max(since, at - WINDOW * HOP / RATE)
         if partials.is_set() and steps >= 3 and time.monotonic() - at < 0.15:
             steps = 0
-            emit("partial", since=max(since, at - WINDOW * HOP / RATE), text=transcribe(np.concatenate(speech[-WINDOW:])))
+            emit("partial", since=max(since, at - WINDOW * HOP / RATE), **understand(speech[-WINDOW:], said[-WINDOW:], transcribe))
         if talking:
             if guessed is not None:
                 emit("resume")
@@ -175,10 +194,10 @@ def listen(pipe, ch, vad, transcribe):
         quiet += HOP / RATE
         if quiet >= MAYBE and guessed is None:
             t = time.monotonic()
-            guessed = transcribe(np.concatenate(speech))
-            emit("maybe", text=guessed, since=since, ms=round((time.monotonic() - t) * 1000))
-        if guessed is not None and quiet >= actions.patience(guessed, wait[0]):
-            emit("final", text=guessed, since=since, waited=round(quiet * 1000), ended=at - quiet)
+            guessed = understand(speech, said, transcribe)
+            emit("maybe", **guessed, since=since, ms=round((time.monotonic() - t) * 1000))
+        if guessed is not None and quiet >= actions.patience(guessed["text"], wait[0]):
+            emit("final", **guessed, since=since, waited=round(quiet * 1000), ended=at - quiet)
             speech = None
 
 

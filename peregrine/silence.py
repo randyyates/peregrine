@@ -30,11 +30,11 @@ class Silence:
     def stop(self):
         self.on, self.heard, self.called = False, [], None
 
-    def hear(self, text):
-        """The request in what was said, "" if there was only its name, or None: not for Peregrine."""
-        now, called = self.clock(), self.called
-        self.called = None
-        m = CALLED.search(text)
+    def hear(self, text, mine=True):
+        """The request in what was said, "" if there was only its name, or None: not for Peregrine. mine: it was the user's voice."""
+        now, called = self.clock(), self.called if mine else None
+        self.called = None if mine else self.called
+        m = mine and CALLED.search(text)
         if m:
             request = m[1].strip()
             self.called = None if request else now
