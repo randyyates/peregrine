@@ -319,7 +319,7 @@ class AgentScheduleTest(unittest.TestCase):
         a.scheduler.add("in 20m", "check the oven")
         a.final("what have you got planned, and cancel the oven one")
         until(lambda: a.job is None)
-        self.assertIn("1. check the oven: at", p.asked[1])
+        self.assertRegex(p.asked[1], r"1\. check the oven: (tomorrow )?at")     # tomorrow, late in the evening
         self.assertEqual(a.scheduler.list, [])
 
     def test_a_task_runs_and_reports(self):
