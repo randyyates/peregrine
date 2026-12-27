@@ -24,6 +24,9 @@ LIVE_MOST = 3600                            # seconds a live watch may last
 LABEL_MAX = 60                              # characters: a label is a few words, never a paragraph
 TEXT_MAX = 600                              # what write puts on the board at once
 BOARD = ("off", "aside", "back")            # board "where" opens it there; these close it, put it aside, bring it back
+TASK_STATES = ("now", "waiting", "needs", "handed", "done", "first", "gone")
+QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"', re.S)
+TASK = re.compile(rf'(?:"?(\d+|all)"?(?=\s|$))?\s*(?:({"|".join(TASK_STATES)})(?=\s|$))?\s*((?:{QUOTED.pattern}\s*){{0,2}})', re.S)
 RISKY = re.compile(r"\b(sudo|rm|mkfs\S*|dd|shred|shutdown|reboot|pkexec)\s|\bgit\s+push|\|\s*(ba|z)?sh\b|>\s*/dev/(?!(?:null|stdout|stderr|tty)\b)", re.I)
 
 
@@ -77,6 +80,21 @@ def parse(line):
         if not text:
             raise ValueError(f'rule needs its text in quotes, maybe after the number of the rule it replaces, and maybe items=N: {line}')
         return verb, [m[1] or "", text, None if m[3] is None else 0 if m[3] == "any" else int(m[3])]
+    if verb == "task":                      # [number, "all" or "" (the one in progress, or a new one), state or "", texts]
+        m = TASK.fullmatch(re.sub(r"(?<!\S)\[|\](?!\S)", "", rest))       # some write brackets around what is optional
+        which, state = (m[1] or "", m[2] or "") if m else ("", "")
+        try:
+            texts = [t for t in (" ".join(json.loads(t, strict=False).split()) for t in QUOTED.findall(m[3])) if t] if m else []
+        except ValueError:
+            texts = []
+        if not (texts if not state else len(texts) < 2) or which == "all" and state not in ("waiting", "done", "gone"):
+            raise ValueError(f'task needs a few words in quotes, or a number and one of {", ".join(TASK_STATES)}: {line}')
+        return verb, [int(which) if which.isdigit() else which, state, texts]
+    if verb == "tasks":
+        word = rest.strip('" ').lower()
+        if word not in ("show", "hide", "go"):
+            raise ValueError(f'tasks needs "show", "hide" or "go": {line}')
+        return verb, [word]
     if verb == "recall":
         return verb, [rest.strip('"')]
     if verb == "watch":
@@ -244,6 +262,8 @@ INSTANT = [
     (r"(?:bring|put) (?:the |your )?(?:white ?)?board back|(?:show|give) me the (?:white ?)?board(?: again)?|board back",
      lambda m: ['board "back"']),
 ]
+LIST = re.compile(r"(?:(?:please|hey peregrine|peregrine|ok|okay) )*(?:(show|open|bring up)|hide|close|put away)(?: me)? (?:the|your|my) "
+                  r"(?:task list|list of tasks)(?: (?:again|please))*")      # needs no model, and interrupts nothing
 STOP = re.compile(r"(please )?(stop|cancel|never ?mind|stop it|halt|abort)( peregrine| that| now)?")
 AGREE = r"(?:yes|yeah|yep|yup|sure|sure thing|ok|okay|confirm|confirmed|approved|affirmative|do it|do that|go ahead|go for it|" \
         r"please do|that'll work|that will work|that works|works for me|that'll do|sounds good|sounds great|" \

@@ -266,6 +266,7 @@ class Watcher:
         self.sources = sources or {"claude": Claude(), "nova": Nova(), "build": Build()}
         self.lock, self.list = threading.RLock(), self._load()
         self.forgotten = lambda watches: None       # called with what the user no longer wants watched
+        self.happened = lambda w, events: None      # called when the state of a watch has changed: see tasks.py
 
     def start(self):
         self.changed(self.labels())
@@ -297,6 +298,17 @@ class Watcher:
         self._changed()
         return new["label"]
 
+    def tie(self, label):
+        """A task of the user is with what has that label: (kind, id), or None if it has no end to wait for. Such a watch goes on after a
+        question at the end, until that is answered."""
+        with self.lock:
+            w = next((w for w in self.list if w["label"] == label and w["kind"] != "nova"), None)
+            if not w:
+                return None
+            w["task"] = True
+        self._save()
+        return w["kind"], w["id"]
+
     def forget(self, name=""):
         """Stop watching what fits the name; all of it without one."""
         want = squash(name)
@@ -320,6 +332,7 @@ class Watcher:
                     self.list.append({"kind": of["kind"], "id": of["id"], "label": of["label"], "state": "busy", "keep": False,
                                       "until": self.clock() + LIFE, "due": 0})
             if again:
+                self.happened({**of, "state": "busy", "again": True}, [])
                 self._changed()
         return now is True
 
@@ -336,7 +349,10 @@ class Watcher:
         saved = lambda: json.dumps([{k: v for k, v in w.items() if k != "due"} for w in due])
         before = saved()
         for w in due:                       # not locked: Nova may take its time
-            w["due"] = now + self.sources[w["kind"]].every - 1
+            w["due"], state = now + self.sources[w["kind"]].every - 1, w.get("state")
+            if now > w["until"] and w.get("task") and state == "idle":
+                over.append(w)              # its question was told, and stands on the task list
+                continue
             if now > w["until"]:
                 found = [event(f"I've kept an eye on {w['label']} for a day, so I've stopped.", over=True)]
                 w["keep"] = False
@@ -346,7 +362,9 @@ class Watcher:
                 if not any(x is w for x in self.list):
                     continue                # forgotten meanwhile
             events += found
-            if any(e["over"] for e in found) and (not w["keep"] or w.get("state") == "gone" or w["kind"] == "build"):
+            if found or w.get("state") != state:
+                self.happened(w, found)
+            if any(e["over"] and not (e["ask"] and w.get("task")) for e in found) and (not w["keep"] or w.get("state") == "gone" or w["kind"] == "build"):
                 over.append(w)
         if over:
             self._end(over)
@@ -437,6 +455,10 @@ class Reporter:
         self._changed()
 
     # ---- whose turn it is ----
+    def due(self):
+        """Something is to be told at the next quiet moment."""
+        return bool(self.queue) and self._turn() is not None
+
     def limit(self):
         return self.rules.items() if self.rules else 0
 
