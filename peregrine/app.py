@@ -30,9 +30,10 @@ task is scheduled, the computer does not sleep and the screen does not lock.
 import argparse, getpass, json, os, re, signal, subprocess, sys, threading, time
 from . import actions, backends, keys, local, logs, paths, planner, prepare, schedule, whose
 from .backends import contract
-from .history import SHOWN, Apps, History, Personality, Phrases
+from .history import SHOWN, Apps, History, KeyFacts, Personality, Phrases
 from .lessons import Lessons
 from .monitors import spoken
+from .recollect import Recollection
 from .rules import Rules
 from .silence import Silence, wish
 from .watcher import Reporter, Watcher
@@ -381,10 +382,11 @@ def serve(a):
                                 "brief": False, "reply": False}     # listening for an answer to a report only; about to
     conf, silence = keys.settings(), Silence()
     history = History(conf["history"])
-    personality, apps, rules = Personality(history), Apps(history), Rules(history)
+    personality, facts, apps, rules = Personality(history), KeyFacts(history), Apps(history), Rules(history)
+    recollection = Recollection(history)
     lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
     planner.Planner.note = staticmethod(lambda: own_note(conf["desktop"], overlay.named) + personality.note() + apps.note() +
-                                        lessons.note() + history.note())
+                                        lessons.note() + facts.note() + history.note() + recollection.fresh())
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
 
     def show(state, text):
@@ -401,8 +403,11 @@ def serve(a):
         try:
             history.add(state, text)
             personality.new += state == "said"
+            facts.new += state == "said"
         except OSError as e:                # a full disk must not stop the assistant
             print(f"history not saved: {e}", flush=True)
+        if state in ("said", "say"):
+            recollection.think()            # between requests, and between the steps of one
         if state in ("say", "acting", "confirm"):
             st["brief"] = False             # it was an answer: now this is a conversation
             ended = st.pop("ended", None)
@@ -614,7 +619,8 @@ def serve(a):
             os.truncate(LOG, 0)             # it has the words too
         with agent.planner.lock:
             agent.planner.close()           # the model forgets as well
-        personality.new, voice.cut, agent.missed = 0, None, []
+        recollection.forget()
+        personality.new, facts.new, voice.cut, agent.missed = 0, 0, None, []
         agent.planner.warm()
         bridge.cleared.emit()
         show("idle", "History cleared")
@@ -626,6 +632,18 @@ def serve(a):
                 print("personality updated", flush=True)
         except Exception as e:              # it can wait until after the next conversation
             print(f"personality not updated: {e}", flush=True)
+
+    noting = threading.Lock()
+
+    def note_down():
+        """Keep the key facts up to date between requests, so that a new conversation can begin with them at once."""
+        with noting:
+            start = time.monotonic()
+            try:
+                if facts.grow(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text)):
+                    print(f"key facts updated in {time.monotonic() - start:.1f}s", flush=True)
+            except Exception as e:          # the next time takes these messages along
+                print(f"key facts not updated: {e}", flush=True)
 
     def change_model(spec, effort):
         try:
@@ -967,6 +985,8 @@ def serve(a):
             print(f"heard in {e['ms']} ms: {text}", flush=True)
             if text:
                 show("hearing", text)
+            if text:
+                recollection.think(text)    # beside the planning, which does not wait for it
             if text and conf["voice"]:
                 voice.wake()
             agent.maybe(text)
@@ -1010,6 +1030,7 @@ def serve(a):
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
     watcher.forgotten = reporter.forget
+    agent.recollection = recollection
     agent.rules, agent.reports, agent.fit = rules, reporter, lambda: fit()
     agent.talking = lambda: voice.speaking or voice.hold or time.monotonic() - st["talking"] < 1
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
@@ -1103,6 +1124,9 @@ def serve(a):
             st["heard"] = now               # speech recognition is still loading
         if silence.on and pill.isVisible() and not agent.job and not agent.question and now - st["used"] > 8:
             pill.hide()                     # others may see the screen
+        if facts.due() and not (agent.job or agent.acting or silence.on or noting.locked()):
+            facts.new = 0
+            run(note_down)()
         due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting))
         if due == "warn":
             st["warned"] = st["heard"]

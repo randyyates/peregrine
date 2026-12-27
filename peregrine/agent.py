@@ -46,6 +46,7 @@ class Agent:
         self.setting = setting              # changes one of the user's settings, as "name=value"
         self.hints, self.remember = hints, remember     # lasting notes on apps
         self.watcher = watcher              # keeps an eye on things while this is idle
+        self.recollection = None            # what was said earlier and bears on this: see recollect.py
         self.rules = None                   # the user's standing rules: see rules.py
         self.reports = None                 # what waits to be told unasked, in turn: see watcher.Reporter
         self.fit = lambda: None             # looks whether the scheduled tasks fit the rules: see Scheduler.refit
@@ -547,6 +548,8 @@ class Agent:
             seen = self._look()
             if seen:
                 prompt = f"{seen}\n{prompt}"
+            recollected = self.recollection.take(turn > 0) if self.recollection and not auto else ""       # at the last moment: it may have grown
+            prompt = recollected + prompt
             shot = clip or self.desktop.jpeg
             if shot is None:                # never an old picture: the model is told, and tells the user
                 why = getattr(self.desktop, "blind", "") or "no picture came from the screen"
@@ -560,6 +563,8 @@ class Agent:
                   (f", conversation {used:,} tokens" if isinstance(used, int) else ""), flush=True)
             if cancelled():
                 return
+            if recollected:
+                self.recollection.gave()
             self.told, answered = note or self.told, False
             end = state["end"]
             if end and end[0] == "confirm" and auto:
