@@ -189,6 +189,19 @@ class ResizeTest(unittest.TestCase):
         self.rest(w)
         self.assertEqual(bar.value(), bar.maximum())
 
+    def test_nor_does_it_move_when_the_view_begins_between_two_messages(self):
+        w = self.window(900)
+        chat, bar = w.chat, w.chat.verticalScrollBar()
+        above, top = next((a, b) for a, b in zip(chat.items[30:], chat.items[31:]) if a.height() > 3 * chat.items[0].height())
+        bar.setValue(above.y() + above.height())        # the last of a long one, which grows, is just out of view
+        at = top.y() - bar.value()
+        self.assertGreater(at, 0)
+        for wide in (800, 650, 520):
+            w.resize(wide, 700)
+            app.processEvents()
+        self.rest(w)
+        self.assertEqual(top.y() - bar.value(), at)
+
 
 class ScheduleRowsTest(unittest.TestCase):
     def test_tasks_can_be_cancelled_from_the_window(self):
