@@ -1,5 +1,5 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
-import math, os, threading, time
+import bisect, math, os, threading, time
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import actions, backends, keys, paths, whose
 from .board import curve, samples, scale_for
@@ -769,22 +769,51 @@ class Overlay(QtCore.QObject):
 
 
 class Chat(QtWidgets.QScrollArea):
-    """The conversation: the user's bubbles on the right, Peregrine's on the left, its steps as small notes."""
+    """The conversation: the user's bubbles on the right, Peregrine's on the left, its steps as small notes.
+    To measure a message takes a millisecond or two. So while the window is resized only those in view are measured anew at
+    each step, and the others once it has come to rest, a few at a time. Until 0.17.2 all were, up to 500 at every step."""
     KEEP = 500
+    REST, BATCH = 120, 0.008                # ms without a resize before the others are measured, and seconds of that at a time
     LOOKS = {"you": "background: #2563eb; color: white", "peregrine": "background: rgba(127, 127, 127, 60); color: palette(text)",
              "alert": "background: rgba(255, 92, 92, 60); border: 1px solid #ff5c5c; color: palette(text)"}
 
     def __init__(self):
         super().__init__(widgetResizable=True, horizontalScrollBarPolicy=T.ScrollBarAlwaysOff)
         self.items, self.speaker, self.follow = [], None, True
+        self.anchor, self.placing = None, False     # while the user reads further up: (the message at the top, how far below it is)
+        self.late = QtCore.QTimer(self, singleShot=True)
+        self.late.timeout.connect(self._catch_up)
         inside = QtWidgets.QWidget()
+        inside.setMinimumWidth(1)           # as wide as the view, also while a message out of view is still too wide for it
         self.column = QtWidgets.QVBoxLayout(inside)
         self.column.setSpacing(4)
         self.column.addStretch(1)           # a short conversation sits at the bottom
         self.setWidget(inside)
         bar = self.verticalScrollBar()
-        bar.valueChanged.connect(lambda v: setattr(self, "follow", v >= bar.maximum()))
-        bar.rangeChanged.connect(lambda *_: self.follow and bar.setValue(bar.maximum()))
+        bar.valueChanged.connect(self._scrolled)
+        bar.rangeChanged.connect(self._place)
+
+    def _scrolled(self, value):
+        self.follow = value >= self.verticalScrollBar().maximum()
+        if not self.placing:
+            self.anchor = None if self.follow else self._top()
+            if self.late.isActive():
+                self._fit_seen()
+
+    def _top(self):
+        """The first message in view, and how far below the top it begins: 0 or less, unless there is a gap."""
+        value = self.verticalScrollBar().value()
+        first = bisect.bisect_right(self.items, value, key=lambda label: label.y()) - 1
+        return (self.items[max(0, first)], self.items[max(0, first)].y() - value) if self.items else None
+
+    def _place(self, *_):
+        """The heights have changed: stay at the end, or at the message the user reads."""
+        bar, self.placing = self.verticalScrollBar(), True
+        if self.follow:
+            bar.setValue(bar.maximum())
+        elif self.anchor:
+            bar.setValue(self.anchor[0].y() - self.anchor[1])
+        self.placing = False
 
     def message(self, speaker, text, alert=False):
         if speaker != self.speaker:
@@ -806,34 +835,75 @@ class Chat(QtWidgets.QScrollArea):
             old = self.items.pop()
             self.column.removeWidget(old)
             old.deleteLater()
-        self.speaker = None
+        self.speaker = self.anchor = None
 
     def _add(self, text, speaker, style):
         label = QtWidgets.QLabel(text, textFormat=T.PlainText, wordWrap=True,
                                  textInteractionFlags=T.TextSelectableByMouse)
         label.setStyleSheet(f"QLabel {{ {style} }}")
+        label.natural = label.limit = None  # its width on one line, and the widest it could be when it was last measured
         self.speaker = speaker
         self.items.append(label)
         self.column.addWidget(label, 0, T.AlignRight if speaker == "you" else T.AlignLeft)
         self._fit(label)
         if len(self.items) > self.KEEP:
             old = self.items.pop(0)
+            if self.anchor and self.anchor[0] is old:
+                self.anchor = None
             self.column.removeWidget(old)
             old.deleteLater()
 
     def _fit(self, label):
         """As wide as its text, up to most of the window. QLabel alone wraps far too early."""
-        label.ensurePolished()
-        label.setWordWrap(False)
-        wide = label.sizeHint().width()
-        label.setWordWrap(True)
-        wide = min(wide, round(self.viewport().width() * 0.8))
+        limit = round(self.viewport().width() * 0.8)
+        if label.limit == limit:
+            return
+        before, label.limit = label.limit, limit
+        if label.natural is None:
+            label.ensurePolished()
+            label.setWordWrap(False)
+            label.natural = label.sizeHint().width()
+            label.setWordWrap(True)
+            policy = label.sizePolicy()     # its size is set here: the layout need not ask each for its height at every width
+            policy.setHeightForWidth(False)
+            label.setSizePolicy(policy)
+        elif label.natural <= min(before, limit):
+            return                          # on one line before and now
+        wide = min(label.natural, limit)
         label.setMinimumSize(0, 0)          # an earlier fixed height would limit heightForWidth
         label.setMaximumSize(16777215, 16777215)
         label.setFixedSize(wide, label.heightForWidth(wide))
 
+    def _fit_seen(self):
+        """Fit the messages in view."""
+        high, top = self.viewport().height(), None if self.follow else self._top()
+        if top:
+            seen = self.items[self.items.index(top[0]):]
+            high -= min(0, top[1])          # the part of the first one that is out of view comes on top
+            self.anchor = self.anchor or top
+        else:
+            seen = reversed(self.items)
+        for label in seen:
+            self._fit(label)
+            high -= label.height()
+            if high < 0:
+                break
+
+    def _catch_up(self):
+        """Fit the rest, for a moment at a time, so that the window keeps up with the mouse meanwhile."""
+        self._fit_seen()
+        end = time.monotonic() + self.BATCH
+        for label in reversed(self.items):
+            self._fit(label)
+            if time.monotonic() > end:
+                return self.late.start(0)
+
     def changeEvent(self, event):
         super().changeEvent(event)
+        if event.type() == QtCore.QEvent.FontChange:
+            for label in self.items:
+                label.natural = label.limit = None
+            self.late.start(0)
         if event.type() == QtCore.QEvent.PaletteChange:     # style sheets keep the old theme's colours
             for label in self.items:
                 style = label.styleSheet()
@@ -842,9 +912,9 @@ class Chat(QtWidgets.QScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_seen()                    # a higher window shows more of them
         if event.size().width() != event.oldSize().width():
-            for label in self.items:
-                self._fit(label)
+            self.late.start(self.REST)
 
 
 class Voices(QtWidgets.QScrollArea):

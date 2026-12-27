@@ -120,6 +120,76 @@ class SaidTest(unittest.TestCase):
                          [("said", "say hello to me please"), ("say", "Hello")])
 
 
+class ResizeTest(unittest.TestCase):
+    """In 0.17.2 a long conversation made the window lag behind the mouse: every step measured every message anew."""
+    WORDS = "the window follows the mouse while a long conversation with many wrapped lines is open in it ".split()
+
+    def window(self, wide, high=700):
+        nothing = lambda *_: None
+        w = Window(COLORS, nothing, nothing, nothing, nothing, dict(keys.DEFAULTS), nothing)
+        w.resize(wide, high)
+        for i in range(80):
+            text = f"{i} " + " ".join(self.WORDS * (1 + i % 4) if i % 3 else self.WORDS[:3])
+            w.chat.message("you" if i % 5 == 0 else "peregrine", text) if i % 2 else w.chat.note(text)
+        w.chat.BATCH = 60                   # all at once: this is not what is tested
+        w.show()
+        self.addCleanup(w.hide)
+        self.rest(w)
+        del w.chat.BATCH
+        return w
+
+    def rest(self, w):
+        spin(lambda: not w.chat.late.isActive() and not app.processEvents(), 60)
+        for _ in range(3):
+            app.processEvents()             # the layout comes after the last of them was measured
+
+    def test_a_step_measures_only_the_messages_in_view(self):
+        w = self.window(800)
+        chat = w.chat
+        self.assertFalse(any(label.hasHeightForWidth() for label in chat.items))    # or the layout would measure each itself
+        for step, up in ((1, False), (2, False), (3, True), (4, True)):
+            if up:
+                chat.verticalScrollBar().setValue(chat.verticalScrollBar().maximum() // 2)
+            measured = []
+            with mock.patch.object(type(chat), "_catch_up", lambda self: None), \
+                    mock.patch.object(chat, "_fit", lambda label: (measured.append(label), type(chat)._fit(chat, label))):
+                w.resize(800 - 20 * step, 700 + step)
+                app.processEvents()
+            limit = round(chat.viewport().width() * 0.8)
+            seen = [label for label in chat.items if not label.visibleRegion().isEmpty()]
+            self.assertTrue(seen)
+            self.assertEqual({label.limit for label in seen}, {limit})
+            self.assertLess(len({*measured}), 40)
+            self.assertLess(sum(label.limit == limit for label in chat.items), 40)
+
+    def test_all_are_right_once_it_rests(self):
+        w = self.window(900)
+        for wide in (860, 700, 520, 640):
+            w.resize(wide, 700)
+            app.processEvents()
+        self.assertEqual(w.chat.widget().width(), w.chat.viewport().width())    # messages still too wide do not widen it
+        self.rest(w)
+        self.assertEqual([label.size() for label in w.chat.items], [label.size() for label in self.window(640).chat.items])
+        bar = w.chat.verticalScrollBar()
+        self.assertEqual(bar.value(), bar.maximum())
+
+    def test_what_the_user_reads_stays_in_place(self):
+        w = self.window(900)
+        chat, bar = w.chat, w.chat.verticalScrollBar()
+        bar.setValue(bar.maximum() // 2)
+        top = next(label for label in chat.items if not label.visibleRegion().isEmpty())
+        at = top.y() - bar.value()
+        for wide in (800, 650, 520):
+            w.resize(wide, 700)
+            app.processEvents()
+        self.assertEqual(top.y() - bar.value(), at)
+        self.rest(w)
+        self.assertEqual(top.y() - bar.value(), at)
+        chat.message("peregrine", "New")                # still brings the view down
+        self.rest(w)
+        self.assertEqual(bar.value(), bar.maximum())
+
+
 class ScheduleRowsTest(unittest.TestCase):
     def test_tasks_can_be_cancelled_from_the_window(self):
         nothing, cancelled = (lambda *_: None), []
