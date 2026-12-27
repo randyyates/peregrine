@@ -31,7 +31,7 @@ class Pill(QtWidgets.QWidget):
     def change(self, state, text):
         if state == "finished":
             return
-        if state == "off" and not text:
+        if state in ("off", "resting") and not text:
             return self.hide()          # with words, such as why it stopped listening, it says so first
         metrics = QtGui.QFontMetrics(self.font())
         self.state, self.text = state, metrics.elidedText(" ".join(text.split()), T.ElideRight, 1400)
@@ -91,7 +91,7 @@ class Splash(QtWidgets.QWidget):
         self._look()
 
     def change(self, state, text):
-        if state in ("error", "off"):
+        if state in ("error", "off", "resting", "stopped"):
             self.done()                         # there is nothing to wait for, and the words are to be seen
 
     def done(self):
@@ -1122,22 +1122,28 @@ class TaskList(QtWidgets.QFrame):
         self.fit()
 
 
+EARS = (("listen", "Listen", "#3ddc84", "#14141a", "Listen to everything you say"),
+        ("pause", "Pause", "#f2c14e", "#14141a", "Stop listening until you say “Hey Peregrine” or “start listening”"),
+        ("off", "Off", "#c4202a", "white", "Switch listening off. Nothing you say starts it again, only a click here. Typing still works"))
+MODES = {"listening": "listen", "resting": "pause", "stopped": "off", "off": None, "silent": None}      # by state: which of these is on
+
+
 class Window(QtWidgets.QWidget):
     """Two pages: the conversation, and the settings behind the gear."""
-    def __init__(self, colors, ask, toggle, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
+    def __init__(self, colors, ask, listen, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
                  preview=lambda voice: None, models=lambda: ([], []), tasks=lambda what, n: None):
         super().__init__()
         self.models = models                # fetches the live model list: see Models
         self.stop_watching, self.unschedule = forget, unschedule
-        self.colors, self.ask, self.listening = colors, ask, False
+        self.colors, self.ask, self.deaf = colors, ask, None        # deaf: what the status says while it is paused or off
         self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
         self.resize(460, 560)
         self.pages = QtWidgets.QStackedLayout(self)
-        self.pages.addWidget(self._conversation(toggle, setting, conf["task_list"], tasks))
+        self.pages.addWidget(self._conversation(listen, setting, conf["task_list"], tasks))
         self.pages.addWidget(self._settings(conf, use, setting, clear, preview))
         self.box.setFocus()
 
-    def _conversation(self, toggle, setting, listed, tasks):
+    def _conversation(self, listen, setting, listed, tasks):
         logo, name = QtWidgets.QLabel(), QtWidgets.QLabel("<b style='font-size:20pt'>Peregrine</b>")
         logo.setPixmap(icon().pixmap(72, 72))
         self.status = QtWidgets.QLabel(f"Press {backends.load('system').FACTS['shortcut']} and talk, or type below")
@@ -1155,8 +1161,16 @@ class Window(QtWidgets.QWidget):
         self.chat, self.last = Chat(), None
         self.box = QtWidgets.QLineEdit(placeholderText="Ask Peregrine to do something…")
         self.box.returnPressed.connect(self.send)
-        self.button = QtWidgets.QPushButton("Listen")
-        self.button.clicked.connect(lambda: toggle())
+        self.ears, switch = {}, QtWidgets.QHBoxLayout()         # one of them is on, and shows whether it listens
+        switch.setSpacing(4)
+        for how, label, back, ink, tip in EARS:
+            b = self.ears[how] = QtWidgets.QPushButton(label, checkable=True, toolTip=tip)
+            b.setStyleSheet(f"QPushButton {{ padding: 6px; border: 1px solid rgba(127, 127, 127, 120); border-radius: 6px }}"
+                            f"QPushButton:hover {{ border-color: {back} }} QPushButton:focus {{ border: 2px solid palette(highlight); padding: 5px }}"
+                            f"QPushButton:checked {{ background: {back}; color: {ink}; font-weight: bold }}")
+            b.clicked.connect(lambda _=False, how=how: (self._ears(self.mode), listen(how)))    # it is on once the app says so
+            switch.addWidget(b, 1)
+        self.mode = None
         page = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(page)
         top, words, bottom = QtWidgets.QHBoxLayout(), QtWidgets.QVBoxLayout(), QtWidgets.QHBoxLayout()
@@ -1167,8 +1181,8 @@ class Window(QtWidgets.QWidget):
         top.addWidget(self.list_button, 0, T.AlignTop)
         top.addWidget(self.gear, 0, T.AlignTop)
         bottom.addWidget(self.box, 1)
-        bottom.addWidget(self.button)
         layout.addLayout(top)
+        layout.addLayout(switch)
         layout.addWidget(self.tasks)
         layout.addWidget(self.chat, 1)
         layout.addLayout(bottom)
@@ -1313,16 +1327,23 @@ class Window(QtWidgets.QWidget):
         self.last = text
         self.chat.message("you", text)
 
+    def _ears(self, mode):
+        self.mode = mode
+        for how, b in self.ears.items():
+            b.setChecked(how == mode)
+
     def change(self, state, text):
         if state == "finished":
-            return
-        if state in ("listening", "off"):
-            self.listening = state == "listening"
-            self.button.setText("Stop listening" if self.listening else "Listen")
-        if state == "silent":
-            self.button.setText("End silent mode")
+            if not self.deaf:
+                return
+            state, text = self.deaf         # a typed request is done: say again that it does not hear
+        if state in MODES:
+            self._ears(MODES[state])
+            self.ears["listen"].setText("End silent mode" if state == "silent" else "Listen")
+            text = text or {"off": "Not listening. Click Listen to start", "resting": "Paused. Say “Hey Peregrine” to start"}.get(state, "")
+            self.deaf = (state, text) if state in ("resting", "stopped") else None
         self.status.setText(f"<span style='color:{self.colors[state]}'>●</span> " +
-                            (text or ("Not listening" if state == "off" else state.capitalize()))
+                            (text or state.capitalize())
                             .replace("&", "&amp;").replace("<", "&lt;"))
         if text and state in ("say", "confirm", "error"):
             self.chat.message("peregrine", text, alert=state != "say")
@@ -1411,12 +1432,16 @@ class Window(QtWidgets.QWidget):
 
 
 class Tray(QtWidgets.QSystemTrayIcon):
-    def __init__(self, window, toggle, quit_, colors, setting=lambda text: None):
+    def __init__(self, window, listen, quit_, colors, setting=lambda text: None):
         super().__init__(icon())
-        self.window, self.colors, self.state = window, colors, None
+        self.window, self.colors, self.state, self.mode = window, colors, None, "off"
         self.menu = QtWidgets.QMenu()
         self.menu.addAction("Open Peregrine", window.bring_up)
-        self.listen = self.menu.addAction("Start listening", lambda: toggle())
+        self.ears = {how: self.menu.addAction(label, lambda how=how: (self._ears(), listen(how))) for how, label in (
+            ("listen", "Listen"), ("pause", "Pause (your voice starts it again)"), ("off", "Off (only a click starts it again)"))}
+        for action in self.ears.values():
+            action.setCheckable(True)
+        self.menu.addSeparator()
         self.silent = self.menu.addAction("Silent mode")
         self.silent.setCheckable(True)
         self.silent.triggered.connect(lambda on: setting(f"silent={'on' if on else 'off'}"))
@@ -1431,12 +1456,22 @@ class Tray(QtWidgets.QSystemTrayIcon):
         if name == "silent":
             self.silent.setChecked(value)
 
+    def _ears(self):
+        for how, action in self.ears.items():
+            action.setChecked(how == MODES[self.mode])
+
     def change(self, state, _text):
+        if state == "finished" and self.mode in ("resting", "stopped"):
+            state = self.mode               # a typed request is done: show again that it does not hear
         if state in ("finished", self.state):
             return
         self.state = state
-        if state in ("listening", "off", "silent"):
-            self.listen.setText({"listening": "Stop listening", "silent": "End silent mode"}.get(state, "Start listening"))
+        if state in MODES:
+            self.mode = state
+            self._ears()
+            self.ears["listen"].setText("End silent mode" if state == "silent" else "Listen")
+            self.setToolTip({"listening": "Peregrine: listening", "resting": "Peregrine: paused", "stopped": "Peregrine: listening is off",
+                             "silent": "Peregrine: silent"}.get(state, "Peregrine: not listening"))
         pic = icon().pixmap(64, 64)
         if state != "off":
             p = QtGui.QPainter(pic)

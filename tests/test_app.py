@@ -69,7 +69,7 @@ class ReportTest(unittest.TestCase):
         """It would put "speech does not work" in the place of the report."""
         with open(os.path.join(ROOT, "peregrine", "app.py")) as f:
             tick = f.read().split("    def tick():")[1].split("timer = ")[0]
-        self.assertRegex(tick, r'elif st\["speech"\] and not st\["paused"\]:.*\n\s+run\(listen\)\(True, True\)')
+        self.assertRegex(tick, r'elif st\["speech"\] and not st\["paused"\] and not st\["stopped"\]:.*\n\s+run\(listen\)\(True, True\)')
 
 
 class WakeTest(unittest.TestCase):
@@ -77,24 +77,27 @@ class WakeTest(unittest.TestCase):
         for text, rest in (("Hey Peregrine.", ""), ("Peregrine", ""), ("Hey, Peregrine, open Slack.", "open Slack."), ("HeyPeregrine.", ""),
                            ("Perry, what time is it?", "what time is it?")):
             self.assertEqual(voice.woken(text), rest, text)
-        for text in ("The peregrine is a falcon.", "They said hey.", ""):
+        for text in ("The peregrine is a falcon.", "Peregrines are falcons.", "They said hey.", ""):
             self.assertIsNone(voice.woken(text), text)
 
     def test_resting_it_must_be_greeted(self):
         """The user asked it to stop listening: a mention of the name is not a call."""
-        for text, rest in (("Hey Peregrine.", ""), ("Okay, Peregrine, open Slack.", "open Slack."), ("HeyPeregrine", ""), ("Hello Peregrin!", "")):
+        for text, rest in (("Hey Peregrine.", ""), ("Okay, Peregrine, open Slack.", "open Slack."), ("HeyPeregrine", ""), ("Hello Peregrin!", ""),
+                           ("Hey peregrines", ""), ("High Peregrine.", ""), ("Hi Peregrines, open Slack.", "open Slack.")):     # as it is misheard
             self.assertEqual(voice.woken(text, resting=True), rest, text)
-        for text in ("Peregrine is resting now.", "Perry called.", "I said hey Peregrine and nothing happened.", "Hey, are you there?"):
+            self.assertEqual(voice.woken(text), rest, text)
+        for text in ("Peregrine is resting now.", "Peregrines are falcons.", "Perry called.", "I said hey Peregrine and nothing happened.", "Hey, are you there?"):
             self.assertIsNone(voice.woken(text, resting=True), text)
 
     def test_the_name_run_together_with_a_command(self):
         self.assertEqual(voice.switch("HeyPeregrine, start listening."), "resume")
+        self.assertEqual(voice.switch("Peregrines start listening."), "resume")
         self.assertEqual(voice.switch("Hey Peregrine, stop listening."), "pause")
 
     def test_the_setting_decides_and_no_local_model_is_asked(self):
         with open(os.path.join(ROOT, "peregrine", "app.py")) as f:
             heard = f.read().split("    def on_speech(e):")[1].split("    desk.start()")[0]
-        self.assertIn('woken(text, st["paused"]) if kind == "final" and conf["wake"] else None', heard)
+        self.assertIn('woken(text, st["paused"]) if kind == "final" and (conf["wake"] or st["paused"]) else None', heard)
         self.assertLess(heard.index("woken(text"), heard.index("run(called)(text)"))
 
 

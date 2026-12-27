@@ -51,9 +51,11 @@ BETWEEN, ANSWER = 2, 10                     # quiet seconds before the next task
 WARN = 10                                   # seconds of warning on the pill before it stops listening
 COLORS = {"off": "#7d8597", "listening": "#3ddc84", "hearing": "#3ddc84", "thinking": "#ffb02e", "acting": "#4c9aff",
           "recording": "#ff2d2d", "say": "#c58bff", "confirm": "#ff5c5c", "held": "#ff5c5c", "error": "#ff5c5c", "idle": "#3ddc84",
-          "silent": "#7d8597"}
+          "silent": "#7d8597", "resting": "#f2c14e", "stopped": "#e5484d"}
 
 SILENT = "Silent. Say “Hey Peregrine” when you need me"
+RESTING = "Paused. Say “Hey Peregrine” or “start listening”"
+STOPPED = "Off. Nothing you say starts it. Click Listen in Peregrine's window"
 
 class Speech:
     """The speech worker. It starts on first use: it takes about 2 GB of GPU memory."""
@@ -385,6 +387,8 @@ def serve(a):
                                 "typed": False,         # the last request, not spoken
                                 "brief": False, "reply": False}     # listening for an answer to a report only; about to
     conf, silence = keys.settings(), Silence()
+    st["stopped"] = conf.get("stopped", False)      # switched off with a click, and only a click ends that. No setting: --set has no way to it
+    changing = threading.RLock()            # whether it listens
     history = History(conf["history"])
     personality, facts, apps, rules = Personality(history), KeyFacts(history), Apps(history), Rules(history)
     recollection = Recollection(history)
@@ -543,7 +547,9 @@ def serve(a):
         if name == "voice_name":
             sample()
         if name == "wake" and not st["on"] and st["speech"]:
-            speech.listen(value or st["paused"])
+            hear(value or st["paused"])
+            if not st["paused"] and not st["stopped"]:
+                show("resting" if value else "off", "")
         if name == "lock":
             awake()
         if name == "sleep":
@@ -569,6 +575,8 @@ def serve(a):
 
     def learn_voice():
         """The user reads a few sentences aloud: see whose.Lesson."""
+        if st["stopped"]:
+            return bridge.lesson.emit(STOPPED, False)
         if not st["speech"]:
             return bridge.lesson.emit(st.get("no_speech") or "Speech is still being set up. Try again when it is ready", False)
         if not prepare.speaker_ready():
@@ -683,17 +691,43 @@ def serve(a):
             return silent(False)
         listen(not st["on"])
 
-    def pause():
-        """Ignore everything but what ends this: "Hey Peregrine" if wake is on, a phrase, or being asked back in other words.
+    def hear(on):
+        """Open or close the microphone. Every way to open it leads through here: switched off, it stays closed."""
+        with changing:
+            speech.listen(on and not st["stopped"])
+
+    def ears(how):
+        """The user clicked "listen", "pause" or "off". Nothing else ends "off"."""
+        if how != "off" and not st["speech"]:
+            return listen(True)             # says why not
+        lesson.stop()
+        if how != "listen":
+            agent.stop("")
+            voice.stop()
+            voice.release()
+        with changing:
+            st["stopped"] = how == "off"
+            st["on"] = st["on"] or how == "pause"           # to pause also from asleep or off
+        pause(aloud=False) if how == "pause" else listen(how == "listen")
+        conf.update(keys.save(stopped=how == "off"))        # also after a restart
+
+    def pause(aloud=True):
+        """Ignore everything but what ends this: "Hey Peregrine", a phrase, or being asked back in other words.
         The microphone stays open; nothing leaves this machine."""
-        if not st["on"]:
-            return                          # a typed request: the microphone is closed already
-        loud()
-        st.update(on=False, paused=True)    # first, so that nothing said meanwhile counts
-        show("say", "I'll rest, then. Just ask when you want me back.")
-        show("off", "Resting. Ask me back, or say “start listening”")
-        if not local.warm():
-            show("off", "Resting. Say “Hey Peregrine” or “start listening”" if conf["wake"] else "Resting. Say “start listening”")
+        with changing:
+            if not st["on"]:
+                return                      # a typed request: the microphone is closed already
+            loud()
+            st.update(on=False, paused=True, brief=False, reply=False)      # first, so that nothing said meanwhile counts
+            hear(True)
+        if aloud:
+            show("say", "I'll rest, then. Just ask when you want me back.")
+        show("resting", RESTING)
+        run(ask_back)()
+
+    def ask_back():
+        if local.warm() and st["paused"]:
+            show("resting", f"{RESTING}, or ask me back in other words")
 
     def loud():
         """No longer silent, whatever comes instead."""
@@ -707,13 +741,16 @@ def serve(a):
         if not st["speech"]:
             loud()
             return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
+        if st["stopped"]:
+            loud()
+            return show("stopped", STOPPED)
         if not silence.on:
             agent.stop("")
             silence.start()
             voice.stop()
             voice.release()
             st.update(on=True, paused=False, brief=False, reply=False, heard=time.monotonic())
-            speech.listen(True)
+            hear(True)
         bridge.setting.emit("silent", True)
         show("silent", SILENT)
 
@@ -749,6 +786,8 @@ def serve(a):
         if not what:
             return agent.final(text, early)
         show("said", text)
+        if st["stopped"]:
+            return show("stopped", STOPPED)
         if what == "pause":
             return pause()
         if not st["on"]:
@@ -889,15 +928,18 @@ def serve(a):
         """brief: for an answer to a report. The screen is shared only if there is one. why: said on the pill when it stops."""
         if on and not st["speech"]:
             return show("error", st.get("no_speech") or "Speech is still being set up. Type your request meanwhile")
-        if silence.on:
-            loud()
-        st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
-        speech.listen(on or conf["wake"])
+        with changing:
+            if on and st["stopped"]:
+                return show("stopped", STOPPED)
+            if silence.on:
+                loud()
+            st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
+            hear(on or conf["wake"])
         voice.release()
         if not on:
             lesson.stop()
             agent.stop("")
-            show("off", why)
+            show(*("stopped", STOPPED) if st["stopped"] else ("resting" if conf["wake"] else "off", why))
             return desktop.close()          # no screen sharing while asleep
         show("listening", "Listening" if st["ready"] else "Loading speech recognition…")
         if not brief:
@@ -927,7 +969,7 @@ def serve(a):
             time.sleep(3)
             if st["on"] or st["paused"] or conf["wake"]:
                 st["heard"] = time.monotonic()
-                speech.listen(True)
+                hear(True)
             return
         if kind == "error":
             return show("error", text)
@@ -940,6 +982,8 @@ def serve(a):
             print(f"end of speech after {e['waited']} ms of silence", flush=True)
         if kind == "level":
             st["talking"] = time.monotonic()
+            return
+        if st["stopped"]:                   # said just before it was switched off
             return
         if lesson.hear(e):
             st["heard"] = time.monotonic()
@@ -1007,7 +1051,7 @@ def serve(a):
         if not st["on"]:                    # asleep or resting: its name wakes it, and nothing leaves this machine
             if st["paused"] and kind == "final" and switch(text) == "resume":
                 return request(text)
-            rest = woken(text, st["paused"]) if kind == "final" and conf["wake"] else None
+            rest = woken(text, st["paused"]) if kind == "final" and (conf["wake"] or st["paused"]) else None
             if rest is None:
                 if st["paused"] and kind == "final" and text:
                     run(called)(text)       # perhaps it was asked back in other words
@@ -1086,7 +1130,7 @@ def serve(a):
         if conf["voice"]:
             voice.warm()
         if conf["wake"]:
-            speech.listen(True)
+            hear(True)
 
     def set_up():
         """The first start: the speech libraries and the voice. Typed requests work meanwhile, with subtitles."""
@@ -1110,10 +1154,10 @@ def serve(a):
     bridge.subtitle.connect(subtitles.change)
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
-    window = Window(COLORS, run(typed), run(toggle), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
+    window = Window(COLORS, run(typed), run(ears), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
                     run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks))
     window.restore(earlier)
-    tray = Tray(window, run(toggle), app.quit, COLORS, run(setting))
+    tray = Tray(window, run(ears), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):
         bridge.status.connect(part.change)
     bridge.quiet.connect(window.change)
@@ -1139,10 +1183,14 @@ def serve(a):
     started.set()
     if not st["speech"]:
         run(set_up)()
+    elif st["stopped"]:
+        show("stopped", STOPPED)
     elif conf["listen_at_start"]:
         splash.wait_for("ears", *(["voice"] if conf["voice"] else []))
         QtCore.QTimer.singleShot(60000, splash.done)        # the first time, speech recognition is downloaded: type meanwhile
         run(listen)(True)
+    elif conf["wake"]:
+        show("resting", "")
     if splash.need is None:
         splash.done()                       # it does not listen now: it is ready
     if a.window and splash.isVisible():
@@ -1162,7 +1210,7 @@ def serve(a):
             st["reply"] = False
             if st["on"]:
                 st["heard"] = max(st["heard"], now - SLEEP_AFTER + REPLY_WITHIN)
-            elif st["speech"] and not st["paused"]:     # resting: it hears when it is called anyway
+            elif st["speech"] and not st["paused"] and not st["stopped"]:       # resting: it hears when it is called anyway
                 run(listen)(True, True)
         if st["brief"] and not st["ready"]:
             st["heard"] = now               # speech recognition is still loading
