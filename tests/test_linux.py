@@ -1,7 +1,7 @@
 """The parts of the Linux backend that need no Linux: its key codes, its words, and the commands it would run for sound."""
 import json, os, subprocess, sys, tempfile, unittest
 from unittest import mock
-from peregrine import actions
+from peregrine import actions, backends
 from peregrine.backends import contract
 from peregrine.backends.linux import audio, keys, system
 
@@ -67,6 +67,7 @@ class AudioTest(unittest.TestCase):
             ["pacat", "--raw", "--rate=24000", "--channels=1", "--format=s16le", "--latency-msec=40", "--client-name=Peregrine"]])
         self.assertEqual([c.kwargs for c in popen.call_args_list], [{"stdout": subprocess.PIPE}, {"stdin": subprocess.PIPE}])
 
+    @unittest.skipUnless(backends.detect() == "linux", "needs the Linux backend")
     def test_listening_through_the_canceller_is_not_a_call(self):
         from peregrine.backends.linux import desktop
         d, outs = desktop.Desktop.__new__(desktop.Desktop), [{"source": 1, "properties": {"node.name": "peregrine-microphone-in"}}]
