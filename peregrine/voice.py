@@ -169,13 +169,28 @@ def foreign(heard, spoken):
     return [w for w in left if same(w, own) not in own and not w.isdigit()], left     # "four" is heard as "4"
 
 
+def garbled(said, own):
+    """Two or three words that are its own at one place with a word misheard: "partly so" of "Partly, sir". Too few for a run
+    of its own words, as when it has only begun to talk. An answer or a number is never taken for a mishearing."""
+    if not 2 <= len(said) <= 3:
+        return False
+    for i in range(len(own) - len(said) + 1):
+        there = own[i:i + len(said)]
+        odd = [w for w, o in zip(said, there) if w != o]
+        if len(odd) < len(said) and not any(plain_answer(w) or w.isdigit() for w in odd) and alike(said, there) >= 0.75:
+            return True
+    return False
+
+
 def is_echo(heard, spoken, sure=True):
     """Nothing in it came from the user. sure=False: nobody was noticed cutting in, so a few odd words in place of
     words of its own are mishearings too."""
     new, left = foreign(heard, spoken)
     said, own = words(heard), words(spoken)
-    if not said or len(new) <= 0.35 * len(left):
+    if not said or len(new) <= 0.35 * len(left) and not (len(said) <= 3 and any(map(plain_answer, new))):
         return bool(said)
+    if garbled(said, own):
+        return True
     if len(own) <= 4 and not any(map(plain_answer, new)) and alike(said, own) >= 0.5:
         return True                         # too short to line up word by word: "He is the red bought" is "Here's the red boat"
     return not sure and len(left) <= 3 and len(left) <= 0.25 * len(said) and len(said) <= len(own) + 1 and \

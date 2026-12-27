@@ -5,7 +5,9 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import Gio, GLib, Gst, GstVideo
 from ... import actions, sight
+from ...monitors import spoken
 from . import keys, system
+from .audio import CLEAN
 from .nested import Nested
 from .clipboard import Paster
 
@@ -68,6 +70,7 @@ class Desktop:
     blind = ""                              # see _again
     monitor, own, far = "", None, None      # the monitor its own desktop is on, that desktop, and its bus
     spot = None                             # that monitor on the user's desktop: (name, x, y, w, h)
+    called = "the monitor"                  # what a person calls it: "the right monitor"
 
     def __init__(self, handlers):
         """handlers: {"Ask": fn(text), "Toggle": fn(), "Stop": fn(), "Quit": fn(), "takeover": fn()}"""
@@ -161,23 +164,40 @@ class Desktop:
         if not self.spot:
             raise RuntimeError(f"the monitor {self.monitor}, where Peregrine's own desktop goes, is not connected")
         own = self.own = self.own or Nested()
+        self.called = spoken(self.monitor, found)
         if not own.start([round(n) for n in self.spot[3:]], self._show_own):
             self._show_own(own.pids["kwin"])
+        self._visible(own.pids["kwin"])
         if not self.far or self.far.is_closed():
             self.far = self._reach(own)
 
     def _show_own(self, pid):
-        """Its window full screen on its monitor, on every virtual desktop, over the panel there. What the user was
-        working in keeps the keyboard."""
+        """Its window full screen on its monitor, on every virtual desktop, over the panel there, also when it was minimized,
+        as by a window rule of the user's for nested sessions. What the user was working in keeps the keyboard."""
         name = self._load(f"const pid={pid},name={json.dumps(self.monitor)},before=workspace.activeWindow;" + """
             const put=w=>{if(w.pid!==pid||!w.normalWindow)return;
               workspace.sendClientToScreen(w,workspace.screens.find(s=>s.name===name));
-              w.fullScreen=true;w.onAllDesktops=true;w.keepAbove=true;w.skipSwitcher=true;w.skipTaskbar=true;w.skipPager=true;
+              w.minimized=false;w.fullScreen=true;w.onAllDesktops=true;w.keepAbove=true;
+              w.skipSwitcher=true;w.skipTaskbar=true;w.skipPager=true;
               if(before&&before!==w&&workspace.activeWindow===w)workspace.activeWindow=before};
             workspace.windowList().forEach(put); workspace.windowAdded.connect(put);
             const began=Date.now();
             workspace.windowActivated.connect(w=>{if(w&&w.pid===pid&&before&&before!==w&&Date.now()-began<4000)workspace.activeWindow=before});""", self.bus)
         threading.Timer(35, self._unload, (name, self.bus)).start()
+
+    def _visible(self, pid, seconds=5):
+        """The user must see its desktop, or they could not answer what it asks there. No answer from KWin is no proof against it."""
+        end = time.monotonic() + seconds
+        while True:
+            seen = self._kwin(f"const pid={pid},name={json.dumps(self.monitor)};" + """
+                const w=workspace.windowList().find(w=>w.pid===pid&&w.normalWindow);
+                reply(!w?"it did not open":w.minimized?"it is minimized, perhaps by a window rule in System Settings":
+                      w.output.name!==name?"it opened on another monitor":"");""", bus=self.bus)
+            if not seen:
+                return
+            if time.monotonic() > end:
+                raise RuntimeError(f"Peregrine's own desktop cannot be seen on {self.called}: {seen}")
+            time.sleep(0.1)
 
     def _empty(self, seconds=6):
         """Ask every window on its own desktop to close. Returns the titles of those that did not. An answer that does
@@ -212,7 +232,10 @@ class Desktop:
             self._call(PORTAL, PATH, f"org.freedesktop.portal.{iface}", method,
                        V(sig, (*args, {**options, "handle_token": V("s", token)})), timeout=30000 if self.monitor else 5000)
             if method == "Start" and self.monitor and not done.wait(4):
-                self.handlers.get("notice", print)(f"Please move your mouse to the {self.monitor} monitor and approve the request there, "
+                self._show_own(self.own.pids["kwin"])       # in case it was minimized or covered since
+                self._kwin("""workspace.windowList().filter(w=>String(w.resourceClass).includes(".portal.")).forEach(w=>{
+                    w.minimized=false;w.keepAbove=true;workspace.activeWindow=w});reply('')""")
+                self.handlers.get("notice", print)(f"Please move your mouse to {self.called} and approve the request there, "
                                                    "so that I can use my own desktop. KDE normally asks this only once")
             if not done.wait(timeout):
                 raise RuntimeError("the permission window was not answered")
@@ -711,6 +734,7 @@ class Desktop:
             get = lambda what: json.loads(subprocess.check_output(["pactl", "-f", "json", "list", what], timeout=5))
             mics = {s["index"] for s in get("sources") if not s.get("monitor_source")}
             return any(s["source"] in mics and not s.get("corked") and
+                       not s.get("properties", {}).get("node.name", "").startswith(CLEAN) and       # our echo canceller
                        (not own or parent(s.get("properties", {}).get("application.process.id")) != own) for s in get("source-outputs"))
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             return False

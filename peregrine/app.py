@@ -32,6 +32,7 @@ from . import actions, backends, keys, local, logs, paths, planner, prepare, sch
 from .backends import contract
 from .history import SHOWN, Apps, History, Personality, Phrases
 from .lessons import Lessons
+from .monitors import spoken
 from .rules import Rules
 from .silence import Silence, wish
 from .watcher import Reporter, Watcher
@@ -111,15 +112,16 @@ def parse_setting(text):
     return name, value
 
 
-def own_note(monitor):
+def own_note(monitor, screens=()):
     """What the model should know when it has a desktop of its own."""
+    where = spoken(monitor, screens)
     return monitor and (
-        f"[You work on a desktop of your own, shown full screen on the user's monitor {monitor}, with your own mouse, keyboard, clipboard "
-        "and browser profile. The user works on their other monitor at the same time; their windows are on their desktop, out of your "
-        "view and reach. When a password, a sign-in or an authorization prompt comes up, ask the user aloud to move their mouse to the "
-        f"{monitor} monitor and type it in there themselves, then watch until it is done. A prompt for the administrator's password "
-        "opens on the user's own desktop: ask them to answer it there. An app that allows only one copy of itself and is already open "
-        "on the user's desktop opens its window there: tell the user when that happens.]\n")
+        f"[You work on a desktop of your own, shown full screen on {where} of the user ({monitor}), with your own mouse, keyboard, "
+        "clipboard and browser profile. The user works on their other monitor at the same time; their windows are on their desktop, out of "
+        "your view and reach. When a password, a sign-in or an authorization prompt comes up, ask the user aloud to move their mouse to "
+        f"{where} and type it in there themselves, then watch until it is done. A prompt for the administrator's "
+        "password opens on the user's own desktop: ask them to answer it there. An app that allows only one copy of itself and is already "
+        "open on the user's desktop opens its window there: tell the user when that happens.]\n")
 
 
 # ---- the terminal side ----
@@ -380,7 +382,8 @@ def serve(a):
     history = History(conf["history"])
     personality, apps, rules = Personality(history), Apps(history), Rules(history)
     lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
-    planner.Planner.note = staticmethod(lambda: own_note(conf["desktop"]) + personality.note() + apps.note() + lessons.note() + history.note())
+    planner.Planner.note = staticmethod(lambda: own_note(conf["desktop"], overlay.named) + personality.note() + apps.note() +
+                                        lessons.note() + history.note())
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
 
     def show(state, text):
@@ -581,7 +584,7 @@ def serve(a):
         if monitor == old:
             return
         agent.stop("")
-        show("acting", f"Setting up my own desktop on {monitor}" if monitor else "Closing my own desktop")
+        show("acting", f"Setting up my own desktop on {spoken(monitor, overlay.named)}" if monitor else "Closing my own desktop")
         try:
             desktop.move_to(monitor)
         except Exception as e:
@@ -593,8 +596,9 @@ def serve(a):
             monitor = old
         else:
             conf.update(keys.save(desktop=monitor))
-            agent.missed.append(own_note(monitor).strip() or "[You work on the user's own desktop again, and share its mouse and keyboard.]")
-            show("idle", f"I now work on my own desktop, on {monitor}" if monitor else "I now work on your desktop")
+            agent.missed.append(own_note(monitor, overlay.named).strip() or
+                                "[You work on the user's own desktop again, and share its mouse and keyboard.]")
+            show("idle", f"I now work on my own desktop, on {spoken(monitor, overlay.named)}" if monitor else "I now work on your desktop")
         bridge.setting.emit("desktop", monitor)
         if st["on"]:
             connect()

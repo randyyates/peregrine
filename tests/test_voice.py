@@ -8,6 +8,17 @@ SAID = "Firefox is open on the results page for peregrine falcons."
 
 
 class VoiceTest(unittest.TestCase):
+    def test_a_misheard_word_or_two_at_the_start_is_an_echo(self):
+        """26 December: "Partly, sir" came back as "partly so" and "Partly served.", which cut the answer off."""
+        said = "Partly, sir. They're kept to save time"
+        for heard in ("partly so", "Partly served.", "Partly, sir."):
+            ear = Interruption()
+            self.assertEqual([ear.check(heard, said) for _ in range(3)], [False] * 3, heard)
+            self.assertEqual(without_echo(heard, said, 0, None), "", heard)
+        for heard in ("Partly stop", "Partly wrong", "stop", "Wait, why?", "You're getting", "no, keep them", "It's free."):
+            ear = Interruption()
+            self.assertTrue(any([ear.check(heard, said) for _ in range(2)]), heard)
+
     def test_its_own_voice_is_ignored(self):
         self.assertTrue(is_echo("Firefox is open on the results page", SAID))
         self.assertTrue(is_echo("firefox is opened on the results", SAID))     # a mishearing
