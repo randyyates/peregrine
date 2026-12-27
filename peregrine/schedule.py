@@ -201,6 +201,11 @@ class Scheduler:
         with self.lock:
             return bool(self.list or self.running)
 
+    def due(self):
+        """A task that needs the screen waits for a quiet moment."""
+        with self.lock:
+            return any(t["next"] <= self.clock() and not t["background"] and t["id"] not in self.running for t in self.list)
+
     def make(self, when, text, background=False, approved=False):
         """A task, not yet added. Raises ValueError, in words for the model."""
         text, now = " ".join(text.split()), self.clock()

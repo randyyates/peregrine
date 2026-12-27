@@ -437,7 +437,7 @@ class SettingsPageTest(unittest.TestCase):
         return [x for x in self.w.findChildren(kind) if x.isVisible()]
 
     def test_the_main_window_has_only_the_conversation(self):
-        self.assertEqual({b.accessibleName() or b.text() for b in self.seen(QtWidgets.QAbstractButton)}, {"Listen", "Settings"})
+        self.assertEqual({b.accessibleName() or b.text() for b in self.seen(QtWidgets.QAbstractButton)}, {"Listen", "Settings", "Task list"})
         self.assertEqual((self.seen(QtWidgets.QComboBox), self.seen(QtWidgets.QSpinBox)), ([], []))
         self.assertTrue(self.w.chat.isVisible() and self.w.box.isVisible() and self.w.status.isVisible())
 

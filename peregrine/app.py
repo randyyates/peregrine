@@ -22,6 +22,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
                                       sleep=on|off (stop listening after 2 minutes of quiet; off: keep listening),
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
                                       effort=low (or medium, high, xhigh, max: how much the model thinks before it acts),
+                                      task_list=on|off (show the task list in the window),
                                       voice_name=bm_george, voice_speed=1.25
 
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
@@ -36,6 +37,7 @@ from .monitors import spoken
 from .recollect import Recollection
 from .rules import Rules
 from .silence import Silence, wish
+from .tasks import Tasks
 from .watcher import Reporter, Watcher
 from .voice import NAME, SAMPLE, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
 
@@ -45,6 +47,7 @@ READY = "Peregrine is ready."               # in the log once it has started
 START = 15                                  # seconds that this may take
 SLEEP_AFTER = 120                           # seconds without speech until the microphone closes
 REPLY_WITHIN = 15                           # the same, when it opened by itself for an answer to a report
+BETWEEN, ANSWER = 2, 10                     # quiet seconds before the next task on the list begins; after a question to the user
 WARN = 10                                   # seconds of warning on the pill before it stops listening
 COLORS = {"off": "#7d8597", "listening": "#3ddc84", "hearing": "#3ddc84", "thinking": "#ffb02e", "acting": "#4c9aff",
           "recording": "#ff2d2d", "say": "#c58bff", "confirm": "#ff5c5c", "held": "#ff5c5c", "error": "#ff5c5c", "idle": "#3ddc84",
@@ -92,7 +95,7 @@ def parse_setting(text):
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
         raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, "
-                         "voice_speed, only_me, voice_match, desktop")
+                         "voice_speed, only_me, voice_match, desktop, task_list")
     if name == "effort" and value not in keys.EFFORTS:
         raise ValueError(f"{name} is one of: {', '.join(keys.EFFORTS)}")
     if name == "voice_match" and value not in whose.LIMITS:
@@ -371,6 +374,7 @@ def serve(a):
         quiet = QtCore.Signal(str, str)
         watches = QtCore.Signal(list)
         schedules = QtCore.Signal(list)
+        tasks = QtCore.Signal(list, str)    # the rows of the task list, and why it waits: see Tasks
         setting = QtCore.Signal(str, object)
         lesson = QtCore.Signal(str, bool)   # what to read aloud, and whether it goes on: see whose.Lesson
         cleared = QtCore.Signal()
@@ -394,6 +398,10 @@ def serve(a):
             return run(pause)()
         if state == "silent-mode":
             return run(silent)(text == "on")
+        if state == "task-list":
+            if text == "on":                # asked for: the window may be closed
+                bridge.window.emit()
+            return run(setting)(f"task_list={text}")
         if state == "hush":
             return voice.stop()
         if state == "continue":
@@ -529,6 +537,7 @@ def serve(a):
         conf.update(keys.save(**{name: value}))
         if name == "history":
             history.on = value
+            tasks.save()
         if name == "voice" and st["speech"]:
             voice.warm() if value else voice.stop()
         if name == "voice_name":
@@ -613,6 +622,7 @@ def serve(a):
         agent.stop("")
         watcher.forget()
         reporter.clear()
+        tasks.clear()
         history.clear()
         logs.forget()                       # the logs kept from runs before have them too
         if os.path.exists(LOG):
@@ -750,6 +760,35 @@ def serve(a):
         now = time.monotonic()
         return not (voice.speaking or voice.hold or agent.job or agent.acting or agent.question or st["reply"]) and \
             now - max(voice.ended, st["talking"]) > pause and not (st["on"] and now - st["heard"] < pause)
+
+    def work_through():
+        """Go on with the task list whenever all is quiet. What the user says, a report and a scheduled task come first."""
+        while True:
+            time.sleep(0.3)
+            try:
+                st["working"] = bool(tasks.next()) and not silence.on and not st.get("locked")
+                if not tasks.next() or silence.on or reporter.due() or scheduler.due():
+                    st["locked"] = False
+                    continue
+                pause = ANSWER if agent.offered().rstrip().endswith("?") else BETWEEN
+                if quiet(pause) and time.monotonic() - agent.offer[1] > pause:
+                    st["locked"] = desktop.locked()
+                    if not st["locked"]:
+                        agent.go_on()
+            except Exception as e:          # tried again in a moment
+                print(f"task list: {e!r}", flush=True)
+
+    def change_tasks(what, n):
+        """The buttons of the list in the window."""
+        try:
+            if what == "remove":
+                agent.take_off(n)
+            elif what == "go":
+                tasks.go()
+            else:
+                tasks.move(n, -1 if what == "up" else 1)
+        except ValueError:                  # gone already
+            pass
 
     def report(text, needs_answer, full=""):
         """Something that it kept an eye on has happened. full: all of it, if the text says less."""
@@ -1029,7 +1068,9 @@ def serve(a):
     reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
-    watcher.forgotten = reporter.forget
+    tasks = agent.tasks = Tasks(bridge.tasks.emit, lambda: kept("tasks.json"))
+    watcher.forgotten = lambda watches: (reporter.forget(watches), tasks.unwatched(watches))
+    watcher.happened = tasks.heard
     agent.recollection = recollection
     agent.rules, agent.reports, agent.fit = rules, reporter, lambda: fit()
     agent.talking = lambda: voice.speaking or voice.hold or time.monotonic() - st["talking"] < 1
@@ -1070,7 +1111,7 @@ def serve(a):
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
     window = Window(COLORS, run(typed), run(toggle), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
-                    run(scheduler.remove), run(preview), models=planner.available)
+                    run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks))
     window.restore(earlier)
     tray = Tray(window, run(toggle), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):
@@ -1078,6 +1119,7 @@ def serve(a):
     bridge.quiet.connect(window.change)
     bridge.watches.connect(window.watching)
     bridge.schedules.connect(window.scheduled)
+    bridge.tasks.connect(window.tasks.show_tasks)
     bridge.said.connect(window.said)
     bridge.cleared.connect(window.chat.clear)
     bridge.window.connect(window.bring_up)
@@ -1088,9 +1130,11 @@ def serve(a):
     bridge.lesson.connect(window.lesson)
     if st.get("problem"):
         show("error", st["problem"])
+    tasks.check(watcher.list)
     watcher.start()
     reporter.start()
     scheduler.start()
+    run(work_through)()
     fit()
     started.set()
     if not st["speech"]:
@@ -1127,7 +1171,7 @@ def serve(a):
         if facts.due() and not (agent.job or agent.acting or silence.on or noting.locked()):
             facts.new = 0
             run(note_down)()
-        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting))
+        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting or st.get("working")))
         if due == "warn":
             st["warned"] = st["heard"]
             pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")

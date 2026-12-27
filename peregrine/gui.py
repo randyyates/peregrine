@@ -912,10 +912,104 @@ class Models(QtWidgets.QComboBox):
         super().showPopup()
 
 
+class TaskList(QtWidgets.QFrame):
+    """What Peregrine has been given to do, each task with its state and a way to move it or take it off. act(what, n): "up",
+    "down", "remove" (n may be "done": the finished ones) or "go". open(n): how many are open has changed."""
+    COLORS = {"waiting": "#7d8597", "now": "#ffb02e", "handed": "#c58bff", "needs": "#ff5c5c", "done": "#3ddc84"}
+    MOST = 230                              # pixels of tasks shown at once, or two fifths of a taller window; the rest is scrolled to
+    EMPTY = "Nothing to do. Tasks you give me appear here"
+
+    def __init__(self, act, open_=lambda n: None):
+        super().__init__(objectName="tasks")
+        self.act, self.open = act, open_
+        self.setStyleSheet("#tasks { background: rgba(127, 127, 127, 30); border-radius: 12px } #tasks QScrollArea, #tasks #rows { background: transparent }")
+        self.why = QtWidgets.QLabel(textFormat=T.PlainText, wordWrap=True)
+        self.why.setStyleSheet("color: palette(placeholder-text)")
+        self.go = QtWidgets.QPushButton("Go on")
+        self.go.clicked.connect(lambda: self.act("go", 0))
+        self.tidy = QtWidgets.QPushButton("Clear done")
+        self.tidy.clicked.connect(lambda: self.act("remove", "done"))
+        self.inside = QtWidgets.QWidget(objectName="rows")
+        self.column = QtWidgets.QVBoxLayout(self.inside)
+        self.column.setContentsMargins(0, 0, 0, 0)
+        self.column.setSpacing(6)
+        self.scroll = QtWidgets.QScrollArea(widgetResizable=True, frameShape=QtWidgets.QFrame.NoFrame, horizontalScrollBarPolicy=T.ScrollBarAlwaysOff)
+        self.scroll.setWidget(self.inside)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(QtWidgets.QLabel("<b>Tasks</b>"))
+        top.addWidget(self.why, 1)
+        top.addWidget(self.go)
+        top.addWidget(self.tidy)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 8, 8, 8)
+        layout.addLayout(top)
+        layout.addWidget(self.scroll)
+        self.show_tasks([], "")
+
+    def show_tasks(self, rows, held):
+        at = self.scroll.verticalScrollBar().value()
+        while self.column.count():
+            old = self.column.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
+        for i, r in enumerate(rows):
+            ends = i == 0, i + 1 == len(rows) or rows[i + 1]["state"] == "done"
+            row = self._row(r, ends)
+            self.column.addWidget(row)
+            row.show()                      # now, or fit() would not count it
+        self.why.setText(held if rows else self.EMPTY)
+        self.go.setVisible(bool(held))
+        self.tidy.setVisible(any(r["state"] == "done" for r in rows) and not held)
+        self.scroll.setVisible(bool(rows))
+        self.fit()
+        self.scroll.verticalScrollBar().setValue(at)
+        self.open(sum(r["state"] != "done" for r in rows))
+
+    def _row(self, r, ends):
+        """ends: whether it is the first, and the last, of the open ones."""
+        row, words = QtWidgets.QWidget(), QtWidgets.QVBoxLayout()
+        line = QtWidgets.QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(4)
+        dot = QtWidgets.QLabel("✓" if r["state"] == "done" else "●", alignment=T.AlignHCenter | T.AlignTop)
+        dot.setStyleSheet(f"color: {self.COLORS[r['state']]}")
+        dot.setFixedWidth(18)
+        name = QtWidgets.QLabel(f"{r['n']}. {r['name']}", textFormat=T.PlainText, wordWrap=True)
+        says = QtWidgets.QLabel(r["says"], textFormat=T.PlainText, wordWrap=True)
+        says.setStyleSheet("color: palette(placeholder-text)")
+        font = says.font()
+        font.setPointSizeF(font.pointSizeF() * 0.9)
+        says.setFont(font)
+        if r["state"] == "done":
+            name.setStyleSheet("color: palette(placeholder-text)")
+        words.setSpacing(0)
+        words.addWidget(name)
+        if r["state"] != "done":            # the tick says it
+            words.addWidget(says)
+        line.addWidget(dot, 0, T.AlignTop)
+        line.addLayout(words, 1)
+        for what, sign, tip, on in (("up", "↑", "Move up", not ends[0]), ("down", "↓", "Move down", not ends[1]), ("remove", "✕", "Remove", True)):
+            if r["state"] == "done" and what != "remove":
+                continue
+            button = QtWidgets.QToolButton(text=sign, toolTip=tip, accessibleName=f"{tip}: {r['name']}", autoRaise=True, enabled=on)
+            button.clicked.connect(lambda _=False, what=what: self.act(what, r["n"]))
+            line.addWidget(button, 0, T.AlignTop)
+        return row
+
+    def fit(self):
+        """As high as its tasks, up to a point."""
+        wide = self.scroll.viewport().width()
+        self.scroll.setFixedHeight(min(max(self.MOST, self.window().height() * 2 // 5), max(self.column.heightForWidth(wide), self.column.minimumSize().height())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
 class Window(QtWidgets.QWidget):
     """Two pages: the conversation, and the settings behind the gear."""
     def __init__(self, colors, ask, toggle, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
-                 preview=lambda voice: None, models=lambda: ([], [])):
+                 preview=lambda voice: None, models=lambda: ([], []), tasks=lambda what, n: None):
         super().__init__()
         self.models = models                # fetches the live model list: see Models
         self.stop_watching, self.unschedule = forget, unschedule
@@ -923,11 +1017,11 @@ class Window(QtWidgets.QWidget):
         self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
         self.resize(460, 560)
         self.pages = QtWidgets.QStackedLayout(self)
-        self.pages.addWidget(self._conversation(toggle))
+        self.pages.addWidget(self._conversation(toggle, setting, conf["task_list"], tasks))
         self.pages.addWidget(self._settings(conf, use, setting, clear, preview))
         self.box.setFocus()
 
-    def _conversation(self, toggle):
+    def _conversation(self, toggle, setting, listed, tasks):
         logo, name = QtWidgets.QLabel(), QtWidgets.QLabel("<b style='font-size:20pt'>Peregrine</b>")
         logo.setPixmap(icon().pixmap(72, 72))
         self.status = QtWidgets.QLabel(f"Press {backends.load('system').FACTS['shortcut']} and talk, or type below")
@@ -937,6 +1031,11 @@ class Window(QtWidgets.QWidget):
         font.setPointSizeF(font.pointSizeF() * 1.7)
         self.gear.setFont(font)
         self.gear.clicked.connect(lambda: self.pages.setCurrentIndex(1))
+        self.list_button = QtWidgets.QToolButton(toolTip="Show or hide the task list", accessibleName="Task list", autoRaise=True, checkable=True, checked=listed)
+        self.list_button.setFont(font)
+        self.list_button.clicked.connect(lambda on: (self.tasks.setVisible(on), setting(f"task_list={'on' if on else 'off'}")))
+        self.tasks = TaskList(tasks, lambda n: self.list_button.setText("☰\ufe0e" + (f" {n}" if n else "")))
+        self.tasks.setVisible(listed)
         self.chat, self.last = Chat(), None
         self.box = QtWidgets.QLineEdit(placeholderText="Ask Peregrine to do something…")
         self.box.returnPressed.connect(self.send)
@@ -949,10 +1048,12 @@ class Window(QtWidgets.QWidget):
         words.addWidget(self.status)
         top.addWidget(logo)
         top.addLayout(words, 1)
+        top.addWidget(self.list_button, 0, T.AlignTop)
         top.addWidget(self.gear, 0, T.AlignTop)
         bottom.addWidget(self.box, 1)
         bottom.addWidget(self.button)
         layout.addLayout(top)
+        layout.addWidget(self.tasks)
         layout.addWidget(self.chat, 1)
         layout.addLayout(bottom)
         return page
@@ -1162,6 +1263,9 @@ class Window(QtWidgets.QWidget):
             self.match.setCurrentIndex(self.match.findData(value))
         if name in self.options:
             self.options[name].setChecked(value)
+        if name == "task_list":
+            self.list_button.setChecked(value)
+            self.tasks.setVisible(value)
         if name == "effort":
             self.effort.setCurrentIndex(self.effort.findData(value))
         if name == "desktop":

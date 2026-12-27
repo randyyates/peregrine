@@ -36,6 +36,9 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
   watches the screen itself, at no cost, and shows the model only what changed. Say anything, or "stop", to end it.
 - **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the
   microphone off, and speaks up by itself.
+- **Keep a task list:** name several things in one breath, and each goes onto a list in its window with its state: waiting, in progress,
+  with Claude or another agent, needs you, or done. Peregrine works through them one by one, also after a restart. See
+  [The task list](#the-task-list).
 - **Do things later, on its own:** "in an hour, …", "tomorrow at 9, …", "every weekday at 8, …". It carries the task out
   without you there, then tells you how it went. A task that needs no screen (files, commands, the web) becomes a script that runs
   in the background, even while the screen is locked, and the computer stays awake while anything is scheduled. See
@@ -137,6 +140,20 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
   rule about tabs" work too. See [Rules](#rules).
 - **While it records the screen,** the pill at the top is red.
 
+## The task list
+What you give Peregrine to do goes onto its list as it hears it. Questions, remarks and what takes a single step, such as opening an
+app, are served at once, without the list. What you say always comes first; when all is quiet again, it goes on with the next task by itself.
+- **See it** in the window: the ☰ button, "show me the task list" and "hide the task list" show or hide it, and that lasts. The number
+  on the button is how many are open. The arrows move a task, ✕ takes it off, and "Clear done" removes the finished ones, which
+  otherwise go after a day.
+- **Change it** in your own words: "drop the third one", "do the dentist first", "the train is done".
+- **Handed to Claude,** a task follows its session: it is ticked off when the session finishes, and turns to "needs you" when that asks
+  something. For Codex and others, tell Peregrine how it went.
+- **When a task cannot go on without you,** or fails, it says "needs you" and why, and the next one begins. It is not tried again by itself.
+- **After "stop",** or when you take over the mouse, the list is paused: say "go on with the list" or press "Go on". After a restart, or
+  when Peregrine had stopped listening, it goes on once you have said something.
+- Being on the list approves nothing: Peregrine asks before it sends, buys or deletes, as always.
+
 ## Settings
 Change them on the settings page (⚙ in the window) or with `peregrine --set NAME=VALUE`:
 
@@ -153,6 +170,7 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" next to the model in the window): how much the model thinks before it acts. Higher is slower and uses more of your plan. It is for what you ask; side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 | 1.25 |
+| `task_list` | `on`, `off` (the ☰ button in the window): show the task list above the conversation | `on` |
 | `only_me` | `on`, `off` ("Act only on my voice" in the window): ignore other voices. It works once Peregrine knows yours: see below | `off` |
 | `voice_match` | `relaxed`, `normal`, `strict` ("Match" in the window): how sure Peregrine must be that it is your voice | `normal` |
 | `desktop` | `shared`, or the name of a monitor such as `DP-3` ("Where Peregrine works" in the window): see below | `shared` |
@@ -298,7 +316,7 @@ vault in [Obsidian](https://obsidian.md) ("Open folder as vault"; show hidden fi
 
 You may edit or delete any of it, and add notes of your own; keep the date and time at the start of the names in `Sessions`.
 "Clear history…" or `peregrine --clear-history` deletes the conversations, `Key facts.md`, `Personality.md`, `Ways of saying yes and no.md` and
-the search index, and stops everything it keeps an eye on. It keeps `Rules.md`, `Apps/`, your own notes and the scheduled tasks.
+the search index, empties the task list, and stops everything it keeps an eye on. It keeps `Rules.md`, `Apps/`, your own notes and the scheduled tasks.
 
 The log of the current run, `~/.local/state/peregrine/peregrine.log`, also has your words, even with `history` off.
 Every start begins a new one, but first keeps the one before, in the background: in `~/peregrine-logs/peregrine-restart-<time>/`
