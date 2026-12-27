@@ -254,7 +254,7 @@ def play():
         until(done)
         time.sleep(0.3)
         steps.append((d.monitor, keys.settings()["desktop"], where()))
-    step("desktop=DP-3", lambda: ("idle", "I now work on my own desktop, on DP-3") in statuses)
+    step("desktop=DP-3", lambda: ("idle", "I now work on my own desktop, on the monitor DP-3") in statuses)
     note = planner.Planner.note()
     step("desktop=gone", lambda: any(s[0] == "error" and "not connected" in s[1] for s in statuses))
     step("desktop=shared", lambda: ("idle", "I now work on your desktop") in statuses)

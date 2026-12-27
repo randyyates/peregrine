@@ -1,5 +1,5 @@
 """The parts of the Linux backend that need no Linux: its key codes, its words, and the commands it would run for sound."""
-import os, subprocess, sys, unittest
+import json, os, subprocess, sys, tempfile, unittest
 from unittest import mock
 from peregrine import actions
 from peregrine.backends import contract
@@ -59,13 +59,43 @@ class AudioTest(unittest.TestCase):
             self.assertEqual(audio.microphone(), ("alsa_output.pci.monitor", 2))
 
     def test_the_commands_for_sound(self):
-        with mock.patch.object(audio.subprocess, "Popen") as popen:
-            audio.record("mic", 2, 16000)
+        with mock.patch.object(audio.subprocess, "Popen") as popen, mock.patch.dict(os.environ, PEREGRINE_ECHO="off"):
+            self.assertEqual(audio.record("mic", 2, 16000).channels, 2)
             audio.play(24000)
         self.assertEqual([c.args[0] for c in popen.call_args_list], [
             ["parec", "-d", "mic", "--raw", "--rate=16000", "--channels=2", "--format=s16le", "--latency-msec=30", "--no-remix", "--no-remap"],
             ["pacat", "--raw", "--rate=24000", "--channels=1", "--format=s16le", "--latency-msec=40", "--client-name=Peregrine"]])
         self.assertEqual([c.kwargs for c in popen.call_args_list], [{"stdout": subprocess.PIPE}, {"stdin": subprocess.PIPE}])
+
+    def test_listening_through_the_canceller_is_not_a_call(self):
+        from peregrine.backends.linux import desktop
+        d, outs = desktop.Desktop.__new__(desktop.Desktop), [{"source": 1, "properties": {"node.name": "peregrine-microphone-in"}}]
+        d._call = lambda *a: (False,)
+        answer = lambda argv, **kw: json.dumps([{"index": 1}] if argv[-1] == "sources" else outs)
+        with mock.patch.object(desktop.subprocess, "check_output", answer):
+            self.assertFalse(d.engaged(510))
+            outs.append({"source": 1, "properties": {"node.name": "zoom"}})
+            self.assertTrue(d.engaged(510))
+
+    def test_the_echo_canceller(self):
+        """Every channel of the microphone goes into it, and one without echo comes out."""
+        ports = {"-i": "peregrine-microphone-in:input_MONO\n", "-o": "mic:capture_AUX0\nmic:capture_AUX1\nother:capture_FL\n"}
+        look = lambda argv, **kw: ports[argv[1]] if argv[0] == "pw-link" else "7\tperegrine-microphone\tPipeWire\n"
+        with mock.patch.object(audio.subprocess, "Popen") as popen, mock.patch.object(audio.subprocess, "check_output", look), \
+                mock.patch.object(audio.subprocess, "run") as run, mock.patch.object(audio.shutil, "which", lambda name: name), \
+                tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, XDG_RUNTIME_DIR=folder, PEREGRINE_ECHO=""):
+            popen.return_value.poll.return_value = None
+            rec = audio.record("mic", 4, 16000)
+            self.assertEqual(rec.channels, 1)
+            self.assertEqual([c.args[0][1:] for c in run.call_args_list],
+                             [[f"mic:capture_AUX{i}", "peregrine-microphone-in:input_MONO"] for i in (0, 1)])
+            self.assertEqual(popen.call_args_list[-1].args[0][:3], ["parec", "-d", "peregrine-microphone"])
+            rec.kill()
+            self.assertEqual(popen.return_value.kill.call_count, 2)     # both programs end
+            popen.reset_mock()
+            popen.return_value.poll.return_value = 1                    # it does not start here: the microphone as it is
+            self.assertEqual(audio.record("mic", 4, 16000).channels, 4)
+            self.assertEqual(popen.call_args_list[-1].args[0][:3], ["parec", "-d", "mic"])
 
     def test_what_speech_runs_on(self):
         with mock.patch.dict(os.environ):

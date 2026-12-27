@@ -226,9 +226,9 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
 
 ## A desktop of its own
 Normally Peregrine works on your desktop, with your mouse and keyboard. With two monitors you can give it a desktop of its own
-instead (Linux only): on the settings page, under **Where Peregrine works**, pick the monitor. A second KDE Plasma session then fills that
-monitor. Peregrine has its own mouse, keyboard and clipboard there, and you keep yours on the other. It still hears you, speaks
-and shows its window on your desktop.
+instead (Linux only): on the settings page, under **Where Peregrine works**, pick the left or the right monitor. A second KDE
+Plasma session then fills that monitor. Peregrine has its own mouse, keyboard and clipboard there, and you keep yours on the
+other. It still hears you, speaks and shows its window on your desktop.
 
 - **The first time,** KDE asks there whether Peregrine may see and control that desktop. Move your mouse onto the monitor and
   approve it. KDE remembers it.
@@ -295,7 +295,8 @@ deletes those folders.
 - It sees one monitor or part of one at a time, in still pictures: at most ten a second when it watches, so very fast flicker can
   escape it. On a Mac it sees the whole main display, at the old size, for now.
 - It hears everyone: speech from a video or another person can be taken for yours.
-- Faint, noisy speakers can make it take its own voice for yours and stop. Some murmurs are misheard and stop it too.
+- Its own voice and other sound from the speakers are taken out of the microphone (Linux with PipeWire; `PEREGRINE_ECHO=off` turns this
+  off). What gets through can still make it take its own voice for yours and stop. Some murmurs are misheard and stop it too.
 - A pause of more than about a second can be taken for the end of a request.
 - Scheduled tasks run only while Peregrine is running, and it does not start by itself when you log in. Tasks on the screen
   cannot run while you have locked it; it never unlocks it.

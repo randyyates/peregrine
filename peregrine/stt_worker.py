@@ -126,7 +126,7 @@ def main():
             time.sleep(1)
             continue
         try:
-            listen(rec.stdout, mic[1], vad, transcribe)
+            listen(rec.stdout, getattr(rec, "channels", mic[1]), vad, transcribe)
         finally:
             with lock:
                 rec.kill()

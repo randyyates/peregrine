@@ -313,9 +313,12 @@ class StartingTest(unittest.TestCase):
     def test_a_monitor_can_be_picked_when_there_are_two(self):
         class Screen:
             def __init__(self, name):
-                self.name = lambda: name
-        with mock.patch.object(QtWidgets.QApplication, "screens", lambda *_: [Screen("DP-2"), Screen("DP-3")]):
+                self.name, self.manufacturer, self.model = lambda: name, lambda: "Acer", lambda: "XB27" if name == "DP-3" else ""
+                self.geometry = lambda: QtCore.QRect(2560 if name == "DP-3" else 0, 0, 2560, 1440)
+        with mock.patch.object(QtWidgets.QApplication, "screens", lambda *_: [Screen("DP-3"), Screen("DP-2")]):
             w = self.window()
+        self.assertEqual([w.where.itemText(i) for i in (1, 2)], ["A desktop of its own, on the left monitor",
+                                                                 "A desktop of its own, on the right monitor (Acer XB27)"])
         self.assertEqual([w.where.itemData(i) for i in range(w.where.count())], ["", "DP-2", "DP-3"])
 
 

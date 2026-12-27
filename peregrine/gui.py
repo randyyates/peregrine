@@ -3,6 +3,7 @@ import math, os, threading, time
 from PySide6 import QtCore, QtGui, QtWidgets
 from . import actions, backends, keys, paths
 from .board import curve, samples, scale_for
+from .monitors import spoken
 from .voice import VOICES
 
 T = QtCore.Qt
@@ -229,8 +230,7 @@ def region_name(screens, region):
     if len(inside) == len(screens) > 1:
         return "both monitors" if len(screens) == 2 else "all monitors"
     if len(inside) == 1 and len(screens) == 2:
-        left = min(screens, key=lambda s: s[1].x())[0]
-        return "the left monitor" if inside[0] == left else "the right monitor"
+        return spoken(inside[0], [(name, *g.getRect()) for name, g in screens])
     return ", ".join(inside) or "the screen"
 
 
@@ -996,10 +996,12 @@ class Window(QtWidgets.QWidget):
         self.where.setToolTip("On a desktop of its own Peregrine has its own mouse and keyboard, full screen on the monitor you pick, while "
                               "you go on with yours on the other. For a password there, move your mouse onto that monitor and type it in")
         self.where.addItem("Your desktop, sharing mouse and keyboard (default)", "")
-        names = [s.name() for s in QtWidgets.QApplication.screens()]
-        if backends.load("desktop").OWN_DESKTOP and len(names) > 1:
-            for name in names:
-                self.where.addItem(f"A desktop of its own, on monitor {name}", name)
+        screens = sorted(QtWidgets.QApplication.screens(), key=lambda s: s.geometry().x())
+        named = [(s.name(), *s.geometry().getRect()) for s in screens]
+        if backends.load("desktop").OWN_DESKTOP and len(named) > 1:
+            for s in screens:
+                make = f" ({s.manufacturer()} {s.model()})".replace("( ", "(") if s.model() else ""
+                self.where.addItem(f"A desktop of its own, on {spoken(s.name(), named)}{make}", s.name())
         self._place(conf["desktop"])
         self.where.activated.connect(lambda i: setting(f"desktop={self.where.itemData(i)}"))
         self.forget = QtWidgets.QPushButton("Clear history…")
@@ -1141,7 +1143,7 @@ class Window(QtWidgets.QWidget):
 
     def _place(self, monitor):
         if self.where.findData(monitor) < 0:        # that monitor is not connected now
-            self.where.addItem(f"A desktop of its own, on monitor {monitor}", monitor)
+            self.where.addItem(f"A desktop of its own, on the monitor {monitor}", monitor)
         self.where.setCurrentIndex(self.where.findData(monitor))
 
     def bring_up(self):

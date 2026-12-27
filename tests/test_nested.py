@@ -2,6 +2,7 @@
 real KWin: it was tried in a pretend user session (kwin_wayland --virtual) with two monitors."""
 import json, os, subprocess, sys, tempfile, threading, unittest
 from unittest import mock
+from peregrine.monitors import spoken
 
 try:
     from peregrine.backends.linux import desktop, nested
@@ -110,6 +111,21 @@ class WhereTest(unittest.TestCase):
         self.assertEqual(self.d.monitor, "DP-9")
         with self.assertRaisesRegex(RuntimeError, "DP-9"):
             self.d.connect()
+
+    def test_a_desktop_that_cannot_be_seen_is_told(self):
+        self.d.monitor, self.d.called = "DP-3", "the right monitor"
+        answers = ["it is minimized", ""]
+        self.d._kwin = lambda js, timeout=1.0, bus=None: answers.pop(0)
+        self.d._visible(1)                                              # shown a moment later
+        self.d._kwin = lambda js, timeout=1.0, bus=None: "it is minimized"
+        with self.assertRaisesRegex(RuntimeError, "cannot be seen on the right monitor: it is minimized"):
+            self.d._visible(1, seconds=0)
+
+    def test_what_a_person_calls_a_monitor(self):
+        side, stacked = [("DP-3", 2560, 0, 2560, 1440), ("DP-2", 0, 0, 2560, 1440)], [("A", 0, 0, 10, 10), ("B", 0, 10, 10, 10)]
+        self.assertEqual([spoken(n, side) for n in ("DP-2", "DP-3", "DP-9")], ["the left monitor", "the right monitor", "the monitor DP-9"])
+        self.assertEqual([spoken(n, stacked) for n in "AB"], ["the upper monitor", "the lower monitor"])
+        self.assertEqual(spoken("A", stacked[:1]), "the monitor A")
 
     def test_a_window_that_stays_keeps_the_desktop(self):
         own = self.d.own = mock.Mock()

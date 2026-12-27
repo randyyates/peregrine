@@ -60,7 +60,7 @@ Priority: optional
 Depends: python3 (>= 3.12), python3-gi, python3-pyside6.qtwidgets, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0,
  gir1.2-secret-1, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, pulseaudio-utils,
  xdg-desktop-portal-kde
-Recommends: kwin-wayland, plasma-workspace, dbus-daemon, dbus-bin, libglib2.0-bin
+Recommends: pipewire-bin, libpipewire-0.3-modules, libspa-0.2-modules, kwin-wayland, plasma-workspace, dbus-daemon, dbus-bin, libglib2.0-bin
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Homepage: https://github.com/randyyates/peregrine
 Description: voice assistant that uses the KDE Plasma desktop

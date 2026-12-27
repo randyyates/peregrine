@@ -29,7 +29,7 @@ COPIED = ("kcminputrc", "plasma-localerc", "plasmarc", "plasma-welcomerc", "gtk-
 SHARED = ("pipewire-0", "pipewire-0-manager", "gnupg", "openssh_agent")       # sound, video, ssh and gpg
 # Services that act on the whole computer or on the user's settings: one desktop is enough for them.
 QUIET = ("device_automounter", "networkmanagement", "bluedevil", "freespacenotifier", "plasma_accentcolor_service", "gtkconfig",
-         "browserintegrationreminder", "ktimezoned", "kded_plasma-welcome")
+         "browserintegrationreminder", "ktimezoned", "kded_plasma_welcome")
 MASKED = ("org.kde.kdeconnect", "org.bluez.obex")       # a second one would answer the user's phone
 DROP = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "SESSION_MANAGER", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID", "QT_QPA_PLATFORM",
         "INVOCATION_ID", "JOURNAL_STREAM", "XDG_SESSION_PATH", "GIO_LAUNCHED_DESKTOP_FILE", "GIO_LAUNCHED_DESKTOP_FILE_PID")
