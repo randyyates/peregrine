@@ -263,6 +263,12 @@ class RecoveryTest(unittest.TestCase):
             self.assertEqual(recognizer(np.zeros(16000)), "hello")
         self.assertEqual(recognizer.model.choice, self.choices[1])
 
+    def test_busy_gpu_backs_off_early_decodes(self):
+        worker = stt_worker.Recognizer(mock.Mock(choice=self.choices[0], return_value="hello"))
+        with mock.patch.object(stt_worker.time, "monotonic", side_effect=[5, 5.4, 5.4]):
+            self.assertEqual(worker(np.zeros(16000)), "hello")
+        self.assertAlmostEqual(worker.prefix_after, 35.4)
+
     def test_idle_restore_only_if_room(self):
         worker = stt_worker.Recognizer(mock.Mock(choice=self.choices[2]))
         for room in [False, True]:
@@ -301,3 +307,25 @@ class RecoveryTest(unittest.TestCase):
         self.assertEqual([(e["text"], e["waited"]) for ev, e in events if ev == "final"],
                          [("Next tab.", 500), ("Open settings.", 900)])
         self.assertFalse(any(e.get("text") == "stale" for _, e in events))
+
+    def test_incremental_speech_only_on_gpu_and_final_is_decoded_again(self):
+        def run(fn, *args):
+            f = stt_worker.futures.Future()
+            f.set_result(fn(*args))
+            return f
+        stt_worker.listening.set()
+        self.addCleanup(stt_worker.listening.clear)
+        sound = np.concatenate([np.zeros(16000), np.ones(64000), np.zeros(16000)])
+        for device in ("cuda", "cpu"):
+            pipe = io.BytesIO((sound * 15000).astype(np.int16).tobytes())
+            model = mock.Mock(side_effect=lambda x, *args: str(len(x)))
+            model.model.choice = ("test", device, "float16")
+            events = []
+            with mock.patch.object(stt_worker, "emit", lambda ev, **data: events.append((ev, data))), \
+                 mock.patch.object(stt_worker, "wait", [0.9]), mock.patch.object(stt_worker.time, "sleep"), \
+                 mock.patch.object(stt_worker.decoder, "submit", run):
+                stt_worker.listen(pipe, 1, lambda x: np.full(3, float(x[-1] > 0)), model)
+            heard = [(ev, e["text"]) for ev, e in events if "text" in e and ev != "error"]
+            self.assertEqual([ev for ev, _ in heard], ["prefix"] * (2 if device == "cuda" else 0) + ["maybe", "final"])
+            self.assertEqual(heard[-1][1], heard[-2][1])
+            self.assertNotIn(heard[-1][1], [t for _, t in heard[:-2]])

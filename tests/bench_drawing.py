@@ -3,6 +3,7 @@ Run from the repository root with PYTHONPATH pointing to the version under test.
 No user screenshots, history, microphone, input devices or standing rules are accessed.
 """
 import io, json, os, sys, threading, time
+from unittest.mock import Mock
 os.environ["PEREGRINE_BACKEND"] = "fake"
 from PIL import Image, ImageDraw
 from peregrine import planner, agent
@@ -66,6 +67,7 @@ class Replay:
 if __name__ == "__main__":
     desktop, finished = Canvas(), threading.Event()
     model = planner.make("claude:sonnet", planner.instructions(system.FACTS), "medium") if "--live" in sys.argv else Replay()
+    model.ask = Mock(wraps=model.ask)
     def show(kind, text):
         if kind == "finished":
             finished.set()
@@ -75,5 +77,7 @@ if __name__ == "__main__":
     start = time.monotonic()
     a.final(TASK)
     assert finished.wait(120)
-    print("elapsed=%.3f requests=%d strokes=%d" % (time.monotonic()-start, desktop.shots, len(desktop.ran)))
+    print("elapsed=%.3f requests=%d strokes=%d" % (time.monotonic()-start, model.ask.call_count, len(desktop.ran)))
     assert sorted([list(s[1:]) for s in desktop.ran]) == sorted(STROKES)
+    if hasattr(agent, "drawing"):
+        assert model.ask.call_count == 2

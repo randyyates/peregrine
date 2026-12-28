@@ -1,5 +1,5 @@
 """Command lines: parsing, the local safety check, and requests that need no model."""
-import json, math, re, shlex
+import json, math, os, re, shlex, tempfile
 try:
     from .backends import contract
 except ImportError:                         # the speech workers load this file by itself
@@ -354,6 +354,45 @@ SEQUENCES = {"zoom in two levels": "zoom in twice", "zoom out two levels": "zoom
              "switch tabs": "next tab", "go back one tab": "previous tab"}
 NAVIGATION = re.compile(r"(zoom in|zoom out|page down|page up|next tab|previous tab|scroll up|scroll down)"
                         r"(?: (twice|three times|four times|five times))?")
+SEQUENCE = re.compile(r"(?:please )?(save|run|forget) sequence (.+)")
+
+
+def sequence(request, shortcuts, file):
+    """Named navigation only. Re-parse on each use, even if the saved file changed."""
+    verb, name = request.groups()
+    if not file:
+        return None, "Turn on history to use saved sequences."
+    try:
+        with open(file) as source:
+            saved = json.load(source)
+    except FileNotFoundError:
+        saved = {}
+    if not isinstance(saved, dict):
+        raise ValueError("Cannot read saved sequences")
+    if verb == "save":
+        name, _, steps = name.partition(" as ")
+        if not navigation(steps, shortcuts) or not 1 <= len(name) <= 48:
+            return None, "Give the sequence a short name and up to ten navigation steps."
+        saved[name] = steps
+        answer = f"Saved sequence {name}."
+    elif name not in saved:
+        return None, f"There is no sequence called {name}."
+    elif verb == "forget":
+        del saved[name]
+        answer = f"Forgot sequence {name}."
+    else:
+        steps = saved[name]
+        lines = navigation(steps, shortcuts) if isinstance(steps, str) else None
+        return lines, "" if lines else "That sequence has invalid steps."
+    with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(file), delete=False) as target:
+        try:
+            json.dump(saved, target)
+            target.close()
+            os.replace(target.name, file)
+        finally:
+            if os.path.exists(target.name):
+                os.unlink(target.name)
+    return None, answer
 
 
 def navigation(text, shortcuts):

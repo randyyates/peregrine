@@ -338,6 +338,7 @@ class Desktop:
     # happen by keeping two frames). Now every frame kept is copied out at once, and the buffer goes back; the newest
     # frame not yet copied waits in its buffer for at most a second.
     def _frames(self):
+        self.preparing = threading.Lock()
         self.raw = None                     # the newest frame kept: a Frame, a copy in Peregrine's own memory
         self.heard = 0.0                    # when the screen last sent a frame, kept or not
         self.pending, self.kept_at, self.wanted_at = None, 0.0, 0.0     # a frame not yet copied, in the stream's buffer
@@ -463,23 +464,50 @@ class Desktop:
 
     @property
     def jpeg(self):
-        """The view as it is now, made only when asked for, and once for each frame. None when the screen cannot be
-        seen: never an old picture."""
+        return self._snapshot()[0]
+
+    def prefetch(self):
+        """Prepare one local view while the user or planner is still busy. Never reopen a share."""
+        if not getattr(self, "source", None) or not self.preparing.acquire(False):
+            return
+        def prepare():
+            try:
+                # Allow the compositor to present the effect of a just-issued action.
+                time.sleep(0.04)
+                self._snapshot(check=False)
+            except Exception:
+                pass  # capture/recovery belongs to the foreground request
+            finally:
+                self.preparing.release()
+        threading.Thread(target=prepare, daemon=True).start()
+
+    def _snapshot(self, check=True):
+        """Reuse encoded pixels across identical frames. Always return the current frame for safety checks."""
         if not getattr(self, "source", None):
-            return None
-        sample, rect, size = self.newest(), self.rect, self.frame_size
+            return None, None
+        sample = self.newest(check=check)
         if sample is None:
-            return None
+            return None, None
         with self.made_lock:
-            if self.made and self.made[0] is sample and self.made[1:3] == (rect, size):
-                return self.made[3]
+            rect, size = self.rect, self.frame_size
+            view = (rect, size, self.origin, self.size)
+            if self.made and self.made[1] == view:
+                old, _, picture = self.made
+                if old is sample or ((old.width, old.height, old.stride, old.offset) ==
+                                     (sample.width, sample.height, sample.stride, sample.offset)
+                                     and old.data == sample.data):
+                    self.made = sample, view, picture
+                    return picture, sample
             picture = self._cut(sample, rect, size)
-            self.made = sample, rect, size, picture     # the frame itself, not its id: a new frame can get an old id
-            return picture
+            if view != (self.rect, self.frame_size, self.origin, self.size):
+                return None, None
+            self.made = sample, view, picture
+            return picture, sample
 
     def picture(self):
-        where, jpeg = self.still.seen(), self.jpeg
-        return jpeg, (where, self.made[0]) if jpeg else None
+        where = self.still.seen()
+        jpeg, sample = self._snapshot()
+        return jpeg, (where, sample) if jpeg else None
 
     def matches(self, seen, what="all"):
         if not isinstance(what, str):

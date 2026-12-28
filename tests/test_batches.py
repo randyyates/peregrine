@@ -1,5 +1,5 @@
 """A scripted planner and an isolated canvas. No live mouse or model."""
-import json, os, unittest
+import json, os, tempfile, unittest
 from unittest.mock import Mock
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
 from peregrine import actions, agent, drawing, planner
@@ -99,6 +99,30 @@ class Batches(unittest.TestCase):
         self.assertFalse(self.p.asked)
         for bad in ("next tab then paste", "zoom in and enter", "page down then delete", "zoom in five times and zoom out five times and next tab"):
             self.assertIsNone(self.a._simple(bad))
+
+    def test_named_sequence_is_reusable_and_revalidated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = os.path.join(folder, "sequences.json")
+            for request, expected in [("Save sequence reading as page down then zoom in twice", 0),
+                                      ("Run sequence reading", 3), ("Run sequence reading", 3),
+                                      ("Save sequence reading as delete", 0)]:
+                self.setup()
+                self.a.sequences = lambda: file
+                self.a.maybe(request)
+                self.assertFalse(self.a.job)
+                self.run_it(request)
+                self.assertEqual(len(self.d.ran), expected)
+                self.assertFalse(self.p.asked)
+            with open(file, "w") as saved:
+                json.dump({"reading": "page up then press enter"}, saved)
+            self.setup()
+            self.a.sequences = lambda: file
+            self.run_it("Run sequence reading")
+            self.assertIn(("say", "That sequence has invalid steps."), self.events)
+            self.assertFalse(self.d.ran)
+            actions.sequence(actions.SEQUENCE.fullmatch("forget sequence reading"), {}, file)
+            with open(file) as saved:
+                self.assertEqual(json.load(saved), {})
 
     def test_visual_route_falls_back_on_uncertainty(self):
         for point in [(10, 20), None, (9000, 9000)]:

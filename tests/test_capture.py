@@ -41,6 +41,36 @@ def bare(source):
 
 
 @unittest.skipIf(desktop is None, "needs GStreamer and PySide6")
+class PrefetchTest(unittest.TestCase):
+    def test_reuses_pixels_but_checks_current_frame_and_view(self):
+        from unittest.mock import Mock
+        from tests.test_still import Frame
+        d = desktop.Desktop.__new__(desktop.Desktop)
+        d._frames()
+        d.origin, d.size, d.frame_size, d.rect = (0, 0), (800, 400), (800, 400), (0, 0, 800, 400)
+        d.source, d.still = "test", Mock()
+        d.made, d.made_lock = None, threading.Lock()
+        d.newest = Mock(return_value=Frame([]))
+        d._cut = Mock(side_effect=[b"initial", b"changed", b"crop"])
+        d.prefetch()
+        d.prefetch()
+        self.assertTrue(d.preparing.acquire(timeout=2))
+        d.preparing.release()
+        d.newest.assert_called_once_with(check=False)
+        current = d.newest.return_value = Frame([])
+        picture, seen = d.picture()
+        d.newest.assert_called_with(check=True)
+        self.assertIs(seen[1], current)
+        self.assertEqual(picture, b"initial")
+        d.newest.return_value = Frame([(100, 100, 20, 20, 255)])
+        self.assertEqual(d.jpeg, b"changed")
+        d.rect = (0, 0, 400, 400)
+        self.assertEqual(d.jpeg, b"crop")
+        d.newest.return_value = None
+        self.assertEqual(d.picture(), (None, None))
+
+
+@unittest.skipIf(desktop is None, "needs GStreamer and PySide6")
 class CaptureTest(unittest.TestCase):
     def test_pointer_on_an_isolated_canvas(self):
         from types import SimpleNamespace

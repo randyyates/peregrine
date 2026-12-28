@@ -4,9 +4,10 @@ stdin:  "on" / "off" (microphone), "partials" / "whole" (report speech while it 
         all but the last seconds), "wait MS" (silence after a whole sentence that ends a request),
         "voice" / "novoice" (compare what is said with the user's voice profile), "enrol" / "keep" / "profile" / "leave"
         (make that profile: begin, the last sentence was right, save it, never mind)
-stdout: JSON lines: {"ev": ready | level | maybe | resume | final | partial | mic | open | profile | error, ...}
+stdout: JSON lines: {"ev": ready | level | prefix | maybe | resume | final | partial | mic | open | profile | error, ...}
 
-"open": the microphone is on, so from now on it hears. "maybe" goes out after a short pause so the planner can start early; "final"
+"open": the microphone is on, so from now on it hears. "prefix" is provisional, even before a pause.
+"maybe" goes out after a short pause so the planner can start early; "final"
 follows if the silence lasts (longer after half a sentence, see actions.patience),
 "resume" if the speaker carried on. "since" is when
 the sound in a text began, on the clock that all programs share (time.monotonic). "like" is how much the voice is like
@@ -103,6 +104,7 @@ class Recognizer:
     """Single inference lane. Keep the CPU available while a replacement warms."""
     def __init__(self, model):
         self.model, self.retry = model, None
+        self.prefix_after = 0.0
         self.next_try = time.monotonic() + 60
         self.cuda = [c for c in audio.stt_models() if c[1] == "cuda"]
         self.log()
@@ -112,8 +114,14 @@ class Recognizer:
         print(f"speech recognition: {name} on {device} ({precision})", file=sys.stderr, flush=True)
 
     def __call__(self, *args):
+        started = time.monotonic()
         try:
-            return self.model(*args)
+            result = self.model(*args)
+            # The final decode shares this GPU lane. Under contention, give
+            # that work priority until the device has had a chance to recover.
+            if time.monotonic() - started > 0.32:
+                self.prefix_after = time.monotonic() + 30
+            return result
         except RuntimeError as exc:
             if self.model.choice[1] != "cuda" or "out of memory" not in str(exc).lower():
                 raise
@@ -239,7 +247,7 @@ def main():
 def listen(pipe, ch, vad, transcribe):
     tail = np.zeros(RATE, np.float32)   # last second, for VAD context and pre-roll
     speech, quiet, guessed, steps, room = None, 0, None, 0, noise.Room()
-    pending = partial = None
+    pending = partial = prefix = None
     last_preview = float("-inf")
     idle_since = time.monotonic()
     at = time.monotonic()               # when the newest sound was made: transcribing can put us behind
@@ -261,6 +269,11 @@ def listen(pipe, ch, vad, transcribe):
         tail = np.concatenate([tail[HOP:], x])
         chances = np.ravel(vad(tail[-15872:]))[-3:]
         talking, loud = float(np.max(chances)) > noise.TALK, room.above(x)
+        if prefix and prefix.done():
+            if (speech and since == prefix_turn and not partials.is_set() and not cut.is_set()
+                    and (not quiet or not talking) and guessed is None and time.monotonic() - prefix_at < 0.6):
+                emit("prefix", since=since, **prefix.result())
+            prefix = None
         if partial and partial.done():
             result = partial.result()
             if partials.is_set() and speech is not None and since == partial_turn and time.monotonic() - partial_at < 0.6:
@@ -280,6 +293,9 @@ def listen(pipe, ch, vad, transcribe):
         seen.add(chances)
         steps += 1
         if cut.is_set():
+            if prefix:
+                prefix.cancel()
+                prefix = None
             cut.clear()
             speech, said = speech[-WINDOW:], said[-WINDOW:]
             since = max(since, at - WINDOW * HOP / RATE)
@@ -291,6 +307,9 @@ def listen(pipe, ch, vad, transcribe):
                 guessed = None
         idle_since = time.monotonic()
         if talking:
+            if quiet and prefix:
+                prefix.cancel()
+                prefix = None
             if pending:
                 pending.cancel()
                 pending = None
@@ -307,10 +326,19 @@ def listen(pipe, ch, vad, transcribe):
                   and at - last_preview >= 2 and seen.real(judge.busy()) and accelerated(transcribe)):
                 last_preview = at
                 pending = decoder.submit(decode, speech.copy(), said.copy(), transcribe)
+            elif (not partials.is_set() and not partial and not prefix and 0 < steps <= 120
+                  and steps % 18 == 0 and chances[-1] >= noise.TALK and accelerated(transcribe)
+                  and (not isinstance(transcribe, Recognizer) or at >= transcribe.prefix_after)
+                  and seen.real(judge.busy()) and time.monotonic() - at < 0.15):
+                # One bounded snapshot at a time. Never use this as the final transcript.
+                prefix_at, prefix_turn = at, since
+                prefix = decoder.submit(understand, speech.copy(), said.copy(), transcribe)
             quiet = 0
             emit("level", v=float(np.abs(x).max()))
             continue
         quiet += HOP                       # integer samples avoid an extra hop at 900/1100 ms
+        if prefix and (prefix.cancel() or quiet >= MAYBE * RATE):
+            prefix = None
         if not seen.real(judge.busy()):
             if quiet >= MAYBE * RATE:
                 speech = None

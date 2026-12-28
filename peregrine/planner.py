@@ -452,6 +452,9 @@ def available(vendors=None, claude=claude_models):
 class ClaudeCLI(Planner):
     p = None
 
+    def retains_image(self):
+        return self.up and not self.clean and self._alive()
+
     def _open(self):
         env = subscription_env()
         self.p = subprocess.Popen(

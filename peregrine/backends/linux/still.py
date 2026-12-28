@@ -188,13 +188,17 @@ class Watcher:
         origin, size = self.shown()
         # Compare the complete upcoming path, including between its vertices.
         # Ignore only differences near pixels already touched by this batch.
-        masks = {}
-        for path in drawn:
-            for x, y in samples(path, 6):
-                masks[round(x/6), round(y/6)] = (x-8, y-8, 16, 16)
+        masks = None
         cursor = [(x-6, y-6, 30, 34) for w in (old, now) if w.get("pointer") for x, y in [w["pointer"]]]
         for x, y in samples(points, 24):
             rect = (x-40, y-24, 80, 48)
+            # Most strokes start on untouched canvas. Only intersecting paths
+            # need to trace where earlier ink landed.
+            if grid(before, rect, (), origin, size, step=2) == grid(new, rect, (), origin, size, step=2):
+                continue
+            if masks is None:
+                masks = {(round(u/6), round(v/6)): (u-8, v-8, 16, 16)
+                         for path in drawn for u, v in samples(path, 6)}
             covers = cursor + [box for box in masks.values() if abs(box[0]+8-x)<50 and abs(box[1]+8-y)<34]
             a, b = (grid(f, rect, covers, origin, size, step=2, large=size[0]*size[1]/8) for f in (before, new))
             if differs(a, b, LIKE) > LIKE:

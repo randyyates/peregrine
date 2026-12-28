@@ -47,6 +47,7 @@ class Job:
         self.told_list = True               # the model knows the numbers of the tasks it has written down
         self.answered = self.briefed = self.finished = self.nudged = False      # the user has answered it; it gave work to another agent; done
         self.planned = False               # only a full planner call needs a conversation reset
+        self.preview = False               # heard while speech was still in progress
         self.worked = False                 # it has done more than talk and write things down
         self.granted = None                 # a command that the user has approved, but that could not be done as the screen had changed
         self.failed = self.last = ""        # why it failed; the last thing it said
@@ -73,6 +74,7 @@ class Agent:
         self.shown = None                   # the view the model was last told of: (where, frame)
         self.lessons = lessons              # teaching guides: see lessons.py
         self.setting = setting              # changes one of the user's settings, as "name=value"
+        self.sequences = lambda: None
         self.hints, self.remember = hints, remember     # lasting notes on apps
         self.watcher = watcher              # keeps an eye on things while this is idle
         self.recollection = None            # what was said earlier and bears on this: see recollect.py
@@ -99,9 +101,51 @@ class Agent:
         threading.Thread(target=self._loop, daemon=True).start()
 
     # ---- what the user says ----
+    def _observe(self):
+        prepare = getattr(self.desktop, "prefetch", None)
+        if prepare:
+            prepare()
+
+    def preview(self, text):
+        """While the speaker is still talking, prepare simple requests only.
+        Do not interrupt an active job, open screen sharing or start a full conversation."""
+        with self.lock:
+            self.discard_preview(unless=text)
+            if (self.job or self.acting or self.question or self.owed[0] or self.board
+                    or self.offered().rstrip().endswith("?") or self.speaking() or self.tasks and self.tasks.next()):
+                return False
+            general = GENERAL.fullmatch(text)
+            if not general:
+                self._observe()
+            visual = POINT.fullmatch(text) or OVERVIEW.fullmatch(text)
+            if not (general or visual) or len(text.split()) < 4 or not getattr(self.planner, "brief_spec", None):
+                return False
+            if visual and not getattr(self.desktop, "connected", False):
+                return False
+            if not text.endswith((".", "?", "!")) or actions.HANGING.search(actions.plain(text)):
+                return False
+            if general and DEPENDENT.search(general[1]):
+                return False
+            self._start(text, committed=False, raw=text, preview=True)
+            # A lost microphone or a filtered final transcript must not leave a waiting job.
+            expiry = threading.Timer(8, self.discard_preview, kwargs={"job": self.job})
+            expiry.daemon = True
+            expiry.start()
+            return True
+
+    def discard_preview(self, unless=None, job=None):
+        with self.lock:
+            if (self.job and self.job.preview and not self.job.go.is_set() and self.job.raw != unless
+                    and (job is None or job is self.job)):
+                self._cancel("Disregard that partial request.")
+
     def maybe(self, text):
         """The speaker paused. Start planning, but do nothing yet."""
         with self.lock:
+            self.discard_preview(unless=text)
+            if self.job and self.job.preview:
+                self.job.preview = False
+                return
             if self.job and (self.job.auto or self.job.item and not (self.acting or self.question)):      # the user comes first
                 self._cancel(self._cut() if self.job.item else "The user began to talk.")
             if text and self.job and self.job.listing and self.job.go.is_set() and not self.acting:
@@ -475,7 +519,9 @@ class Agent:
     HIDDEN_BY_BOARD = ("click", "move", "drag", "scroll", "type", "press", "open")
 
     def _simple(self, text):
-        return actions.STOP.fullmatch(actions.plain(text)) or actions.instant(text, self.desktop.find_app, self.desktop.shortcuts)
+        said = actions.plain(text)
+        return (actions.STOP.fullmatch(said) or actions.SEQUENCE.fullmatch(said)
+                or actions.instant(text, self.desktop.find_app, self.desktop.shortcuts))
 
     def _cancel(self, note):
         if self.job:
@@ -486,8 +532,9 @@ class Agent:
                 self.dropped = note
             self.job = None
 
-    def _start(self, text, committed, raw=None, early=False):
+    def _start(self, text, committed, raw=None, early=False, preview=False):
         self.job = Job(text, committed, raw)
+        self.job.preview = preview
         self.job.before = text.removesuffix(raw or text).strip()
         self.job.early, self.job.offer = early, self.offered()
         self.jobs.put(self.job)
@@ -566,7 +613,11 @@ class Agent:
         try:
             shot = None
             if visual:
-                self.desktop.connect()
+                if job.preview:
+                    if not self.desktop.connected:
+                        return False
+                else:
+                    self.desktop.connect()
                 self.chosen = self.shown = None
                 self._look(overview=True)
                 shot, seen = self.desktop.picture()
@@ -613,8 +664,24 @@ class Agent:
         cancelled = job.cancelled.is_set
         if self._quick_answer(job, cancelled) or cancelled():
             return
+        if job.preview:
+            job.go.wait()
+            if cancelled():
+                return
+        sequence = not (job.item or job.auto) and actions.SEQUENCE.fullmatch(actions.plain(job.text))
+        if sequence:
+            job.go.wait()
+            if cancelled():
+                return
+            lines, answer = actions.sequence(sequence, self.desktop.shortcuts, self.sequences())
+            if answer:
+                job.begun = job.finished = True
+                job.did.append("say " + json.dumps(answer))
+                self.told_user(answer)
+                return self.show("say", answer)
         self.desktop.connect()
-        lines = None if job.item else actions.instant(job.text, self.desktop.find_app, self.desktop.shortcuts)
+        if not sequence:
+            lines = None if job.item else actions.instant(job.text, self.desktop.find_app, self.desktop.shortcuts)
         if lines:
             job.go.wait()
             if cancelled():
@@ -836,6 +903,8 @@ class Agent:
                         state["acted"] = state["acted"] or verb != "move"
                         began = time.monotonic()
                         self.desktop.run(*self._given(verb, args), cancelled)
+                        if verb in ("open", "press", "click", "scroll"):
+                            self._observe()
                         if verb in ("click", "drag", "move"):
                             print(f"pointer {verb}: {(time.monotonic() - began)*1000:.1f} ms", flush=True)
                         job.granted = None if line == job.granted else job.granted
@@ -899,7 +968,8 @@ class Agent:
                     # Only reuse a byte-identical image in the same model conversation.
                     # The fresh frame remains the reference for all desktop checks.
                     if (not again and not seen and isinstance(shot, bytes) and shot and
-                            shot == previous_shot and getattr(self.planner, "messages", None)):
+                            shot == previous_shot and (getattr(self.planner, "messages", None) or
+                            getattr(self.planner, "retains_image", lambda: False)())):
                         first = self.planner.ask("[Fresh capture identical to the previous screenshot.]\n" + prompt,
                                                  None, on_line, lambda: cancelled() or stale())
                     else:
@@ -1116,6 +1186,7 @@ class Agent:
             elif state["wait"]:
                 self.desktop.run("wait", state["wait"], cancelled)
             if not rested:
+                self._observe()
                 self.desktop.settle(cancelled)
             moving = moving or bool(state.get("moved"))
             if state.get("aside"):
@@ -1161,11 +1232,13 @@ class Agent:
         drawing.paint(desk, self.seen, strokes, cancelled, self.show)
         if cancelled():
             return
+        self._observe()
         desk.settle(cancelled)
         shot, seen = desk.picture()
         if cancelled():
             return
-        if not shot or desk.place() != place or not desk.matches(self.seen, "window"):
+        if (not shot or not seen or desk.place() != place or not desk.matches(self.seen, "window")
+                or not desk.matches(seen, "window")):
             raise ValueError("Cannot verify the drawing because the canvas changed")
         lines = []
         model.ask(drawing.REVIEW, shot, lines.append, cancelled)

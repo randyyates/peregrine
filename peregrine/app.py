@@ -1032,6 +1032,10 @@ def serve(a):
 
     def on_speech(e):
         kind, text = e["ev"], e.get("text") or ""
+        if kind in ("open", "died", "error", "final", "resume"):
+            agent.discard_preview()
+        elif kind == "maybe":
+            agent.discard_preview(unless=text)
         if kind == "ready":
             st["ready"] = True
             return
@@ -1067,6 +1071,20 @@ def serve(a):
             return
         if lesson.hear(e):
             st["heard"] = time.monotonic()
+            return
+        if kind == "prefix":
+            own = voice.recent(e["since"])
+            agent.discard_preview(unless=text)
+            if (not st["on"] or st["paused"] or silence.on or lesson.on or st.get("locked")
+                    or own or voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
+                    or not text or phantom(text) or not gate.mine(e, conf) or switch(text)
+                    or wish(text) is not None or hushes(text) or agent.question):
+                return
+            if not agent.job:
+                recollection.think(text)
+                # Limit speculation to one model request per continuous utterance.
+                if st.get("previewed") != e["since"] and agent.preview(text):
+                    st["previewed"] = e["since"]
             return
         own = voice.recent(e.get("since", 0)) if kind in ("partial", "maybe", "final") else ""
         mine = kind not in ("partial", "maybe", "final") or gate.mine(e, conf, own)
@@ -1203,6 +1221,7 @@ def serve(a):
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
                   screens=lambda: desktop.monitors() or overlay.named, lessons=lessons, setting=setting)
     agent.lost = lost
+    agent.sequences = lambda: kept("sequences.json")
     reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
