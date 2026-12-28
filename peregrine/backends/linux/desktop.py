@@ -470,6 +470,19 @@ class Desktop:
             self.made = sample, rect, size, picture     # the frame itself, not its id: a new frame can get an old id
             return picture
 
+    def picture(self):
+        where, jpeg = self.still.seen(), self.jpeg
+        return jpeg, (where, self.made[0]) if jpeg else None
+
+    def matches(self, seen, what="all"):
+        if not isinstance(what, str):
+            (vx, vy, vw, vh), (fw, fh) = self.rect, self.frame_size
+            what = vx + what[0] * vw / fw, vy + what[1] * vh / fh
+        return self.still.matches(seen, what)
+
+    def early(self, ms, cancelled):
+        return self.still.early(min(ms, 3000) / 1000, cancelled)
+
     def _cut(self, frame, rect, size, quality=QUALITY):
         """A JPEG of rect (on the desktop) of a frame, at size. Only the rows that are needed are used: a frame of two
         monitors is 30 MB."""
@@ -561,28 +574,30 @@ class Desktop:
         self.still.settle(cancelled, start, still, most)
 
     def front(self):
-        """The window in use, with its menus, for Watcher: its id, title and place, and what does not count there:
-        Peregrine's own signs and the pointer."""
+        """The window in use, with its menus, for Watcher: its id, title and place, and what does not count there (covers):
+        Peregrine's own signs (own) and the pointer."""
         js = """const w=workspace.activeWindow, box=g=>[g.x,g.y,g.width,g.height], at=workspace.cursorPos, menus=[];
-            const own=[[at.x-32,at.y-64,144,160]];     // the pointer: KWin lets an icon bounce there while an app starts
+            const own=[];
             const seen=workspace.stackingOrder.filter(o=>!o.minimized&&o!==w);
             for(const o of seen){if(/peregrine/i.test(o.resourceClass))own.push(box(o.frameGeometry));
               else if(o.popupWindow&&!o.tooltip)menus.push(box(o.frameGeometry))}
-            reply(JSON.stringify([w&&!w.desktopWindow?[String(w.internalId),w.caption,box(w.frameGeometry)]:null,menus,own]));"""
+            reply(JSON.stringify([w&&!w.desktopWindow?[String(w.internalId),w.caption,box(w.frameGeometry)]:null,menus,own,[at.x,at.y]]));"""
         try:
             found = self._kwin(js, 0.3)
         except GLib.Error:                  # KWin starts anew, or its own desktop has ended
             found = None
         if not found:
             return None
-        window, menus, covers = json.loads(found)
+        window, menus, own, (x, y) = json.loads(found)
+        covers = [[x - 32, y - 64, 144, 160], *own]         # the pointer: KWin lets an icon bounce there while an app starts
+        pointer = x, y
         if window:
             boxes = [window[2], *menus]
             x, y = min(b[0] for b in boxes), min(b[1] for b in boxes)
             rect = x, y, max(b[0] + b[2] for b in boxes) - x, max(b[1] + b[3] for b in boxes) - y
         else:
             window, rect = ("", ""), (*self.origin, *self.size)
-        return {"id": window[0], "title": window[1], "rect": rect, "covers": covers}
+        return {"id": window[0], "title": window[1], "rect": rect, "covers": covers, "own": own, "pointer": pointer}
 
     def close(self):
         self.paster.finish()

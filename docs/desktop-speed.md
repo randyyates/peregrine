@@ -1,6 +1,6 @@
 # How fast Peregrine works the desktop, and what would make it faster
 
-An investigation of version 0.18.1, 28 December 2026. No code was changed.
+An investigation of version 0.18.1, 28 December 2026. Number 1 was built afterwards, in 0.19.0: see "What the look-ahead brought".
 
 ## In short
 
@@ -9,7 +9,7 @@ An investigation of version 0.18.1, 28 December 2026. No code was changed.
   hundredths of a second.
 - From the end of speech to the first action typically takes **4.4 s**, a slow one **6.3 s**. The model's first text is 3.3 s of that.
 - Best improvement: **let the model start on the next screenshot while the window is still being watched**, and start over only if the
-  window changes again. Estimated saving: **about 0.6 s per step**, 15%. This is a calculation from the logs; it has not been built or tried.
+  window changes again. Estimated saving: **about 0.6 s per step**, 15%. This was a calculation from the logs; built and measured, it was about 0.4 s.
 
 ## Where the figures come from
 
@@ -117,6 +117,27 @@ and 1.64 s on average. Looking ahead needs about 0.45 s of that: the effect to s
 steps that saves 0.86 s on average if no reply is ever dropped. If one in four is dropped, at 0.9 s each, about 0.5 s is left. **How often
 a window changes again after 0.12 s of rest is not in the logs**, and is the main uncertainty.
 
+## What the look-ahead brought
+
+Built in 0.19.0 and measured against 0.18.1 on a hidden desktop, with the real model (Opus, medium effort), Chrome and a made-up site of ten
+pages. They took 0.15 to 1.2 s to appear, two moved once more 0.8 s later, and one never came to rest. Six runs of each version, 54 steps each:
+
+| | 0.18.1 | 0.19.0 |
+|---|---|---|
+| Typical step (median, click to click) | 3.25 s | 2.86 s |
+| Slow step (90th percentile) | 4.55 s | 4.30 s |
+| Average step | 3.40 s | 2.98 s |
+| Clicks in the wrong place | 0 | 0 |
+| Requests to the model per step | 1.22 | 1.65 |
+| Conversation at the end of a run of ten steps | 66,400 tokens | 87,600 tokens (32% more) |
+
+- 29 of 60 early screenshots came too soon and were sent again. These pages move more often than most, so real work may restart less.
+- With so few steps the saving is uncertain, and 0.25 s at the slow end is within the noise.
+- Each restart adds a screenshot, about 4,850 tokens, to the conversation.
+- A command runs only if the screen still matches: around the place for a click or drag, in the window in use for keys. So a place that never
+  stops changing, as in a game or a video, is not clicked; the model is told to use keys or tell the user.
+- On a Mac nothing changes: it cannot watch a window yet.
+
 ## Suggested order
 
 1. Number 5, and the extra log lines, including how often a window moves again after its first 0.12 s of rest.
@@ -125,6 +146,6 @@ a window changes again after 0.12 s of rest is not in the logs**, and is the mai
 
 ## What was not checked
 
-- None of the improvements was built; all savings are estimates from logs and benchmarks.
+- Only number 1 was built; all other savings are estimates from logs and benchmarks.
 - Settings other than the `claude` command (the API and other vendors), the Mac, and Peregrine's own desktop.
 - Accuracy on real, crowded screens with small text at the smaller picture sizes.

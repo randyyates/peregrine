@@ -4,6 +4,8 @@ from . import actions, sight
 from .rules import WINS
 
 MAX_TURNS = 25
+RESTARTS = 2                                # early screenshots in one request that may come too soon, and one more for each that was in time:
+                                            # after that it waits until the window is at rest
 LIVE_CHECKS = 30                            # times a live watch may show the model a change, in one request
 OFFER = 120                                 # seconds in which "go ahead" can be the yes to what was said last
 SILENCE, QUESTION_MOST = 30, 180            # how long a question waits once all is quiet, and at most
@@ -30,6 +32,7 @@ class Job:
         self.told_list = True               # the model knows the numbers of the tasks it has written down
         self.answered = self.briefed = self.finished = self.nudged = False      # the user has answered it; it gave work to another agent; done
         self.worked = False                 # it has done more than talk and write things down
+        self.granted = None                 # a command that the user has approved, but that could not be done as the screen had changed
         self.failed = self.last = ""        # why it failed; the last thing it said
         if committed:
             self.go.set()
@@ -50,6 +53,7 @@ class Agent:
         self.board = None                   # the board, while it is open: {"name", "rect", "glass", "aside", "view"}
         self.chosen = None                  # the view the model asked for in this request: see _look. None: the monitor in use
         self.renew = False                  # the model wrote afresh: a new conversation once this request is done
+        self.seen = None                    # what the screen was like in the last screenshot: see Desktop.matches
         self.shown = None                   # the view the model was last told of: (where, frame)
         self.lessons = lessons              # teaching guides: see lessons.py
         self.setting = setting              # changes one of the user's settings, as "name=value"
@@ -434,8 +438,9 @@ class Agent:
             self.acting = False
 
     def _pictures(self, frames):
+        now, self.seen = self.desktop.picture()
         return [(f"Frame {i + 1} of {len(frames)}, at {t:.2f} s" + (":" if jpeg else ": no change since the frame before"), jpeg)
-                for i, (t, jpeg) in enumerate(frames)] + [("The screenshot now:", self.desktop.jpeg)]
+                for i, (t, jpeg) in enumerate(frames)] + [("The screenshot now:", now)]
 
     def _aside_for(self, verb):
         """The board hides the apps below it: put it aside before using them. The model brings it back."""
@@ -565,14 +570,25 @@ class Agent:
                  "which ends the task and tells them what is waiting. ") + \
                 f"{WINS if rules else ''} To end a task that repeats, when its own words say so, write unschedule \"this\". " \
                 f"Finish with a short say on what you did or found; it is passed on to them.]\nThe task: {job.text}"
+        ahead, restarts, timely = None, 0, 0            # the screenshot is sent before the wait is over: see Desktop.early; how often too soon
+        moving = False                      # the window in use changes by itself, so that keys need not wait until it does not
         answered = fresh = False            # the user just replied to a question; it was told what they had not heard
         shown, clip = {"say": False}, None
         self.chosen, checks, turn = None, 0, -1             # each request starts on the monitor in use
         while turn < MAX_TURNS - 1:
             turn += 1
-            state = {"end": None, "did": 0, "errors": []}
+            state = {"end": None, "did": 0, "errors": [], "used": False, "acted": False, "wait": None}
 
             def on_line(line):
+                if ahead and not state["used"]:         # nothing of the reply counts until the wait is over and the screenshot still holds
+                    while (ready := ahead.ready()) is None and not cancelled():
+                        time.sleep(0.01)
+                    if not ready or cancelled():
+                        return False
+                state["used"] = True
+                if state["wait"]:
+                    held, state["wait"] = state["wait"], None
+                    self.desktop.run("wait", held, cancelled)
                 print(f"  {line}", flush=True)
                 if not job.go.is_set():
                     job.go.wait()
@@ -678,9 +694,12 @@ class Agent:
                         return self.show("say", args[0])
                     if verb == "type" and actions.PROMPTED.search(args[0]):
                         raise ValueError("start claude or codex by its name alone, then give it its prompt with brief")
-                    if actions.risky("type" if verb == "brief" else verb, args) and not allowed and not approved:
+                    if actions.risky("type" if verb == "brief" else verb, args) and not (allowed or approved or line == job.granted):
                         state["end"] = ("confirm", ["", line])
                         return False
+                    self._check(verb, args, state, moving)
+                    if ahead:
+                        ahead.end()         # from here on it is Peregrine itself that changes the screen
                     if not self.acting:
                         self.acting = True
                         self.desktop.watch_pointer(True)
@@ -688,7 +707,12 @@ class Agent:
                     if self._aside_for(verb):
                         state["aside"] = True
                     self.show("acting", line)
-                    self.desktop.run(*self._given(verb, args), cancelled)
+                    if verb == "wait":      # done when the next line comes. If none does, the next screenshot need not wait for all of it
+                        state["wait"] = args
+                    else:
+                        state["acted"] = state["acted"] or verb != "move"
+                        self.desktop.run(*self._given(verb, args), cancelled)
+                        job.granted = None if line == job.granted else job.granted
                     state["did"] += 1
                     job.briefed = job.briefed or verb == "brief"
                 except ValueError as e:
@@ -715,13 +739,50 @@ class Agent:
                 prompt = f"{seen}\n{prompt}"
             recollected = self.recollection.take(turn > 0) if self.recollection and not auto else ""       # at the last moment: it may have grown
             prompt = recollected + prompt
-            shot = clip or self.desktop.jpeg
+            shot = clip
+            if not clip:
+                shot, self.seen = self.desktop.picture()
             if shot is None:                # never an old picture: the model is told, and tells the user
                 why = getattr(self.desktop, "blind", "") or "no picture came from the screen"
                 print(f"no screenshot: {why}", flush=True)
                 prompt = (f"[You cannot see the screen now: {why}. Do not click, type or point at anything you saw "
                           "before. Tell the user that you cannot see the screen, and do only what needs no screen.]\n" + prompt)
-            first = self.planner.ask(prompt, shot, on_line, cancelled)
+            state["blind"] = shot is None
+            stale, again = lambda: bool(ahead and ahead.changed and not state["used"]), 0
+            try:
+                while True:
+                    if ahead and self.seen:
+                        ahead.start(self.seen)
+                    elif ahead:
+                        ahead.end()
+                        ahead = None
+                    first = self.planner.ask(prompt, shot, on_line, lambda: cancelled() or stale())
+                    if cancelled() or not stale():
+                        break
+                    restarts, again = restarts + (not again), again + 1
+                    print(f"turn {turn + 1}: started over, the window changed after the early screenshot", flush=True)
+                    while not (ahead.over or ahead.calm and again < 2 or cancelled()):
+                        time.sleep(0.01)
+                    old, ahead = ahead, None
+                    old.end()
+                    if not old.over:        # it rests again already, and the wait goes on: ahead once more
+                        ahead = old.anew()
+                    else:
+                        self.desktop.settle(cancelled)
+                    seen, (shot, self.seen) = self._look(), self.desktop.picture()
+                    state["blind"] = shot is None
+                    if cancelled():
+                        return
+                    if again == 1:
+                        prompt = "[The window changed after the last screenshot, before you had answered: leave that screenshot out of account, and " \
+                            f"go by this new one.]\n{prompt}"
+                    if seen:
+                        prompt = f"{seen}\n{prompt}"
+                timely += bool(ahead) and not again
+            finally:
+                if ahead:
+                    ahead.end()
+                ahead = None
             clip = None                     # the recording is gone once the model has had it
             used = getattr(self.planner, "used", None)
             print(f"turn {turn + 1}: first text {first or 0:.2f}s, {state['did']} actions" +
@@ -876,7 +937,16 @@ class Agent:
                         "write task needs \"what\". Otherwise go on with it."
                     continue
                 return                      # an answer, a question back, or something pointed out
-            self.desktop.settle(cancelled)
+            rested = False
+            if state["wait"] and restarts < RESTARTS + timely:
+                ahead = self.desktop.early(state["wait"][0], cancelled)
+                rested = bool(ahead)
+                ahead = None if ahead is True or not ahead else ahead
+            elif state["wait"]:
+                self.desktop.run("wait", state["wait"], cancelled)
+            if not rested:
+                self.desktop.settle(cancelled)
+            moving = moving or bool(state.get("moved"))
             if state.get("aside"):
                 prompt = "[The board is put aside while you use the apps. Write board \"back\" when you want it again.]\n"
             else:
@@ -908,8 +978,28 @@ class Agent:
         text, end = args[0].rstrip("\n"), "\n" if args[0].endswith("\n") else ""
         return "type", [" ".join(text.split()) + end]
 
+    def _check(self, verb, args, state, moving):
+        """Raises ValueError if the screen no longer matches the screenshot where this command acts: around the place that it clicks, and for
+        keys in the window in use, unless Peregrine itself has changed that since. moving: that window never rests, which has held up a
+        command already: then it only has to be the same one."""
+        places = {"click": [args[:2]], "drag": [args[:2], args[2:4]]}.get(verb, [])
+        if places and state["blind"]:
+            raise ValueError("you have no screenshot, so you cannot know what is there")
+        if state["blind"]:
+            return
+        if not all(self.desktop.matches(self.seen, tuple(p)) for p in places):
+            raise ValueError(f"{verb} was not done, because the screen has changed there since your screenshot. Go by the new one. If that place "
+                             "never stays as it is, use keys, or tell the user")
+        if verb in ("type", "brief", "press", "scroll") and not state["acted"] and not self.desktop.matches(self.seen, "window" if moving else "most"):
+            state["moved"] = True
+            raise ValueError(f"{verb} was not done, because the window in use has changed since your screenshot. Go by the new one")
+
     def _do(self, held, job, cancelled, why):
         """Exactly what was held back, now that it is approved. Returns what to tell the model."""
+        if self.seen and not self.desktop.matches(self.seen, "window"):
+            job.granted = held              # the approval stands
+            return f"{why}, but it has not been done: another window is in use now than in your screenshot. New screenshot. If it is right here, or " \
+                f"once it is, write exactly this again, which needs no new approval: {held}"
         self.acting = job.begun = True
         job.briefed = job.briefed or held.startswith("brief ")
         self.desktop.watch_pointer(True)

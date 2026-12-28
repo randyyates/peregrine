@@ -77,6 +77,17 @@ class Desktop:
     def glimpse(self, area):
         return self.screen.glimpse(area)
 
+    def picture(self):
+        jpeg = self.jpeg
+        return jpeg, (jpeg,) if jpeg else None
+
+    def matches(self, seen, what="all"):
+        return True                         # it cannot tell here yet
+
+    def early(self, ms, cancelled):
+        self.run("wait", [ms], cancelled)
+        return False
+
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
         self.screen.settle(cancelled, start, still, most)
 

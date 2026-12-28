@@ -1,9 +1,10 @@
 import os
 import json, threading, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
-from peregrine import actions
+from peregrine import actions, agent
 from peregrine.agent import Agent
 from peregrine.backends.fake.desktop import Desktop
+from peregrine.backends.linux.still import Watcher
 
 FakeDesktop = lambda: Desktop({})
 
@@ -24,6 +25,66 @@ class FakePlanner:
         return 0.1
 
 
+class Thinker(FakePlanner):
+    """Takes its time before the first line, and is dropped as soon as nobody wants the reply."""
+    think = 0.7
+
+    def ask(self, text, jpeg, on_line, cancelled):
+        end, self.dropped = time.monotonic() + self.think, getattr(self, "dropped", 0)
+        while time.monotonic() < end:
+            if cancelled():
+                self.asked.append(text)
+                self.pics.append(jpeg)
+                self.dropped += 1
+                return None
+            time.sleep(0.005)
+        return super().ask(text, jpeg, on_line, cancelled)
+
+
+class Film(Desktop):
+    """A desktop whose window in use changes at set times after the first click, watched by the real Watcher."""
+    W, H = 400, 200
+
+    def __init__(self, *changes):
+        super().__init__({})
+        self.changes, self.clicked = changes, None      # (seconds after the click, what the window shows from then on: patches)
+        self.frame_size, self.frames = (self.W, self.H), {}
+        where = {"id": "a", "title": "A", "rect": (0, 0, self.W, self.H), "covers": []}
+        self.still = Watcher(self.look, lambda: where, lambda: ((0, 0), (self.W, self.H)))
+
+    def view(self, rect, frame): pass
+
+    def look(self):
+        since = time.monotonic() - self.clicked if self.clicked else -1
+        n = sum(at <= since for at, _ in self.changes)
+        if n not in self.frames:
+            rows = [bytearray(self.W * 4) for _ in range(self.H)]
+            for x, y, w, h, shade in self.changes[n - 1][1] if n else ():
+                for r in rows[y:y + h]:
+                    r[x * 4:(x + w) * 4] = bytes([shade]) * (w * 4)
+            self.frames[n] = type("Frame", (), {"width": self.W, "height": self.H, "stride": self.W * 4, "offset": 0,
+                                                "data": b"".join(rows), "n": n})()
+        return self.frames[n]
+
+    def picture(self):
+        where, frame = self.still.seen(), self.look()
+        return b"%d" % frame.n, (where, frame)
+
+    def matches(self, seen, what="all"): return self.still.matches(seen, what)
+    def early(self, ms, cancelled): return self.still.early(ms / 1000, cancelled)
+    def settle(self, cancelled, start=0.12, still=0.12, most=1.0): self.still.settle(cancelled, start, still, most)
+
+    def run(self, verb, args, cancelled):
+        if verb == "wait":
+            return self.still.wait(args[0] / 1000, cancelled)
+        self.still.mark()
+        self.ran.append((verb, *args, self.look().n))
+        self.clicked = self.clicked or time.monotonic()
+
+
+PAGE, MORE = (0, 0, 400, 100, 90), (0, 100, 400, 100, 50)
+
+
 def until(check, seconds=20):
     """Wait for check(). The seconds are for a busy computer: all that they cost is a longer wait for a failure."""
     end = time.monotonic() + seconds
@@ -31,6 +92,110 @@ def until(check, seconds=20):
         if time.monotonic() > end:
             raise AssertionError("timed out")
         time.sleep(0.005)
+
+
+class AheadTest(unittest.TestCase):
+    """The model gets the next screenshot while the wait goes on, and its answer counts only if the screen still matches."""
+    def go(self, desktop, *replies, words="open the page for me please", think=0.7):
+        self.shown = []
+        p = Thinker(*replies)
+        p.think = think
+        a = Agent(desktop, p, lambda *s: self.shown.append(s))
+        a.final(words)
+        until(lambda: ("finished", "") in self.shown)
+        return p
+
+    def test_a_window_that_settles_once(self):
+        d = Film((0.1, [PAGE]))
+        p = self.go(d, ["click 10 10", "wait 3000"], ["click 20 150", "done"])
+        self.assertEqual(d.ran, [("click", 10, 10, 0), ("click", 20, 150, 1)])
+        self.assertEqual((p.pics, p.dropped), ([b"0", b"1"], 0))
+
+    def test_a_window_that_changes_again_after_the_early_screenshot(self):
+        d = Film((0.1, [PAGE]), (0.6, [PAGE, MORE]))
+        p = self.go(d, ["click 10 10", "wait 3000"], ["click 20 150", "done"])
+        self.assertEqual(p.dropped, 1)
+        self.assertEqual(p.pics, [b"0", b"1", b"2"])    # the old one, too soon, and once more
+        self.assertEqual(d.ran, [("click", 10, 10, 0), ("click", 20, 150, 2)])      # one click, and on what the last screenshot showed
+        self.assertIn("leave that screenshot out of account", p.asked[2])
+        self.assertTrue(p.asked[2].endswith(p.asked[1]))                # nothing it was told is lost
+
+    def test_a_window_that_changes_twice_more(self):
+        d = Film((0.1, [PAGE]), (0.6, [PAGE, MORE]), (1.2, [MORE]))
+        p = self.go(d, ["click 10 10", "wait 3000"], ["click 20 150", "done"])
+        self.assertEqual((p.pics, p.dropped), ([b"0", b"1", b"2", b"3"], 2))
+        self.assertEqual(d.ran, [("click", 10, 10, 0), ("click", 20, 150, 3)])
+        self.assertEqual(p.asked[3].count("leave that screenshot"), 1)
+
+    def test_a_window_that_keeps_changing(self):
+        d = Film(*[(0.05 * i, [(0, 0, 400, 100, i % 250)]) for i in range(1, 400)])
+        p = self.go(d, ["click 10 10", "wait 500"], ["click 20 50", "click 20 180"], ["click 20 180", "done"])
+        self.assertEqual(p.dropped, 0)                  # no early screenshot of it, and nothing goes round in circles
+        self.assertEqual([r[:3] for r in d.ran], [("click", 10, 10), ("click", 20, 180)])      # not where it moves; where it stays, yes
+        self.assertIn("the screen has changed there since your screenshot", p.asked[2])
+
+    def test_one_that_changes_now_and_then_is_soon_left_to_rest(self):
+        d = Film(*[(0.6 * i, [(0, 0, 400, 100, 9 * i)]) for i in range(1, 20)])
+        wait = ["click 20 180", "wait 1000"]
+        p = self.go(d, *[wait] * 4, ["done"])
+        self.assertLessEqual(p.dropped, 2 * (agent.RESTARTS + len(d.ran)))
+        self.assertLessEqual(len(d.ran), 4)
+        self.assertEqual({r[:3] for r in d.ran}, {("click", 20, 180)})
+
+    def test_stop_ends_it_while_it_looks_ahead(self):
+        d, self.shown = Film((0.1, [PAGE])), []
+        p = Thinker(["click 10 10", "wait 3000"], ["click 20 150", "done"])
+        a = Agent(d, p, lambda *s: self.shown.append(s))
+        a.final("open the page for me please")
+        until(lambda: d.ran)
+        time.sleep(0.4)
+        a.final("Stop.")
+        until(lambda: ("finished", "") in self.shown)
+        self.assertEqual(len(d.ran), 1)
+        until(lambda: not any(t.name == "looking ahead" for t in threading.enumerate()))
+
+    def ran(self, changed, *replies, words="write to them for me please"):
+        d = FakeDesktop()
+        d.changed = changed
+        p = self.go(d, *replies, words=words, think=0)
+        return d, p
+
+    def test_keys_go_only_to_the_window_in_the_screenshot(self):
+        d, p = self.ran(("most",), ['type "hello"', "press tab"], ['type "hello"', "press tab", "done"])
+        self.assertEqual(d.ran, [("type", "hello"), ("press", "tab")])         # once held up; a window that never rests does not do so again
+        self.assertIn("the window in use has changed since your screenshot", p.asked[1])
+        d, p = self.ran(("most", "window"), ['type "hello"'], ['type "hello"'], ["done"])
+        self.assertEqual(d.ran, [])
+
+    def test_its_own_changes_do_not_stop_the_keys_that_follow(self):
+        d = FakeDesktop()
+        run = d.run
+        d.run = lambda verb, args, cancelled: (run(verb, args, cancelled), setattr(d, "changed", ("all", "most", "window")))
+        self.go(d, ["press ctrl+l", 'type "example.org\\n"', "done"], think=0)
+        self.assertEqual(len(d.ran), 2)
+
+    def test_a_drag_needs_both_its_ends(self):
+        d, p = self.ran(((30, 40),), ["drag 10 20 30 40"], ["done"])
+        self.assertEqual(d.ran, [])
+
+    def test_an_approval_stands_when_the_window_has_changed(self):
+        d = FakeDesktop()
+        d.changed = ("window",)
+        self.shown = []
+        line = 'type "rm -r old\\n"'
+        p = FakePlanner([line], ['confirm "Delete the old folder?"'], ["press alt+tab", line, "done"])
+        a = Agent(d, p, lambda *s: self.shown.append(s))
+        a.final("delete the old folder for me")
+        until(lambda: a.question)
+        a.final("Yes.")
+        until(lambda: ("finished", "") in self.shown)
+        self.assertIn("it has not been done", p.asked[2])
+        self.assertEqual([r[0] for r in d.ran], ["press", "type"])              # in the right window, and without a second question
+        self.assertEqual(sum(s[0] == "confirm" for s in self.shown), 1)
+
+    def test_a_wait_in_the_middle_is_waited_for(self):
+        d, p = self.ran((), ["click 1 2", "wait 100", "click 3 4", "done"])
+        self.assertEqual(d.ran, [("click", 1, 2), ("wait", 100), ("click", 3, 4)])
 
 
 class AgentTest(unittest.TestCase):

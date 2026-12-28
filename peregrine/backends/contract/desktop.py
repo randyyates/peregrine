@@ -55,6 +55,21 @@ class Desktop:
         memory only. Returns [(seconds, JPEG or None if the same as the one before)], or [] if cancelled() became true.
         Raises ValueError if the area is not a part of the view."""
 
+    def picture(self):
+        """(jpeg, seen): a screenshot, as jpeg, and what the screen was like in it, for matches(). seen is None if jpeg is."""
+
+    def matches(self, seen, what="all"):
+        """Whether the screen still shows what it did in that screenshot. what: "all" (the window in use and all that is in it), "most" (a
+        small part of it may go on moving), "window" (only which window is in use), or a place (x, y) in screenshot pixels: only what is
+        around it counts. A system that cannot tell says True."""
+
+    def early(self, ms, cancelled):
+        """A wait, as in run(), that ends a reply. Returns, as soon as the model can be given the next screenshot although the wait is not over,
+        something that watches on: start(seen) begins that, ready() is None while the wait goes on, then whether the screen still matches;
+        changed is true once it does not, over once the wait has ended, calm while the window rests, anew() gives another for a new screenshot,
+        and end() ends the watching. If the wait is over first, or the
+        system cannot do this, returns whether the window is at rest."""
+
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
         """Wait until the window in use stops changing, but never longer than most seconds. A system that cannot tell windows apart goes by
         the whole screen."""

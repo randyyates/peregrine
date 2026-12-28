@@ -82,6 +82,19 @@ class Desktop:
             raise ValueError("not a part of the screen")
         return [] if cancelled() else [(0.0, b"a"), (0.5, None), (1.0, b"b")]
 
+    changed = ()                            # what matches() says no to: "all", "most", "window" or places
+    ahead = False                           # what early() gives
+
+    def picture(self):
+        return self.jpeg, (self.jpeg,) if self.jpeg else None
+
+    def matches(self, seen, what="all"):
+        return what not in self.changed
+
+    def early(self, ms, cancelled):
+        self.run("wait", [ms], cancelled)
+        return self.ahead.pop(0) if self.ahead else False
+
     def settle(self, cancelled, start=0.12, still=0.12, most=1.0):
         pass
 

@@ -141,6 +141,123 @@ class WaitTest(Timed):
         self.between(0.7, s.wait(), 0.9)
 
 
+class EarlyTest(Timed):
+    """The next screenshot is taken before the wait is over, and what is made of it counts only while the window still looks like that."""
+    def early(self, s, seconds=3.0):
+        start, s.ahead = s.now, s.watcher.early(seconds, lambda: False)
+        s.at = s.now
+        s.seen = s.watcher.seen(), s.look()
+        return s.now - start
+
+    def think(self, s, seconds):
+        """The model takes that long: what became of the screenshot meanwhile."""
+        end = s.now + seconds
+        s.ahead.seen, s.ahead.ended.is_set = s.seen, lambda: s.now >= end
+        s.ahead.watch()
+        return s.ahead.ready()
+
+    def test_a_window_that_settles_once(self):
+        s = Screen((0.2, [PAGE], {}))
+        s.act()
+        self.between(0.3, self.early(s), 0.45)          # an ordinary wait takes 0.6
+        self.assertIsNone(self.think(s, 0.2))           # an answer this soon still waits for the end of the wait
+        self.assertIs(self.think(s, 1.0), True)
+
+    def test_a_window_that_changes_again(self):
+        s = Screen((0.2, [PAGE], {}), (0.8, [PAGE, (0, 300, 400, 100, 99)], {}))
+        s.act()
+        self.between(0.3, self.early(s), 0.45)
+        self.assertIs(self.think(s, 1.5), False)
+        self.assertTrue(s.ahead.over and s.ahead.calm)          # and at rest again, for the next screenshot
+        s.seen, s.ahead = (s.watcher.seen(), s.look()), s.ahead.anew()
+        self.assertIs(self.think(s, 0.6), True)
+
+    def test_a_change_at_the_very_last(self):
+        s = Screen((0.2, [PAGE], {}))
+        s.act()
+        self.early(s)
+        self.assertIs(self.think(s, 1.0), True)
+        s.frame = Frame([])                             # after the last look of the watching itself
+        self.assertIs(s.ahead.ready(), False)
+
+    def test_a_window_that_keeps_changing(self):
+        s = Screen(*[(0.05 * i, [(0, 0, 400, 400, i)], {}) for i in range(1, 100)])
+        s.act()
+        self.between(2.0, self.early(s, 2.0), 2.05)     # never at rest: no early screenshot at all
+        self.assertIs(s.ahead, False)
+
+    def test_another_window_comes_up(self):
+        s = Screen((0.2, [PAGE], {}), (0.8, [PAGE, (0, 0, 9, 9, 1)], OTHER))
+        s.act()
+        self.early(s)
+        self.assertIs(self.think(s, 1.0), False)
+
+    def test_what_does_not_count(self):
+        s = Screen((0.2, [PAGE], {}), *[(0.5 + 0.1 * i, [PAGE, (400, 0, 400, 400, i), (100, 10, 200, 40, i), (50, 350, 12, 12, i)], {})
+                                        for i in range(1, 20)])          # another monitor, its own sign, and a small spinner
+        s.window["covers"] = [[100, 10, 200, 40]]
+        s.act()
+        self.early(s)
+        self.assertIsNone(self.think(s, 1.5))           # the spinner still turns, so the wait goes on, but the screenshot holds
+        self.assertIs(self.think(s, 1.2), True)
+
+    def test_when_nothing_happens(self):
+        s = Screen()
+        s.act()
+        self.between(1.5, self.early(s), 1.6)
+        self.assertIsNone(self.think(s, 1.0))           # what is waited for may yet come: until the end of the wait
+        self.assertIs(self.think(s, 0.6), True)
+        s = Screen((2.0, [PAGE], {}))
+        s.act()
+        self.early(s, 3.0)
+        self.assertIs(self.think(s, 2.0), False)
+
+    def test_an_app_that_opens_is_waited_for(self):
+        s = Screen((1.0, [PAGE], OTHER))
+        s.act("new")
+        self.between(1.3, self.early(s), 1.55)
+
+    def test_a_short_wait_is_simply_over(self):
+        s = Screen()
+        s.act()
+        self.between(0.3, self.early(s, 0.3), 0.35)
+        self.assertIs(s.ahead, False)
+
+
+class MatchTest(unittest.TestCase):
+    def test_around_a_place(self):
+        s = Screen()
+        seen = s.watcher.seen(), s.look()
+        s.frame = Frame([(200, 200, 60, 30, 90)])       # a button has come
+        matches = lambda what: s.watcher.matches(seen, what)
+        self.assertEqual([matches(p) for p in ((230, 215), (170, 215), (60, 60), (700, 60))], [False, False, True, True])
+        self.assertEqual((matches("all"), matches("most"), matches("window")), (False, True, True))
+        s.window = {**s.window, "id": "b"}
+        self.assertEqual((matches("most"), matches("window"), matches((60, 60))), (False, False, True))
+
+    def test_the_pointer_and_a_text_cursor_are_no_change(self):
+        s = Screen()
+        s.window["pointer"] = (60, 60)
+        seen = s.watcher.seen(), s.look()
+        s.window = {**s.window, "pointer": (230, 215)}
+        s.frame = Frame([(230, 215, 12, 18, 255), (215, 205, 2, 20, 255)])
+        self.assertTrue(s.watcher.matches(seen, (225, 210)))
+        s.frame = Frame([(200, 200, 60, 30, 90)])
+        self.assertFalse(s.watcher.matches(seen, (225, 210)))
+
+    def test_a_few_percent_are_not_taken_for_less(self):
+        s = Screen()
+        seen = s.watcher.seen(), s.look()
+        s.frame = Frame([(190, 200, 20, 14, 90)])       # 7 in 100 around the place
+        self.assertFalse(s.watcher.matches(seen, (200, 200)))
+
+    def test_without_a_picture_nothing_matches(self):
+        s = Screen()
+        seen = s.watcher.seen(), s.look()
+        s.frame = None
+        self.assertFalse(s.watcher.matches(seen, (60, 60)))
+
+
 class SettleTest(Timed):
     def test_soon_when_nothing_moves(self):
         self.between(0.12, Screen().settle(), 0.2)
