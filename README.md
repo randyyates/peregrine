@@ -111,7 +111,7 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 
     peregrine                   open the window
     peregrine "request"         do one thing and wait for it
-    peregrine --listen          start or stop listening, like Meta+Space
+    peregrine --listen          start or stop listening, like Meta+Space (not while it is switched Off)
     peregrine --stop            stop the current task
     peregrine --quit            shut it down
     peregrine --setup           set up speech now, in the terminal
@@ -123,9 +123,16 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
   cannot tell, it asks once more. It says in plain words what will happen; the window also shows the command itself. A yes to something
   risky counts only once the question has begun. You have 30 seconds from when it has finished speaking. A yes to what it has just
   offered or told you ("say the word and I'll merge it") counts as well, and it does not ask again.
-- **To let it rest,** ask it in any words to stop listening, and later to come back. While it rests, a local model
-  ([Ollama](https://ollama.com) with `qwen3:14b`, about 9 GB of GPU memory) decides whether you called. Without Ollama, say "start listening", or
-  "Hey Peregrine" if `wake` is on.
+- **To stop it listening,** use the three buttons at the top of the window, or the menu of its icon. The coloured one shows the state:
+  - **Listen** (green): it listens.
+  - **Pause** (yellow): it stops, and your voice starts it again: say "Hey Peregrine" or "start listening". "Stop listening", in any words,
+    does the same as this button. The microphone stays open, and what it hears stays on this computer. With [Ollama](https://ollama.com) and its
+    model `qwen3:14b` (about 9 GB of GPU memory), you can also ask it back in other words.
+  - **Off** (red): the microphone is closed. Nothing you say starts it again, and neither do Meta+Space, a report or a restart: only a click on
+    Listen or Pause does. Use it when two computers hear you and only one should answer. What you type, and scheduled tasks, still work.
+
+  No button is coloured while it is silent, or when it does not listen and only Meta+Space or a click starts it, such as after two quiet
+  minutes with `wake` off.
 - **For a call,** say "silent mode", or tick **Silent mode** on the settings page (⚙ in the window) or the menu of its icon. Peregrine goes on listening, but says and
   does nothing until you call it: "Hey Peregrine, which date did they say?" It answers in writing, then is silent again. To approve
   something, say its name too: "Peregrine, yes". Scheduled tasks wait, and reports are only shown. "Silent mode off" or Meta+Space ends it.
@@ -294,7 +301,7 @@ Its files are in `~/.local/share/peregrine/desktop`. Other settings and files of
   updates its key facts and its notes on how you talk. The search for those lines runs on your computer, and passes over whatever
   mentions a password or code.
 - **Recordings of the screen** are never written to disk.
-- **The microphone** closes after two minutes without speech, unless `sleep` is off, `wake` is on or it is resting. What it hears then, before you
+- **The microphone** closes after two minutes without speech, unless `sleep` is off, `wake` is on or it is paused, and at once when you click **Off**. What it hears then, before you
   call it, is neither saved nor sent. In silent mode the last ten minutes are kept in memory, and go to your model with your request when you
   call Peregrine. With loudspeakers that includes what others in the call said.
 - **API keys** are kept in the desktop keyring, never in this folder.

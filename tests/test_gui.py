@@ -9,6 +9,7 @@ from tests.test_agent import AgentTest, until
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 COLORS = dict.fromkeys("off listening hearing thinking acting say confirm error idle recording".split(), "#888888")
+ALL = {**COLORS, **dict.fromkeys(("silent", "resting", "stopped"), "#888888")}
 
 
 class ChatTest(unittest.TestCase):
@@ -452,7 +453,7 @@ class SplashTest(unittest.TestCase):
         self.assertEqual((self.s.isVisible(), self.closed), (False, [1]))
 
     def test_it_goes_when_there_is_nothing_to_wait_for(self):
-        for state in ("error", "off"):
+        for state in ("error", "off", "resting", "stopped"):
             s = gui.Splash(app)
             s.wait_for("ears")
             s.change(state, "Peregrine may not use the microphone yet")
@@ -467,10 +468,55 @@ class SilentSettingTest(unittest.TestCase):
         w.options["silent"].click()
         self.assertEqual(changed, ["silent=on"])
         w.change("silent", "Silent")
-        self.assertEqual(w.button.text(), "End silent mode")
+        self.assertEqual(w.ears["listen"].text(), "End silent mode")
         w.set_option("silent", False)
         w.change("listening", "Listening")
-        self.assertEqual((w.options["silent"].isChecked(), w.button.text()), (False, "Stop listening"))
+        self.assertEqual((w.options["silent"].isChecked(), w.ears["listen"].text()), (False, "Listen"))
+
+
+class EarsTest(unittest.TestCase):
+    """Listen, Pause and Off: in the window and in the menu of the icon."""
+    STATES = (("listening", ["listen"]), ("resting", ["pause"]), ("stopped", ["off"]), ("off", []), ("silent", []))
+
+    def setUp(self):
+        nothing, self.clicked = (lambda *_: None), []
+        self.w = Window(ALL, nothing, self.clicked.append, nothing, nothing, dict(keys.DEFAULTS), nothing)
+        self.tray = gui.Tray(self.w, self.clicked.append, nothing, ALL)
+        self.addCleanup(self.tray.hide)
+
+    def on(self):
+        return [[how for how, x in part.ears.items() if x.isChecked()] for part in (self.w, self.tray)]
+
+    def change(self, *status):
+        self.w.change(*status)
+        self.tray.change(*status)
+
+    def test_one_of_them_shows_the_state(self):
+        for state, on in self.STATES:
+            self.change(state, "")
+            self.assertEqual(self.on(), [on, on], state)
+            self.change("thinking", "")                     # what it does meanwhile changes nothing
+            self.assertEqual(self.on(), [on, on], state)
+
+    def test_a_click_asks_and_the_answer_shows(self):
+        self.change("listening", "")
+        for part in (self.w.ears, self.tray.ears):
+            for how in ("off", "pause", "listen"):
+                part[how].click() if part is self.w.ears else part[how].trigger()
+                self.assertEqual(self.on(), [["listen"], ["listen"]])       # not yet
+        self.assertEqual(self.clicked, ["off", "pause", "listen"] * 2)
+
+    def test_after_a_typed_request_it_says_again_that_it_is_deaf(self):
+        self.change("stopped", "Off. Click Listen")
+        self.change("say", "Done.")
+        self.assertIn("Done.", self.w.status.text())
+        self.change("finished", "")
+        self.assertIn("Click Listen", self.w.status.text())
+        self.assertEqual(self.tray.state, "stopped")
+        self.change("listening", "Listening")
+        self.change("say", "Done.")
+        self.change("finished", "")
+        self.assertIn("Done.", self.w.status.text())
 
 
 class VoiceSettingTest(unittest.TestCase):
@@ -520,7 +566,7 @@ class SettingsPageTest(unittest.TestCase):
         return [x for x in self.w.findChildren(kind) if x.isVisible()]
 
     def test_the_main_window_has_only_the_conversation(self):
-        self.assertEqual({b.accessibleName() or b.text() for b in self.seen(QtWidgets.QAbstractButton)}, {"Listen", "Settings", "Task list"})
+        self.assertEqual({b.accessibleName() or b.text() for b in self.seen(QtWidgets.QAbstractButton)}, {"Listen", "Pause", "Off", "Settings", "Task list"})
         self.assertEqual((self.seen(QtWidgets.QComboBox), self.seen(QtWidgets.QSpinBox)), ([], []))
         self.assertTrue(self.w.chat.isVisible() and self.w.box.isVisible() and self.w.status.isVisible())
 
