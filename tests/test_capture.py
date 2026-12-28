@@ -42,6 +42,19 @@ def bare(source):
 
 @unittest.skipIf(desktop is None, "needs GStreamer and PySide6")
 class CaptureTest(unittest.TestCase):
+    def test_cropping_with_row_padding_and_short_final_stride(self):
+        from types import SimpleNamespace
+        d = SimpleNamespace(size=(128, 100), origin=(0, 0))
+        data = bytes(range(256)) * 204
+        f = SimpleNamespace(data=data, width=128, height=100, offset=8, stride=520)
+        for x, y, w, h in [(0, 0, 128, 100), (4, 5, 52, 70), (60, 60, 68, 40)]:
+            packed = b"".join(data[8+r*520+x*4:8+r*520+(x+w)*4] for r in range(y, y+h))
+            tight = SimpleNamespace(data=packed, width=w, height=h, offset=0, stride=w*4)
+            target = SimpleNamespace(size=(w, h), origin=(0, 0))
+            self.assertEqual(desktop.Desktop._cut(d, f, (x, y, w, h), (32, 24)),
+                             desktop.Desktop._cut(target, tight, (0, 0, w, h), (32, 24)))
+
+
     def setUp(self):
         self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         d = self.d = bare(self.source())

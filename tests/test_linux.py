@@ -102,10 +102,19 @@ class AudioTest(unittest.TestCase):
         with mock.patch.dict(os.environ):
             os.environ.pop("PEREGRINE_STT", None)
             self.assertEqual(audio.stt_models(), [("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "cuda", "float16"),
+                                                  ("mobiuslabsgmbh/faster-whisper-large-v3-turbo", "cuda", "int8_float16"),
                                                   ("Systran/faster-whisper-small.en", "cpu", "int8")])
             os.environ["PEREGRINE_STT"] = "other/model"
             self.assertEqual(audio.stt_models()[0], ("other/model", "cuda", "float16"))
         self.assertEqual(audio.tts_providers(), ["CUDAExecutionProvider", "CPUExecutionProvider"])
+
+    def test_recovery_checks_the_visible_card_and_leaves_headroom(self):
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="2,0"), \
+             mock.patch.object(audio.subprocess, "check_output", side_effect=[b"4095", b"4096", OSError()]) as probe:
+            self.assertFalse(audio.gpu_room())
+            self.assertEqual(probe.call_args.args[0][2], "2")
+            self.assertTrue(audio.gpu_room())
+            self.assertFalse(audio.gpu_room())
 
     def test_the_workers_find_the_gpu_libraries(self):
         import sysconfig

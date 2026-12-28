@@ -6,7 +6,7 @@ FACTS = {"system": "test", "computer": "test", "shortcut": "F12", "example_keys"
          "address_key": "meta+l", "read_key": "from the test keyring", "keyring": "the test keyring"}
 SHORTCUTS = {"new_tab": "meta+t", "next_tab": "meta+tab", "previous_tab": "meta+shift+tab", "back": "meta+left",
              "zoom_in": "meta+=", "zoom_out": "meta+-", "undo": "meta+z", "redo": "meta+shift+z", "copy": "meta+c",
-             "paste": "meta+v", "save": "meta+s"}
+             "paste": "meta+v", "save": "meta+s", "select_all": "meta+a", "restore_tab": "meta+shift+t"}
 SECRETS = {}
 TABLE = {}                                  # pid: (parent pid, start, [argv])
 LOGS = {}                                   # pid: path

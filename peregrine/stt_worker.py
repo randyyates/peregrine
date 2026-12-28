@@ -73,29 +73,88 @@ def check():
             rec.kill()                  # unplugged: there is no more sound to wait for
 
 
-def load_model():
+def load_model(choices=None, warm=False, report=True):
     """The best of the backend's models that loads: a function that turns sound into text."""
-    choices = audio.stt_models()
-    for choice in choices:
+    choices = choices or audio.stt_models()
+    for index, choice in enumerate(choices):
         try:
             hear = audio.stt_load(*choice)
+            if warm:
+                hear(np.zeros(RATE, np.float32))
             break
         except Exception as e:
-            if choice == choices[-1]:
+            hear = None
+            if index + 1 == len(choices):
                 raise
-            emit("error", text=f"GPU speech failed ({e}); using the CPU")
+            if report:
+                _, device, precision = choices[index + 1]
+                emit("error", text=f"GPU speech failed ({e}); trying {device.upper()} {precision}")
 
     def transcribe(sound, secs=noise.SHORT + 1, like=lambda: None):
         """The words in it. secs: how long somebody talked: a word or two may be made up. like: tells how much the voice is the user's."""
         said = [(text.strip(), sure) for text, no_speech, sure in hear(sound) if no_speech < 0.6]
         text = " ".join(t for t, _ in said).strip()
         return "" if text and noise.invented(text, min(sure for _, sure in said), secs, like()) else text
+    transcribe.choice = choice
     return transcribe
+
+
+class Recognizer:
+    """Single inference lane. Keep the CPU available while a replacement warms."""
+    def __init__(self, model):
+        self.model, self.retry = model, None
+        self.next_try = time.monotonic() + 60
+        self.cuda = [c for c in audio.stt_models() if c[1] == "cuda"]
+        self.log()
+
+    def log(self):
+        name, device, precision = self.model.choice
+        print(f"speech recognition: {name} on {device} ({precision})", file=sys.stderr, flush=True)
+
+    def __call__(self, *args):
+        try:
+            return self.model(*args)
+        except RuntimeError as exc:
+            if self.model.choice[1] != "cuda" or "out of memory" not in str(exc).lower():
+                raise
+            emit("error", text="CUDA out of memory during recognition. Retrying on a smaller configuration.")
+        choices = audio.stt_models()
+        remaining = choices[choices.index(self.model.choice) + 1:]
+        self.model = None                 # release the failed model before the next allocation
+        self.model = load_model(remaining, warm=True)
+        self.next_try = time.monotonic() + 60
+        self.log()
+        return self(*args)
+
+    def idle(self):
+        if not self.cuda or self.model is None or self.model.choice[1] != "cpu":
+            return
+        if self.retry:
+            if self.retry.done():
+                try:
+                    replacement = self.retry.result()
+                    if replacement:
+                        self.model = replacement
+                        self.log()
+                except Exception as exc:
+                    print(f"GPU recognition retry deferred: {exc}", file=sys.stderr, flush=True)
+                self.retry = None
+                self.next_try = time.monotonic() + 60
+        elif time.monotonic() >= self.next_try:
+            self.retry = recovery.submit(self.restore)
+
+    def restore(self):
+        if audio.gpu_room():
+            return load_model(self.cuda, warm=True, report=False)
+
+
+recovery = futures.ThreadPoolExecutor(1)
+decoder = futures.ThreadPoolExecutor(1)
 
 
 def load_or_tell():
     try:
-        return load_model()
+        return load_model(warm=True)
     except Exception:
         emit("error", text="Speech recognition could not be loaded. The first time, it is downloaded, which needs a network connection. "
                            "Typing still works")
@@ -112,6 +171,25 @@ def understand(speech, said, transcribe):
     like = beside.submit(judge.like, np.concatenate(voice)) if voice and judge.busy() else None
     text = transcribe(np.concatenate(speech), secs, like.result if like else lambda: None)
     return {"text": text, "like": like.result(), "secs": round(secs, 1)} if like else {"text": text}
+
+
+def accelerated(transcribe):
+    model = getattr(transcribe, "model", None)
+    return bool(model and model.choice[1] == "cuda")
+
+
+def decode(speech, said, transcribe):
+    """Time inference apart from queueing and endpoint silence."""
+    start = time.monotonic()
+    result = understand(speech, said, transcribe)
+    return result, round((time.monotonic() - start) * 1000)
+
+
+def endpoint(text, normal):
+    """Only shorten the wait for a narrow set of reversible navigation commands."""
+    if actions.plain(text) in {"next tab", "previous tab", "page down", "page up", "zoom in", "zoom out"}:
+        return min(0.5, normal)
+    return actions.patience(text, normal)
 
 
 def begin():
@@ -139,9 +217,8 @@ def begin():
 def main():
     global rec
     from faster_whisper.vad import get_vad_model
-    transcribe = load_or_tell()
+    transcribe = Recognizer(load_or_tell())
     vad = get_vad_model()
-    transcribe(np.zeros(RATE, np.float32))
     threading.Thread(target=stdin_loop, daemon=True).start()
     threading.Thread(target=audio.follow, args=(check,), daemon=True).start()
     emit("ready")
@@ -161,13 +238,19 @@ def main():
 
 def listen(pipe, ch, vad, transcribe):
     tail = np.zeros(RATE, np.float32)   # last second, for VAD context and pre-roll
-    speech, quiet, guessed, steps, room = None, 0.0, None, 0, noise.Room()
+    speech, quiet, guessed, steps, room = None, 0, None, 0, noise.Room()
+    pending = partial = None
+    last_preview = float("-inf")
+    idle_since = time.monotonic()
     at = time.monotonic()               # when the newest sound was made: transcribing can put us behind
     while listening.is_set() and not (moved.is_set() and speech is None):
         raw = pipe.read(HOP * ch * 2)
         if len(raw) < HOP * ch * 2:
             if speech and seen.real(judge.busy()):  # act on what was said before it went
-                emit("final", since=since, **(guessed if guessed is not None else understand(speech, said, transcribe)))
+                if guessed is None:
+                    guessed, ms = (pending or decoder.submit(decode, speech, said, transcribe)).result()
+                    emit("maybe", since=since, ms=ms, **guessed)
+                emit("final", since=since, **guessed)
             if moved.is_set():
                 return
             emit("error", text="the microphone stopped")
@@ -178,12 +261,19 @@ def listen(pipe, ch, vad, transcribe):
         tail = np.concatenate([tail[HOP:], x])
         chances = np.ravel(vad(tail[-15872:]))[-3:]
         talking, loud = float(np.max(chances)) > noise.TALK, room.above(x)
+        if partial and partial.done():
+            result = partial.result()
+            if partials.is_set() and speech is not None and since == partial_turn and time.monotonic() - partial_at < 0.6:
+                emit("partial", since=partial_since, **result)
+            partial = None
         if speech is None:
             if talking and loud:
                 seen = noise.Evidence()
                 seen.add(chances)
                 speech, said = [tail[-8000:-2 * HOP], tail[-2 * HOP:]], [False, True]
-                quiet, guessed, since, steps = 0.0, None, at - 0.5, 0
+                quiet, guessed, since, steps = 0, None, at - 0.5, 0
+            elif time.monotonic() - idle_since > 3 and isinstance(transcribe, Recognizer) and not partial:
+                transcribe.idle()
             continue
         speech.append(x)
         said.append(talking)
@@ -193,26 +283,54 @@ def listen(pipe, ch, vad, transcribe):
             cut.clear()
             speech, said = speech[-WINDOW:], said[-WINDOW:]
             since = max(since, at - WINDOW * HOP / RATE)
-        if partials.is_set() and steps >= 3 and seen.real(judge.busy()) and time.monotonic() - at < 0.15:
-            steps = 0
-            emit("partial", since=max(since, at - WINDOW * HOP / RATE), **understand(speech[-WINDOW:], said[-WINDOW:], transcribe))
-        if talking:
+            if pending:
+                pending.cancel()
+                pending = None
             if guessed is not None:
                 emit("resume")
                 guessed = None
-            quiet = 0.0
+        idle_since = time.monotonic()
+        if talking:
+            if pending:
+                pending.cancel()
+                pending = None
+            if guessed is not None:
+                emit("resume")
+                guessed = None
+            if partials.is_set() and not partial and steps >= 3 and seen.real(judge.busy()) and time.monotonic() - at < 0.15:
+                steps, partial_at, partial_since = 0, at, max(since, at - WINDOW * HOP / RATE)
+                partial_turn = since
+                partial = decoder.submit(understand, speech[-WINDOW:], said[-WINDOW:], transcribe)
+            # The last VAD frame can already be quiet while the full hop still
+            # counts as speech. Decode that snapshot only on a fast device.
+            elif (not partials.is_set() and not partial and chances[-1] < noise.TALK
+                  and at - last_preview >= 2 and seen.real(judge.busy()) and accelerated(transcribe)):
+                last_preview = at
+                pending = decoder.submit(decode, speech.copy(), said.copy(), transcribe)
+            quiet = 0
             emit("level", v=float(np.abs(x).max()))
             continue
-        quiet += HOP / RATE
-        if quiet >= MAYBE and not seen.real(judge.busy()):
-            speech = None                   # a noise: nothing is made of it
+        quiet += HOP                       # integer samples avoid an extra hop at 900/1100 ms
+        if not seen.real(judge.busy()):
+            if quiet >= MAYBE * RATE:
+                speech = None
             continue
-        if quiet >= MAYBE and guessed is None:
-            t = time.monotonic()
-            guessed = understand(speech, said, transcribe)
-            emit("maybe", **guessed, since=since, ms=round((time.monotonic() - t) * 1000))
-        if guessed is not None and quiet >= actions.patience(guessed["text"], wait[0]):
-            emit("final", **guessed, since=since, waited=round(quiet * 1000), ended=at - quiet)
+        # Decode at the first lull. Keep reading VAD frames, but never release
+        # a guess early or reuse it after more speech. Only one snapshot waits.
+        if guessed is None and not pending:
+            if quiet < MAYBE * RATE and not accelerated(transcribe):
+                continue                   # avoid costly speculative CPU decodes
+            pending = decoder.submit(decode, speech.copy(), said.copy(), transcribe)
+        if quiet < MAYBE * RATE:
+            continue
+        if pending:
+            if not pending.done() and quiet < round((wait[0] + actions.LONGER) * RATE):
+                continue
+            (guessed, ms), pending = pending.result(), None
+            emit("maybe", **guessed, since=since, ms=ms)
+            stop_after = round(endpoint(guessed["text"], wait[0]) * RATE)
+        if quiet >= stop_after:
+            emit("final", **guessed, since=since, waited=round(quiet * 1000 / RATE), ended=at - quiet / RATE)
             speech = None
 
 

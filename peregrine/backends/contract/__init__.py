@@ -10,7 +10,7 @@ KEY_NAMES = frozenset(
 ALIASES = {"esc": "escape", "enter": "return", "control": "ctrl", "del": "delete", "super": "meta", "win": "meta", "cmd": "meta",
            " ": "space", "\n": "return", "\t": "tab"}
 # Shortcuts the user can ask for by what they do; a backend's SHORTCUTS gives the keys for each.
-MEANINGS = ("new_tab", "next_tab", "previous_tab", "back", "zoom_in", "zoom_out", "undo", "redo", "copy", "paste", "save")
+MEANINGS = ("new_tab", "next_tab", "previous_tab", "back", "zoom_in", "zoom_out", "undo", "redo", "copy", "paste", "save", "select_all", "restore_tab")
 # Key presses that delete for good, on one system or another: never without the user's word.
 RISKY_KEYS = (frozenset({"shift", "delete"}), frozenset({"meta", "shift", "backspace"}), frozenset({"meta", "alt", "backspace"}),
               frozenset({"meta", "alt", "delete"}))

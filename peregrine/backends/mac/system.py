@@ -7,7 +7,7 @@ FACTS = {"system": "macOS", "computer": "a Mac", "shortcut": "Option+Space",
          "read_key": "from the login keychain with the security command", "keyring": "the macOS keychain"}
 SHORTCUTS = {"new_tab": "cmd+t", "next_tab": "ctrl+tab", "previous_tab": "ctrl+shift+tab", "back": "cmd+[",
              "zoom_in": "cmd+=", "zoom_out": "cmd+-", "undo": "cmd+z", "redo": "cmd+shift+z", "copy": "cmd+c",
-             "paste": "cmd+v", "save": "cmd+s"}
+             "paste": "cmd+v", "save": "cmd+s", "select_all": "cmd+a", "restore_tab": "cmd+shift+t"}
 
 
 def key_codes(names):

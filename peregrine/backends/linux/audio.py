@@ -122,8 +122,22 @@ def worker_env(python):
 
 
 def stt_models():
-    return [(os.environ.get("PEREGRINE_STT", "mobiuslabsgmbh/faster-whisper-large-v3-turbo"), "cuda", "float16"),
+    model = os.environ.get("PEREGRINE_STT", "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
+    return [(model, "cuda", "float16"), (model, "cuda", "int8_float16"),
             ("Systran/faster-whisper-small.en", "cpu", "int8")]
+
+
+def gpu_room():
+    """Only probe when on CPU. Leave headroom for Kokoro and the desktop."""
+    try:
+        device = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+        if not device or device == "-1":
+            return False
+        free = subprocess.check_output(["nvidia-smi", "-i", device, "--query-gpu=memory.free",
+                                        "--format=csv,noheader,nounits"], timeout=2, stderr=subprocess.DEVNULL)
+        return int(free) >= 4096
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def stt_load(name, device, kind):

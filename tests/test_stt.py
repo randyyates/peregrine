@@ -237,3 +237,67 @@ class NoiseTest(unittest.TestCase):
         self.assertFalse(noise.invented("Open Firefox.", -0.9, 0.6))
         self.assertTrue(noise.invented("Cough cough", -1.2, 0.6))
         self.assertFalse(noise.invented("Thank you.", None, 0.3))
+
+
+@unittest.skipUnless(np, "worker Python required")
+class RecoveryTest(unittest.TestCase):
+    def setUp(self):
+        self.backend = mock.Mock()
+        self.choices = [("big", "cuda", "float16"), ("big", "cuda", "int8_float16"), ("small", "cpu", "int8")]
+        self.backend.stt_models.return_value = self.choices
+        self.backend.stt_load.return_value = lambda sound: [("hello", 0.1, -0.2)]
+        patch = mock.patch.object(stt_worker, "audio", self.backend)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_warmup_failure_falls_back(self):
+        self.backend.stt_load.side_effect = [mock.Mock(side_effect=RuntimeError("out of memory")), lambda x: []]
+        with mock.patch.object(stt_worker, "emit"):
+            model = stt_worker.load_model(warm=True)
+        self.assertEqual(model.choice, self.choices[1])
+
+    def test_runtime_oom_replays_same_request(self):
+        model = mock.Mock(choice=self.choices[0], side_effect=RuntimeError("CUDA out of memory"))
+        recognizer = stt_worker.Recognizer(model)
+        with mock.patch.object(stt_worker, "emit"):
+            self.assertEqual(recognizer(np.zeros(16000)), "hello")
+        self.assertEqual(recognizer.model.choice, self.choices[1])
+
+    def test_idle_restore_only_if_room(self):
+        worker = stt_worker.Recognizer(mock.Mock(choice=self.choices[2]))
+        for room in [False, True]:
+            worker.next_try = 0
+            self.backend.gpu_room.return_value = room
+            worker.idle()
+            worker.retry.result(timeout=2)
+            self.assertEqual(worker.model.choice, self.choices[2])
+            worker.idle()
+            self.assertEqual(worker.model.choice, self.choices[0 if room else 2])
+
+    def test_reversible_navigation_only(self):
+        self.assertEqual(stt_worker.endpoint("Page down.", 0.9), 0.5)
+        self.assertEqual(stt_worker.endpoint("Yes.", 0.9), 0.65)
+        self.assertEqual(stt_worker.endpoint("Open settings.", 0.9), 0.9)
+        self.assertGreater(stt_worker.endpoint("Open the", 0.9), 0.9)
+
+    def test_discard_stale_preview_and_count_exact_samples(self):
+        # Instant executor makes the hop counts independent of thread scheduling.
+        def run(fn, *args):
+            f = stt_worker.futures.Future()
+            f.set_result(fn(*args))
+            return f
+        model = mock.Mock(side_effect=["stale", "Next tab.", "Open settings."])
+        model.model.choice = self.choices[0]
+        sound = np.concatenate([np.zeros(16000), np.ones(8000), np.zeros(1600), np.ones(8000),
+                                np.zeros(16000), np.ones(8000), np.zeros(16000)])
+        pipe = io.BytesIO((sound * 15000).astype(np.int16).tobytes())
+        events = []
+        stt_worker.listening.set()
+        self.addCleanup(stt_worker.listening.clear)
+        with mock.patch.object(stt_worker, "emit", lambda ev, **data: events.append((ev, data))), \
+             mock.patch.object(stt_worker, "wait", [0.9]), mock.patch.object(stt_worker.time, "sleep"), \
+             mock.patch.object(stt_worker.decoder, "submit", run):
+            stt_worker.listen(pipe, 1, lambda x: np.full(3, float(x[-1] > 0)), model)
+        self.assertEqual([(e["text"], e["waited"]) for ev, e in events if ev == "final"],
+                         [("Next tab.", 500), ("Open settings.", 900)])
+        self.assertFalse(any(e.get("text") == "stale" for _, e in events))

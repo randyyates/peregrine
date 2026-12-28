@@ -180,7 +180,11 @@ class BoardOverlayTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(len(o.marks), 4)               # on the board, nothing fades
         self.assertIn("board", o.badge.text)
-        o.apply({"kind": "board-aside"})
+        import threading
+        hidden = threading.Event()
+        o.apply({"kind": "board-aside", "hidden": hidden})
+        until(lambda: app.processEvents() or hidden.is_set())
+        self.assertTrue(hidden.is_set())
         self.assertFalse(o.slates[0].isVisible() or o.isVisible())
         o.apply({"kind": "board-back"})
         self.assertTrue(o.slates[0].isVisible() and o.isVisible())

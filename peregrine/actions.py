@@ -239,10 +239,14 @@ def risky(verb, args):
 
 WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 INSTANT = [
-    (r"scroll (down|up)(?: a (?:bit|little))?", lambda m: [f"wheel {6 if m[1] == 'down' else -6}"]),
+    (r"scroll (down|up)(?: a (?:bit|little))?(?: more)?", lambda m: [f"wheel {6 if m[1] == 'down' else -6}"]),
     (r"page (down|up)", lambda m: [f"press page{m[1]}"]),
-    (r"(next|previous) tab", lambda m: [f"shortcut {m[1]}_tab"]),
-    (r"new tab", lambda m: ["shortcut new_tab"]),
+    (r"select (?:everything|all)", lambda m: ["shortcut select_all"]),
+    (r"(?:restore|reopen) (?:the )?(?:last )?closed tab", lambda m: ["shortcut restore_tab"]),
+    (r"press (?:control|ctrl) shift t", lambda m: ["press ctrl+shift+t"]),
+    (r"make the text (bigger|smaller)", lambda m: ["shortcut zoom_" + ("in" if m[1] == "bigger" else "out")]),
+    (r"(?:go to |switch to )?(?:the )?(next|previous) tab", lambda m: [f"shortcut {m[1]}_tab"]),
+    (r"(?:open (?:a )?)?new tab", lambda m: ["shortcut new_tab"]),
     (r"go back", lambda m: ["shortcut back"]),
     (r"zoom (in|out)", lambda m: [f"shortcut zoom_{m[1]}"]),
     (r"(undo|redo|copy|paste|save)(?: (?:that|this|it))?", lambda m: [f"shortcut {m[1]}"]),
@@ -340,11 +344,15 @@ def instant(text, find_app, shortcuts=None):
     """Command lines for a request simple enough to skip the model, else None. shortcuts: the backend's keys for
     what a shortcut does (contract.MEANINGS); without them the keys are "?", for when only a yes or no is wanted."""
     t = re.sub(r"^(please|hey peregrine|peregrine|ok|okay) ", "", plain(text))
+    # Only repeated navigation, never a free-form sequence with side effects.
+    repeat = re.fullmatch(r"(zoom in|zoom out|page down|page up) (twice|three times)", t)
+    if repeat:
+        return instant(repeat[1], find_app, shortcuts) * (2 if repeat[2] == "twice" else 3)
     for pattern, make in INSTANT:
         m = re.fullmatch(pattern, t)
         if m:
             return [f"press {(shortcuts or {}).get(line[9:], '?')}" if line.startswith("shortcut ") else line for line in make(m)]
-    m = re.fullmatch(r"(?:open|launch|start|switch to|go to)(?: up)?(?: the| my)? (.+?)(?: app)?", t)
+    m = re.fullmatch(r"(?:open|launch|start|switch (?:back )?to|go to)(?: up)?(?: the| my)? (.+?)(?: app)?", t)
     if m and find_app(m[1]):
         return ["open " + json.dumps(m[1])]
     m = re.match(r"\s*type[,:]?\s+(.+)", text, re.I | re.S)

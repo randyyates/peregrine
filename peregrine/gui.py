@@ -284,7 +284,11 @@ class Overlay(QtCore.QObject):
         if mark["kind"] == "clear":
             return self.clear()
         if mark["kind"] in ("board-off", "board-aside", "board-back"):
-            return self._board(mark["kind"])
+            self._board(mark["kind"])
+            if "hidden" in mark:
+                # Let queued paint events reach the compositor before input.
+                QtCore.QTimer.singleShot(32, mark["hidden"].set)
+            return
         self.remember_screens()
         named = [(s.name(), s.geometry()) for s in self.app.screens()]
         screens = [g for _, g in named]

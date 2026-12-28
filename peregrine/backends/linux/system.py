@@ -7,7 +7,7 @@ FACTS = {"system": "Linux (KDE Plasma)", "computer": "a Linux computer", "shortc
          "read_key": "from the desktop keyring with secret-tool", "keyring": "the desktop keyring"}
 SHORTCUTS = {"new_tab": "ctrl+t", "next_tab": "ctrl+tab", "previous_tab": "ctrl+shift+tab", "back": "alt+left",
              "zoom_in": "ctrl+=", "zoom_out": "ctrl+-", "undo": "ctrl+z", "redo": "ctrl+shift+z", "copy": "ctrl+c",
-             "paste": "ctrl+v", "save": "ctrl+s"}
+             "paste": "ctrl+v", "save": "ctrl+s", "select_all": "ctrl+a", "restore_tab": "ctrl+shift+t"}
 
 
 def key_codes(names):

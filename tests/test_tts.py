@@ -49,6 +49,13 @@ class PhraseTest(unittest.TestCase):
                      "It costs about 12,500 dollars " + "or so " * 12 + "today."):
             self.assertEqual(w.pieces(text, True), [text])
 
+    def test_medium_sentence_and_long_clause(self):
+        text = "The settings are open, and the volume is at fifty percent."
+        self.assertEqual(w.pieces(text, True)[0], "The settings are open,")
+        text = "I can see the calendar on your screen which shows all your appointments for the upcoming week."
+        self.assertEqual(w.pieces(text, True)[0], "I can see the calendar on your screen")
+        self.assertEqual(w.pieces(text[:-1] + "?", True), [text[:-1] + "?"])
+
     def test_only_when_asked(self):
         self.assertEqual(w.pieces(self.LONG, False), [self.LONG])
 

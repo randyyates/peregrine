@@ -96,7 +96,9 @@ def sentences(text):
 def pieces(text, quick):
     """What to speak one after the other. quick: a long first sentence begins with its first phrase, which is made sooner."""
     parts = sentences(text)
-    phrase = quick and parts and len(parts[0]) > 60 and not parts[0].endswith("?") and re.match(r".{15,80}?[,\u2013\u2014](?=\s)", parts[0])
+    phrase = quick and parts and len(parts[0]) > 44 and not parts[0].endswith("?") and re.match(r".{15,80}?[,\u2013\u2014](?=\s)", parts[0])
+    if not phrase and quick and parts and len(parts[0]) > 90 and not parts[0].endswith("?"):
+        phrase = re.match(r".{25,62}?(?= (?:but|because|while|although|which|before|after) )", parts[0])
     return [phrase[0], parts[0][phrase.end():].strip(), *parts[1:]] if phrase else parts
 
 
@@ -207,6 +209,7 @@ def main():
     ort.set_default_logger_severity(3)
     ort.preload_dlls()                  # CUDA from the venv; without a GPU it runs on the CPU, ten times slower
     session = timed_session(FILES + "kokoro-v1.0.onnx", audio.tts_providers())
+    print(f"voice providers: {session.get_providers()}", file=sys.stderr, flush=True)
     kokoro = Kokoro.from_session(session, FILES + "voices-v1.0.bin")
     for text in ("Ready.", "Good evening. Everything is ready.", "Everything is in order, and I am at your service whenever you need me."):
         maker.submit(kokoro.create, text, voice="bm_george", lang="en-gb").result()

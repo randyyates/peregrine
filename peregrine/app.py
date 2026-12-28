@@ -419,6 +419,11 @@ def serve(a):
                 traceback.print_exc()
 
     def show(state, text):
+        if state == "local":
+            ended = st.pop("ended", None)
+            if ended and time.monotonic() - ended < 30:
+                print(f"local action {(time.monotonic() - ended)*1000:.0f} ms after you stopped talking", flush=True)
+            return
         if state == "pause":                # the model understood that it should stop listening
             return run(pause)()
         if state == "silent-mode":

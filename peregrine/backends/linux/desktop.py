@@ -493,8 +493,16 @@ class Desktop:
         y = max(0, min(height - 1, round((rect[1] - self.origin[1]) * ky)))
         w, h = max(1, min(width - x, round(rect[2] * kx))), max(1, min(height - y, round(rect[3] * ky)))
         step = max(1, h // (2 * size[1]))   # rows to skip: twice as many as the picture has are kept, then smoothed
-        rows = b"".join(data[start + r * stride + x * 4:start + r * stride + (x + w) * 4] for r in range(y, y + h, step))
-        image = QtGui.QImage(rows, w, len(rows) // (w * 4), w * 4, QtGui.QImage.Format_RGB32)
+        # Wrap the immutable frame for the duration of scaling/encoding. Qt needs
+        # a full stride even after the last row, including on cropped views.
+        offset, pitch = start + y * stride + x * 4, step * stride
+        height = (h + step - 1) // step
+        if pitch > 0 and offset % 4 == 0 and offset + height * pitch <= len(data):
+            rows = memoryview(data)[offset:offset + height * pitch]
+        else:
+            rows = b"".join(data[start + r * stride + x * 4:start + r * stride + (x + w) * 4] for r in range(y, y + h, step))
+            pitch = w * 4
+        image = QtGui.QImage(rows, w, height, pitch, QtGui.QImage.Format_RGB32)
         if (image.width(), image.height()) != tuple(size):
             image = image.scaled(*size, QtCore.Qt.IgnoreAspectRatio, QtCore.Qt.SmoothTransformation)
         out = QtCore.QBuffer()

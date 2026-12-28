@@ -172,6 +172,17 @@ class EarlyTest(Timed):
         s.seen, s.ahead = (s.watcher.seen(), s.look()), s.ahead.anew()
         self.assertIs(self.think(s, 0.6), True)
 
+    def test_next_prediction_allows_a_repeated_late_paint(self):
+        s = Screen((0.1, [PAGE], {}), (0.4, [], {}))
+        s.act()
+        self.between(0.2, self.early(s), 0.35)
+        self.assertIs(self.think(s, 1), False)
+        s.events = [(s.now + 0.1, [PAGE], {}), (s.now + 0.4, [], {})]
+        s.act()
+        self.between(0.5, self.early(s), 0.7)
+        self.assertIs(self.think(s, 1), True)
+        self.assertIsNone(s.watcher.late)
+
     def test_a_change_at_the_very_last(self):
         s = Screen((0.2, [PAGE], {}))
         s.act()

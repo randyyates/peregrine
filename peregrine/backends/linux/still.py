@@ -93,6 +93,10 @@ class Ahead:
             if not self.changed and (new is not frame or there is not where):
                 frame, where = new, there
                 self.changed = not self.watcher.matches(self.seen, "all")
+                if self.changed:
+                    # Many pages paint in two waves. On the next wait in this
+                    # window, allow that second paint without waiting a full settle.
+                    self.watcher.late = (there["id"], min(0.6, now - self.begin + EVERY))
 
     def ready(self):
         """Whether the answer may be used now: None while the wait goes on, False if the screen has changed. The last look is taken here."""
@@ -116,6 +120,7 @@ class Watcher:
     unknown. shown() gives what a frame shows: (origin, size)."""
     def __init__(self, look, front, shown, clock=time.monotonic, sleep=time.sleep):
         self.look, self.front, self.shown, self.clock, self.sleep = look, front, shown, clock, sleep
+        self.late = None
         self.before = None                  # (window, grid) from just before the last action; see mark()
         self.opened = None                  # the last action opened an app: "new", or "there" when its window was open already
 
@@ -199,10 +204,13 @@ class Watcher:
         begin, effect = self.clock(), Effect(self.before, self.opened)
         self.before = self.opened = None
         new = effect.opened == "new"
+        late, self.late = self.late, None
         for now, moved, much, where, seen in self._changes(cancelled, seconds):
             if effect.over(moved, where, seen):
                 print(f"waited {now - begin:.2f}s of {seconds:g}s: the window is ready", flush=True)
                 return True
+            if late and where["id"] == late[0] and now - begin < late[1]:
+                continue
             first = FIRST_NEW if new else FIRST
             calm = much >= first and (moved >= first or now - begin >= BUSY)
             if calm and (effect.done or not new and now - begin >= NOTHING):

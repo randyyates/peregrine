@@ -100,7 +100,16 @@ class Recollection:
         """For the request that goes out now: what has been found by now, if the model has not had it."""
         self.idle.wait(PATIENCE)
         with self.lock:
-            finds = [f for f in self.finds if f[0] not in self.given][:LATER if later else MOST] if self.history.on else []
+            finds, seen = [], set()
+            left = 800 if later else 1400
+            for key, line in self.finds if self.history.on else ():
+                if key in self.given or line in seen or len(line) > left:
+                    continue
+                finds.append((key, line))
+                left -= len(line)
+                seen.add(line)
+                if len(finds) >= (LATER if later else MOST):
+                    break
             self.offered = [f[0] for f in finds]
         if not finds:
             return ""

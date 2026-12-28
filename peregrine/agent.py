@@ -16,6 +16,15 @@ MEMORY = re.compile(r"\b(?:memory|context|tokens?|remember(?:ing)?|conversation|
 COURTESY = re.compile(r"\b(?:any|some)thing else\b|\bwhat(?:'s| is)? (?:else|next)\b", re.I)       # a question that no task waits for
 
 
+# Only self-contained requests qualify. Ambiguous references and instructions
+# always need the full conversation and command policy.
+GENERAL = re.compile(r"(?:what (?:is|are) (?:the (?:capital|plural|opposite|meaning) of |an? )|define |how do you spell |"
+                     r"how many (?:seconds|minutes|hours|days|inches|feet|meters|kilometers|grams) (?:are )?in )"
+                     r"([a-zA-Z][a-zA-Z -]{0,55})[.?!]?", re.I)
+OVERVIEW = re.compile(r"what (?:app(?:lication)?|window|program) (?:is (?:open|active|in focus)|am I (?:using|in))(?: right now)?[.?!]?", re.I)
+DEPENDENT = re.compile(r"\b(?:and|then|this|that|it|here|there|my|our|previous|last|these|those|you|your)\b", re.I)
+
+
 class Job:
     """One request being worked on. Planning may start before it is committed."""
     def __init__(self, text, committed, raw=None, auto=None):
@@ -35,6 +44,7 @@ class Job:
         self.listing = self.yields = False  # it has done nothing yet but write tasks down; nor will it, the user has gone on talking
         self.told_list = True               # the model knows the numbers of the tasks it has written down
         self.answered = self.briefed = self.finished = self.nudged = False      # the user has answered it; it gave work to another agent; done
+        self.planned = False               # only a full planner call needs a conversation reset
         self.worked = False                 # it has done more than talk and write things down
         self.granted = None                 # a command that the user has approved, but that could not be done as the screen had changed
         self.failed = self.last = ""        # why it failed; the last thing it said
@@ -362,7 +372,7 @@ class Agent:
                 out.append((name, round(left), round(top), round(right - left), round(bottom - top)))
         return out
 
-    def _look(self):
+    def _look(self, overview=False):
         """Point the view before a screenshot goes to the model: what it asked for, else the board while it is up, else
         the monitor with the window in use. Returns what to tell the model about it, or "" if nothing changed."""
         desktop = self.desktop
@@ -381,6 +391,8 @@ class Agent:
         elif isinstance(chosen, tuple):
             rect, area = chosen[1], chosen[0] == "area"
         limit = getattr(self.planner, "limits", sight.OTHER)
+        if overview and not chosen and limit[0] > sight.STANDARD[0]:
+            limit = sight.STANDARD
         try:
             desktop.view(rect, sight.frame(rect or (sx, sy, sw, sh), limit, area))
         except ValueError:                  # gone, or this system shows only all of it
@@ -452,8 +464,9 @@ class Agent:
         """The board hides the apps below it: put it aside before using them. The model brings it back."""
         if self.board and not self.board["glass"] and not self.board["aside"] and verb in self.HIDDEN_BY_BOARD:
             self.board["aside"] = True
-            self.draw({"kind": "board-aside"})
-            time.sleep(0.2)                 # gone from the screen before anything is clicked
+            hidden = threading.Event()
+            self.draw({"kind": "board-aside", "hidden": hidden})
+            hidden.wait(0.2)                # older front ends may not acknowledge the hide
             return True
         return False
 
@@ -510,7 +523,8 @@ class Agent:
                 if self.renew:
                     self.renew = False
                     self.recent.aside()
-                threading.Thread(target=self.planner.rest, daemon=True).start()     # a new request need not wait for it
+                if job.planned:
+                    threading.Thread(target=self.planner.rest, daemon=True).start()
 
     def _keep(self, job):
         """Carry what was said and done in this request to the next ones. Not what the user had not finished saying: the next request has it."""
@@ -533,8 +547,53 @@ class Agent:
         except Exception as e:
             print(f"schedule: {e!r}", file=sys.stderr, flush=True)
 
+    def _quick_answer(self, job, cancelled):
+        p = self.planner
+        visual = OVERVIEW.fullmatch(job.text)
+        general = GENERAL.fullmatch(job.text)
+        if not visual and (not general or DEPENDENT.search(general[1])):
+            return False
+        if (not getattr(p, "brief_spec", None) or job.item or job.auto or job.text != job.raw or
+                self.board or self.missed or self.dropped or self.lost() or self.speaking() or
+                self.tasks and any(row["state"] != "done" for row in self.tasks.rows()) or self.reports and self.reports.note()):
+            return False
+        self.show("thinking", job.text)
+        try:
+            shot = None
+            if visual:
+                self.desktop.connect()
+                self.chosen = self.shown = None
+                self._look(overview=True)
+                shot, seen = self.desktop.picture()
+                if not shot:
+                    return False
+            answer = p.short_answer(job.text, shot, cancelled)
+            if cancelled():
+                return True
+            if not answer:
+                return False
+            job.go.wait()
+            if cancelled():
+                return True
+            if visual and not self.desktop.matches(seen, "most"):
+                return False
+        except Exception as exc:
+            print(f"short answer deferred: {exc}", file=sys.stderr, flush=True)
+            return cancelled()
+        with self.lock:
+            if cancelled() or job.yields or self.planner is not p:
+                return cancelled() or job.yields
+            job.begun = job.finished = True
+            job.last = answer
+            job.did.append("say " + json.dumps(answer, ensure_ascii=False))
+            self.told_user(answer)
+            self.show("say", answer)
+        return True
+
     def _work(self, job):
         cancelled = job.cancelled.is_set
+        if self._quick_answer(job, cancelled) or cancelled():
+            return
         self.desktop.connect()
         lines = None if job.item else actions.instant(job.text, self.desktop.find_app, self.desktop.shortcuts)
         if lines:
@@ -542,6 +601,8 @@ class Agent:
             if cancelled():
                 return
             for line in lines:
+                if cancelled():
+                    return
                 verb, args = ("wheel", [int(line.split()[1])]) if line.startswith("wheel") else actions.parse(line)
                 if verb in actions.DRAW:
                     self.mark(verb, args)
@@ -559,6 +620,8 @@ class Agent:
                 if self.lost() and self.speaking() != self.told:        # they still need the reply before this
                     job.begun, job.text = True, f"{job.text} (done already, do not do it again)"
                     return self._plan(job, cancelled)
+                print(f"local command completed in {(time.monotonic() - job.start)*1000:.0f} ms", flush=True)
+                self.show("local", "")
                 self.missed.append(f"The user said: {job.text} (done already)")
                 return self.show("idle", f"{job.text}  ·  {(time.monotonic() - job.start) * 1000:.0f} ms")
         self._plan(job, cancelled)
@@ -590,10 +653,13 @@ class Agent:
                 f"{WINS if self.rules else ''} To end a task that repeats, when its own words say so, write unschedule \"this\". " \
                 f"Finish with a short say on what you did or found; it is passed on to them.]\nThe task: {job.text}"
         ahead, restarts, timely = None, 0, 0            # the screenshot is sent before the wait is over: see Desktop.early; how often too soon
+        previous_shot = None
+        last_failure, repeats = None, 0
         moving = False                      # the window in use changes by itself, so that keys need not wait until it does not
         answered = fresh = False            # the user just replied to a question; it was told what they had not heard
         shown, clip = {"say": False}, None
         self.chosen, checks, turn = None, 0, -1             # each request starts on the monitor in use
+        job.planned = True
         self.planner.begin()                # a clean page: what it needs from before, the prompt brings
         self.shown = None                   # so it has not been told of the view either
         if self.recollection:
@@ -743,6 +809,7 @@ class Agent:
                     job.briefed = job.briefed or verb == "brief"
                 except ValueError as e:
                     state["errors"].append(str(e))
+                    state["failed_line"] = line
                     job.did.append("(that was not done)")
                     return False
 
@@ -765,14 +832,20 @@ class Agent:
                 self.show("thinking", job.text)
             elif not job.told_list:         # what it wrote down has numbers now
                 prompt, job.told_list = self.tasks.note() + prompt, True
+            if cancelled():
+                return
+            capture = time.monotonic()
             seen = self._look()
             if seen:
                 prompt = f"{seen}\n{prompt}"
-            recollected = self.recollection.take(turn > 0) if self.recollection and not auto else ""       # at the last moment: it may have grown
-            prompt = recollected + prompt
             shot = clip
             if not clip:
                 shot, self.seen = self.desktop.picture()
+                print(f"picture: {(time.monotonic()-capture)*1000:.0f} ms, {len(shot or b'')} bytes", flush=True)
+            recollected = self.recollection.take(turn > 0) if self.recollection and not auto else ""
+            prompt = recollected + prompt
+            if cancelled():
+                return
             if shot is None:                # never an old picture: the model is told, and tells the user
                 why = getattr(self.desktop, "blind", "") or "no picture came from the screen"
                 print(f"no screenshot: {why}", flush=True)
@@ -787,7 +860,14 @@ class Agent:
                     elif ahead:
                         ahead.end()
                         ahead = None
-                    first = self.planner.ask(prompt, shot, on_line, lambda: cancelled() or stale())
+                    # Only reuse a byte-identical image in the same model conversation.
+                    # The fresh frame remains the reference for all desktop checks.
+                    if (not again and not seen and isinstance(shot, bytes) and shot and
+                            shot == previous_shot and getattr(self.planner, "messages", None)):
+                        first = self.planner.ask("[Fresh capture identical to the previous screenshot.]\n" + prompt,
+                                                 None, on_line, lambda: cancelled() or stale())
+                    else:
+                        first = self.planner.ask(prompt, shot, on_line, lambda: cancelled() or stale())
                     if cancelled() or not stale():
                         break
                     restarts, again = restarts + (not again), again + 1
@@ -814,6 +894,7 @@ class Agent:
                 if ahead:
                     ahead.end()
                 ahead = None
+            previous_shot = shot if isinstance(shot, bytes) and first is not None else None
             clip = None                     # the recording is gone once the model has had it
             used, spent = getattr(self.planner, "used", None), self.planner.spent()
             print(f"turn {turn + 1}: first text {first or 0:.2f}s, {state['did']} actions" +
@@ -982,6 +1063,13 @@ class Agent:
                         "write task needs \"what\". Otherwise go on with it."
                     continue
                 return                      # an answer, a question back, or something pointed out
+            failed = state.get("failed_line")
+            repeats = repeats + 1 if failed and not state["did"] and failed == last_failure else 1
+            last_failure = failed
+            if repeats >= 3:
+                job.failed = "The same command failed three times. " + state["errors"][-1]
+                self.show("error", job.failed)
+                return
             rested = False
             if state["wait"] and restarts < RESTARTS + timely:
                 ahead = self.desktop.early(state["wait"][0], cancelled)

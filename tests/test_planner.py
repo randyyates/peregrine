@@ -22,6 +22,10 @@ class Server(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.seen.append((self.path, dict(self.headers), body))
         self.ports.add(self.client_address[1])
+        if body["model"] == "stall" and not self.server.waiting.is_set():
+            self.server.waiting.set()
+            self.server.release.wait(3)
+            return
         if body["model"] == "plain" and "reasoning_effort" in body:
             data = b'{"error": {"message": "Unsupported parameter: reasoning_effort"}}'
             self.send_response(400); self.send_header("Content-Length", str(len(data))); self.end_headers()
@@ -98,6 +102,21 @@ class PlannerTest(unittest.TestCase):
         lines = []
         p.ask(text, b"jpg", lambda l: lines.append(l) or keep, lambda: False)
         return lines
+
+    def test_stale_request_does_not_wait_for_headers(self):
+        for kind in (planner.Anthropic, planner.OpenAICompatible):
+            self.server.waiting, self.server.release = threading.Event(), threading.Event()
+            extra = ["custom"] if kind is planner.OpenAICompatible else []
+            p = kind("stall", self.url, "key", *extra)
+            self.addCleanup(p.close)
+            started = time.monotonic()
+            try:
+                p.ask("obsolete", b"old", self.fail, self.server.waiting.is_set)
+                self.assertLess(time.monotonic() - started, 1)
+                self.assertEqual(p.messages, [])
+            finally:
+                self.server.release.set()
+            self.assertEqual(self.ask(p), ["click 1 2", "done"])
 
     def test_anthropic(self):
         p = planner.Anthropic("claude-sonnet-5-5", self.url, "k")
