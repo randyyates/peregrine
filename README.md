@@ -121,6 +121,8 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
     peregrine --help            everything else
 
 - **Stop it** by saying "stop", pressing Meta+Space or moving your mouse.
+- **Have it shut up** in any words, such as "be quiet", "stop talking", "stop listening" or "silent mode": it says "Shutting up, sir",
+  nothing else, and is quiet. A click or a key silences it without a word.
 - **When it asks for approval,** answer in your own words: "just do it" and "leave it" count as much as yes and no. If it
   cannot tell, it asks once more. It says in plain words what will happen; the window also shows the command itself. A yes to something
   risky counts only once the question has begun. You have 30 seconds from when it has finished speaking. A yes to what it has just

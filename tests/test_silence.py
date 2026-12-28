@@ -146,6 +146,7 @@ def play():
     say("Hey Peregrine, which date did they say?")
     until(lambda: ("say", "The ninth.") in statuses)
     out["asked"], out["aloud"] = model.asked[0], said()
+    box["voice"]._event({"ev": "done", "n": box["voice"].n})
     say("Peregrine, send that to Dana.")
     until(lambda: ("confirm", "Send it to Dana?") in statuses)
     say("Yes.")
@@ -335,10 +336,10 @@ class CallTest(unittest.TestCase):
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         out = json.loads(line.split("RESULT ", 1)[1])
-        self.assertEqual(out["quiet"], [[], [], [], True])          # no model, no voice, nothing shown, and still listening
+        self.assertEqual(out["quiet"], [[], ["Shutting up, sir"], [], True])    # no model, nothing more said, nothing shown, and still listening
         self.assertIn("We ship on the ninth.", out["asked"])
         self.assertIn("which date did they say?", out["asked"])
-        self.assertEqual((out["aloud"], out["still silent"]), ([], []))
+        self.assertEqual((out["aloud"], out["still silent"]), (["Shutting up, sir"],) * 2)
         self.assertEqual(out["after a yes to someone else"], 2)     # it did not count
         self.assertEqual((out["heard after"], out["words sent"]), (False, 1))
         log = run.stdout.replace(line, "")

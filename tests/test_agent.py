@@ -646,6 +646,16 @@ class AgentTest(unittest.TestCase):
         self.assertEqual([s for s in self.shown if s[0] != "finished"][-1], ("pause", ""))
         self.assertEqual((d.ran, len(p.asked)), ([], 1))
 
+    def test_told_to_be_quiet_the_model_adds_nothing(self):
+        for reply in (["hush", 'say "Of course, sir."', "done"], ["hush"]):
+            a, d, p = self.make(reply)
+            a.final("not another word out of you")
+            until(lambda: a.job is None)
+            shown = [s for s in self.shown if s[0] != "finished"]
+            self.assertEqual(shown[-1], ("hush", ""))
+            self.assertNotIn("say", [s[0] for s in shown])
+            self.assertEqual(len(p.asked), 1)
+
     def test_risky_typing_is_held_even_if_the_model_does_not_ask(self):
         a, d, p = self.make(['type "sudo rm -rf /x\\n"'])
         a.final("clean up my disk for me")

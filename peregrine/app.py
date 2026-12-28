@@ -40,7 +40,7 @@ from .rules import Rules
 from .silence import Silence, wish
 from .tasks import Tasks
 from .watcher import Reporter, Watcher
-from .voice import NAME, SAMPLE, Interruption, Voice, events, murmur, phantom, stops, switch, without_echo, woken
+from .voice import HUSH, NAME, QUIET, SAMPLE, Interruption, Voice, events, hushes, murmur, phantom, stops, switch, without_echo, woken
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -427,13 +427,13 @@ def serve(a):
         if state == "pause":                # the model understood that it should stop listening
             return run(pause)()
         if state == "silent-mode":
-            return run(silent)(text == "on")
+            return run(silent)(text == "on", True)
         if state == "task-list":
             if text == "on":                # asked for: the window may be closed
                 bridge.window.emit()
             return run(setting)(f"task_list={text}")
         if state == "hush":
-            return voice.stop()
+            return shut_up()
         if state == "continue":
             return None if voice.hold else carry_on()
         if state != "finished":
@@ -489,6 +489,15 @@ def serve(a):
             bridge.subtitle.emit("", False)
         elif e["ev"] == "error":
             show("error", e["text"])
+
+    def shut_up():
+        """The user told it to be quiet: what it was saying is dropped, and it says this and nothing else."""
+        voice.stop()
+        voice.release()
+        show("say", QUIET)
+
+    def idle():
+        return not (agent.job or agent.acting or agent.question)
 
     def carry_on():
         rest = voice.rest()
@@ -763,13 +772,13 @@ def serve(a):
         """Ignore everything but what ends this: "Hey Peregrine", a phrase, or being asked back in other words.
         The microphone stays open; nothing leaves this machine."""
         with changing:
-            if not st["on"]:
-                return                      # a typed request: the microphone is closed already
+            if not st["on"]:                # a typed request: the microphone is closed already
+                return shut_up() if aloud else None
             loud()
             st.update(on=False, paused=True, brief=False, reply=False)      # first, so that nothing said meanwhile counts
             hear(True)
         if aloud:
-            show("say", "I'll rest, then. Just ask when you want me back.")
+            shut_up()
         with changing:
             if st["paused"]:                # still
                 show("resting", RESTING)
@@ -786,8 +795,8 @@ def serve(a):
         silence.stop()
         bridge.setting.emit("silent", False)
 
-    def silent(on):
-        """Hear, but say and do nothing until called by name: for calls."""
+    def silent(on, told=False):
+        """Hear, but say and do nothing until called by name: for calls. told: the user said so, rather than clicked."""
         if not on:
             return listen(True) if silence.on else loud()
         if not st["speech"]:
@@ -798,8 +807,11 @@ def serve(a):
             return show("stopped", STOPPED)
         if not silence.on:
             agent.stop("")
+            if told:
+                shut_up()                   # before it is silent, or this would not be heard
             silence.start()
-            voice.stop()
+            if not told:
+                voice.stop()
             voice.release()
             with changing:
                 if st["stopped"]:           # switched off meanwhile
@@ -839,7 +851,12 @@ def serve(a):
         what = switch(text)
         if wish(text) is not None:
             show("said", text)
-            return silent(wish(text))
+            return silent(wish(text), True)
+        if hushes(text) and idle():
+            show("said", text)
+            reporter.hush()
+            agent.missed.append(f"The user said: {text}")
+            return shut_up()
         if not what:
             return agent.final(text, early)
         show("said", text)
@@ -1053,6 +1070,7 @@ def serve(a):
         own = voice.recent(e.get("since", 0)) if kind in ("partial", "maybe", "final") else ""
         mine = kind not in ("partial", "maybe", "final") or gate.mine(e, conf, own)
         if silence.on:                      # nothing is planned ahead, printed or saved
+            text = without_echo(text, own, e.get("since", 0), voice.stopped(), voice.hold, e.get("ended")) if own and text else text
             if kind == "final" and text and not phantom(text):
                 overhear(text, mine)
             return
@@ -1068,8 +1086,9 @@ def serve(a):
                 gate.passed = True          # what follows in the same breath is the user's too
             elif not st["on"]:              # asleep or resting: the room may talk, but "stop" still works
                 st["stops"] = st.get("stops", 0) + 1 if stops(text, own) else 0
-                if st["stops"] == 2:
+                if st["stops"] == 2 and QUIET[:11] not in own:
                     voice.stop()
+                    st["hushed"] = time.monotonic()         # it says so once they have finished
                     reporter.hush()
             return
         early = "unheard" if voice.unheard else voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
@@ -1078,16 +1097,25 @@ def serve(a):
             early = not (voice.answering(e["since"] + 0.5, True) or
                          voice.answers(e.get("ended", time.monotonic()), asking))
         if kind in ("maybe", "final"):
-            quiet = stops(text, own) and (voice.speaking or voice.hold)
+            quiet = stops(text, own) and (voice.speaking or voice.hold or time.monotonic() - st.get("hushed", -9) < 5)
+            if quiet and QUIET[:11] in own and HUSH.fullmatch(actions.plain(text)):
+                return voice.release()      # its own "Shutting up", misheard, or somebody who says it again meanwhile
             heard, text = text, without_echo(text, own, e.get("since", 0), voice.stopped(), voice.hold, e.get("ended"))
             if kind == "final" and text != heard:   # what was taken for its own voice, to check later
                 print(f"taken for its own voice: {heard!r} -> {text!r} (it said: {own!r})", flush=True)
-            if quiet and not actions.STOP.fullmatch(actions.plain(text)):
+            stop = bool(actions.STOP.fullmatch(actions.plain(text)))
+            if quiet and not (stop and st["on"]):
                 if voice.speaking:
                     cut_in(text) if st["on"] else voice.stop()
+                if not st["on"]:
+                    st["hushed"] = time.monotonic()
                 if kind == "final":         # only the talking had to stop
-                    voice.release()
+                    st["hushed"] = -9
+                    if st["on"]:
+                        st["heard"] = time.monotonic()
+                        show("said", text)
                     reporter.hush()
+                    shut_up()
                     agent.missed.append(f"The user said: {text}")
                 return
             if phantom(text):
@@ -1124,7 +1152,7 @@ def serve(a):
                 show("said", heard)
                 return show("say", "Yes?")
         st["heard"] = time.monotonic()
-        if kind == "maybe" and (switch(text) or wish(text) is not None):
+        if kind == "maybe" and (switch(text) or wish(text) is not None or hushes(text) and idle()):
             return                          # nothing to plan
         if kind == "maybe":
             print(f"heard in {e['ms']} ms: {text}", flush=True)
@@ -1138,7 +1166,10 @@ def serve(a):
         elif kind == "resume":
             agent.resume()
         elif kind == "final":
+            only_talk = quiet and stop and idle() and not (asking or "").rstrip().endswith("?")
             request(text, early=early)
+            if only_talk:                   # "stop", and there was nothing to stop but its talking
+                shut_up()
 
     desk.start()
     started = threading.Event()

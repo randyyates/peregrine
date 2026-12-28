@@ -21,7 +21,6 @@ def events(line):
         while at < len(line) and line[at].isspace():
             at += 1
     return out
-HUSH = re.compile(r"(please )?((be )?quiet|hush|shush|shut up|that's enough|enough|stop talking)( please| peregrine| now)?")
 HEY, CALL = r"(?:hey|hi|okay|ok|hello)\W*", r"(?:peregrine?|perry|paragon|pelegrine)\b\W*(.*)"       # "HeyPeregrine" is heard too
 WAKE = re.compile(rf"\W*(?:{HEY})?{CALL}", re.I | re.S)
 # Greeted, it is also called when speech recognition makes "High Peregrines" of it.
@@ -30,6 +29,9 @@ GREETED = re.compile(rf"\W*(?:{HEY}|high\W*)(?:peregrines\b\W*(.*)|{CALL})", re.
 NAME = re.compile(r"\b(?:peregrine?|perry|perrin|pelegrine)\b", re.I)
 NAMED = r"(?:(?:hey ?|hi ?|high ?|ok ?|okay ?)?(?:peregrine?s?|perry|perrin|paragon|pelegrine) |please |you can |now )*"
 AFTER = r"(?: (?:to me|for now|for a while|now|again|please|peregrine?|perry|perrin))*"
+HUSH = re.compile(rf"{NAMED}(?:(?:(?:just )?(?:be|keep|stay|go) )?quiet|hush(?: up)?|shush|shh+|shut up|silence|pipe down|stop (?:talking|speaking)|"
+                  rf"(?:that's )?enough){AFTER}")
+QUIET = "Shutting up, sir"                  # all it says when it is told to be quiet, in whatever words
 PAUSE = re.compile(rf"{NAMED}(?:(?:stop|pause|quit) listening|(?:turn|switch) (?:off )?(?:your |the )?(?:listening|microphone|mic)(?: off)?|"
                    rf"go to sleep){AFTER}")
 RESUME = re.compile(rf"{NAMED}(?:(?:start|resume|begin) listening|listen again|(?:turn|switch) (?:on )?(?:your |the )?"
@@ -202,6 +204,12 @@ def stops(heard, spoken):
     """The user told it to stop talking, and nothing else."""
     said = actions.plain(strip_echo(heard, spoken))
     return bool(actions.STOP.fullmatch(said) or HUSH.fullmatch(said))
+
+
+def hushes(text):
+    """All the user said is to be quiet. "Enough" could be about anything when it is not talking: the model judges that."""
+    said = actions.plain(text)
+    return bool(HUSH.fullmatch(said)) and "enough" not in said
 
 
 class Interruption:

@@ -125,9 +125,71 @@ AGAIN = r"""
     out["spoken to"] = state()
     out["clicked"] = becomes("listen", click, "listen")
 """
+QUIET = r"""
+    from peregrine import local
+    local.warm = lambda: False
+    voice, on = box["voice"], lambda: becomes("listen", click, "listen")
+    becomes("listen", click, "listen")
+    box["hear"]({"ev": "ready"}); box["hear"]({"ev": "open"})
+    def talk():                                             # it is in the middle of an answer
+        model.replies = [['say "The lamp turns slowly in the tower."']]
+        box["on"]["Ask"]("tell me about the lamp")
+        until(lambda: voice.text.startswith("The lamp") and voice.speaking)
+        until(lambda: box["agent"].job is None)
+        voice._event({"ev": "start", "text": voice.text, "secs": 9.0})
+    def told(name, f, *args, reply=None):
+        n, asked = len(said()), len(model.asked)
+        model.replies = [reply] if reply else []
+        f(*args)
+        if not name.startswith("click"):
+            until(lambda: len(said()) > n)
+        time.sleep(0.3)
+        out[name] = [said()[n:], len(model.asked) - asked]
+        if voice.speaking:
+            voice._event({"ev": "start", "text": voice.text, "secs": 0.1})
+            voice._event({"ev": "done", "n": voice.n})
+        voice.played = [(a - 60, b - 60, t) for a, b, t in voice.played]      # a minute goes by
+    for text in ("Be quiet.", "Hey Peregrine, shut up.", "Stop talking.", "Stop."):
+        talk(); told("talking: " + text, say, text)
+    for text in ("Shut up.", "Peregrine, be quiet."):
+        told("idle: " + text, say, text)
+    told("typed", box["on"]["Ask"], "be quiet")
+    told("model hush", say, "Not another word out of you.", reply=["hush", 'say "Certainly."', "done"])
+    talk(); told("model hush, talking", say, "Not another word out of you, my friend.", reply=["hush", "done"])
+    told("stop listening", say, "Stop listening.")
+    out["then"] = state(); on()
+    told("model pause", say, "Have a rest until I need you.", reply=["pause"])
+    out["then, too"] = state()
+    talk()                                                  # resting, and it answers what was typed
+    def over():
+        for _ in range(2):
+            box["hear"]({"ev": "partial", "text": "Be quiet.", "since": time.monotonic()})
+        say("Be quiet.")
+    told("resting", over); on()
+    told("go silent", say, "Go silent.")
+    say("Be quiet."); time.sleep(0.2)
+    out["silent"] = said()[-1]; on()
+    told("click pause", click, "pause"); on()
+    told("click silent", box["on"]["Set"], "silent=on"); on()
+    say("Be quiet.")                                        # and it hears itself say so
+    until(lambda: voice.speaking)
+    voice._event({"ev": "start", "text": voice.text, "secs": 1.0})
+    told("click: echo", say, "Shut up.")
+"""
 
 
 class StopsTest(unittest.TestCase):
+    def test_told_to_be_quiet_it_says_one_thing(self):
+        """In any words, by voice or typed. A click or a key needs no answer."""
+        keep = "from peregrine import agent as _a\n_i = _a.Agent.__init__\n" \
+               "def _made(self, *a, **k): box['agent'] = self; _i(self, *a, **k)\n_a.Agent.__init__ = _made\n"
+        out = self.play(QUIET, keep)
+        self.assertEqual((out.pop("then"), out.pop("then, too"), out.pop("silent")), ([True, ["pause"]], [True, ["pause"]], "Shutting up, sir"))
+        self.assertEqual(len(out), 16)
+        for how, (words, asked) in out.items():
+            self.assertEqual(words, [] if how.startswith("click") else ["Shutting up, sir"], how)
+            self.assertEqual(asked, int(how.startswith("model")), how)
+
     def play(self, steps, before="", **conf):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}

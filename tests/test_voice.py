@@ -2,7 +2,7 @@ import os, subprocess, sys, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine.app import parse_setting
 from peregrine import actions
-from peregrine.voice import LAG, PREROLL, TAIL, WAKE, Interruption, Voice, events, is_echo, murmur, phantom, stops, strip_echo, switch, without_echo
+from peregrine.voice import hushes, LAG, PREROLL, TAIL, WAKE, Interruption, Voice, events, is_echo, murmur, phantom, stops, strip_echo, switch, without_echo
 
 SAID = "Firefox is open on the results page for peregrine falcons."
 
@@ -65,6 +65,15 @@ class VoiceTest(unittest.TestCase):
         for heard in ("no close that window instead", "the results no close that window instead", "stop the music",
                       "open on the result page four", "wait for the build"):
             self.assertFalse(stops(heard, SAID), heard)
+
+    def test_the_words_for_quiet(self):
+        for text in ("Be quiet.", "Hey Peregrine, shut up!", "Shut up, Peregrine.", "Stop talking.", "Please stop speaking now", "Shh.", "Hush.",
+                     "Quiet, please.", "You can be quiet now", "Keep quiet for a while.", "Silence!"):
+            self.assertTrue(hushes(text), text)
+            self.assertTrue(stops(text, SAID), text)
+        for text in ("Enough.", "Stop.", "Stop listening.", "Is it quiet there?", "Stop talking to Dana", "Shut up the shop", "Quiet the fans",
+                     "Shutting up, sir", ""):
+            self.assertFalse(hushes(text), text)
 
     def test_what_is_said_over_it_is_heard(self):
         self.assertEqual(strip_echo("results page. No, close it", SAID), "No, close it")

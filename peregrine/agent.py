@@ -765,7 +765,7 @@ class Agent:
                         self.renew = True
                         return self.show("acting", "I put aside what was said before")
                     if verb == "hush":
-                        job.quiet = True
+                        job.quiet = shown["say"] = state["hushed"] = True
                         if self.reports:
                             self.reports.hush()
                         return self.show("hush", "")
@@ -780,6 +780,8 @@ class Agent:
                         shown["say"], state["end"] = True, (verb, args)
                         self.show("silent-mode", "on" if args[0] else "off")
                         return False
+                    if verb == "say" and state.get("hushed"):
+                        return None         # told to be quiet: the app has said the only words to that
                     if verb == "say":
                         shown["say"], job.asks, job.last = True, args[0].rstrip().endswith("?"), args[0]
                         if auto:
