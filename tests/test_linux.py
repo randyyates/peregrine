@@ -111,10 +111,18 @@ class AudioTest(unittest.TestCase):
     def test_recovery_checks_the_visible_card_and_leaves_headroom(self):
         with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="2,0"), \
              mock.patch.object(audio.subprocess, "check_output", side_effect=[b"4095", b"4096", OSError()]) as probe:
-            self.assertFalse(audio.gpu_room())
+            self.assertIn("4,095 MiB", audio.gpu_problem())
             self.assertEqual(probe.call_args.args[0][2], "2")
-            self.assertTrue(audio.gpu_room())
-            self.assertFalse(audio.gpu_room())
+            self.assertEqual(audio.gpu_problem(), "")
+            self.assertIn("driver", audio.gpu_problem())
+
+    def test_missing_gpu_diagnostics(self):
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="-1"):
+            self.assertIn("disabled", audio.gpu_problem())
+        with mock.patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"), mock.patch.object(audio.subprocess, "check_output",
+                side_effect=[FileNotFoundError(), subprocess.TimeoutExpired("nvidia-smi", 2)]):
+            self.assertIn("missing", audio.gpu_problem())
+            self.assertIn("timed out", audio.gpu_problem())
 
     def test_the_workers_find_the_gpu_libraries(self):
         import sysconfig

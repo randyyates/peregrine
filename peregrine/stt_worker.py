@@ -1,10 +1,10 @@
 """Microphone -> text, all on this machine. Runs in the project's own venv.
 
-stdin:  "on" / "off" (microphone), "partials" / "whole" (report speech while it goes on), "cut" (forget
+stdin:  "gpu" (try GPU recognition without changing the microphone), "on" / "off" (microphone), "partials" / "whole" (report speech while it goes on), "cut" (forget
         all but the last seconds), "wait MS" (silence after a whole sentence that ends a request),
         "voice" / "novoice" (compare what is said with the user's voice profile), "enrol" / "keep" / "profile" / "leave"
         (make that profile: begin, the last sentence was right, save it, never mind)
-stdout: JSON lines: {"ev": ready | level | maybe | resume | final | partial | mic | open | profile | error, ...}
+stdout: JSON lines: {"ev": recognition | ready | level | maybe | resume | final | partial | mic | open | profile | error, ...}
 
 "open": the microphone is on, so from now on it hears. "maybe" goes out after a short pause so the planner can start early; "final"
 follows if the silence lasts (longer after half a sentence, see actions.patience),
@@ -41,8 +41,10 @@ def emit(ev, **kw):
         sys.stdout.flush()
 
 
-def command(line):
+def command(line, recognizer=None):
     word, _, arg = line.strip().partition(" ")
+    if word == "gpu" and recognizer:
+        return recognizer.try_gpu()
     if word == "wait":
         wait[0] = max(0.3, min(3.0, int(arg) / 1000))
         return emit("wait", ms=round(wait[0] * 1000))
@@ -52,9 +54,9 @@ def command(line):
      "on": listening.set, "off": listening.clear, "partials": partials.set, "whole": partials.clear, "cut": cut.set}[word]()
 
 
-def stdin_loop():
+def stdin_loop(recognizer):
     for line in sys.stdin:
-        command(line)
+        command(line, recognizer)
     os._exit(0)                         # the app went away
 
 
@@ -104,12 +106,16 @@ class Recognizer:
     def __init__(self, model):
         self.model, self.retry = model, None
         self.next_try = time.monotonic() + 60
-        self.cuda = [c for c in audio.stt_models() if c[1] == "cuda"]
-        self.log()
+        self.gpu = [c for c in audio.stt_models() if c[1] in ("cuda", "metal")]
+        self.retry_lock = threading.Lock()
+        self.trying = False
+        self.status()
 
-    def log(self):
+    def status(self, state="ready", reason=""):
         name, device, precision = self.model.choice
-        print(f"speech recognition: {name} on {device} ({precision})", file=sys.stderr, flush=True)
+        emit("recognition", device=device, model=name, precision=precision, can_retry=bool(self.gpu) and device == "cpu",
+             state=state, reason=reason)
+        print(f"speech recognition: {name} on {device} ({precision}) {state} {reason}", file=sys.stderr, flush=True)
 
     def __call__(self, *args):
         try:
@@ -123,29 +129,50 @@ class Recognizer:
         self.model = None                 # release the failed model before the next allocation
         self.model = load_model(remaining, warm=True)
         self.next_try = time.monotonic() + 60
-        self.log()
+        self.status()
         return self(*args)
 
     def idle(self):
-        if not self.cuda or self.model is None or self.model.choice[1] != "cpu":
-            return
-        if self.retry:
-            if self.retry.done():
-                try:
-                    replacement = self.retry.result()
-                    if replacement:
-                        self.model = replacement
-                        self.log()
-                except Exception as exc:
-                    print(f"GPU recognition retry deferred: {exc}", file=sys.stderr, flush=True)
-                self.retry = None
-                self.next_try = time.monotonic() + 60
-        elif time.monotonic() >= self.next_try:
+        model = self.model
+        if self.gpu and self.gpu[0][1] == "cuda" and time.monotonic() >= self.next_try and model and model.choice[1] == "cpu":
+            self.try_gpu()
+
+    def try_gpu(self):
+        """The microphone loop and the control pipe share a single retry."""
+        with self.retry_lock:
+            if self.trying:
+                return
+            if not self.model or self.model.choice[1] != "cpu" or not self.gpu:
+                if self.model:
+                    self.status()
+                return
+            self.trying = True
+            self.status("trying")
             self.retry = recovery.submit(self.restore)
 
     def restore(self):
-        if audio.gpu_room():
-            return load_model(self.cuda, warm=True, report=False)
+        # Work even with the microphone closed. Never interrupt an active decode.
+        replacement, problem = None, ""
+        try:
+            if self.gpu[0][1] == "cuda":
+                problem = audio.gpu_problem()
+            if not problem:
+                replacement = load_model(self.gpu, warm=True, report=False)
+        except Exception as exc:
+            detail = " ".join(str(exc).split())[:180] or type(exc).__name__
+            problem = ("The GPU ran out of memory while loading speech recognition."
+                       if "out of memory" in detail.lower() else f"Could not load the GPU model. {detail}")
+        decoder.submit(self.finish, replacement, problem).result()
+
+    def finish(self, replacement, problem):
+        with self.retry_lock:
+            self.trying = False
+            self.next_try = time.monotonic() + 60
+            if replacement:
+                self.model = replacement
+                self.status("restored")
+            else:
+                self.status("failed", problem)
 
 
 recovery = futures.ThreadPoolExecutor(1)
@@ -219,7 +246,7 @@ def main():
     from faster_whisper.vad import get_vad_model
     transcribe = Recognizer(load_or_tell())
     vad = get_vad_model()
-    threading.Thread(target=stdin_loop, daemon=True).start()
+    threading.Thread(target=stdin_loop, args=(transcribe,), daemon=True).start()
     threading.Thread(target=audio.follow, args=(check,), daemon=True).start()
     emit("ready")
     while True:

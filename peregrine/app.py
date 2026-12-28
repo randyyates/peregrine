@@ -79,8 +79,10 @@ class Speech:
     def _read(self, p):
         for line in p.stdout:
             for e in events(line):
-                self.on_event(e)
-        self.on_event({"ev": "died"})
+                if self.p is p:
+                    self.on_event(e)
+        if self.p is p:
+            self.on_event({"ev": "died"})
 
     def listen(self, on):
         if on:
@@ -88,9 +90,12 @@ class Speech:
         self.tell("on" if on else "off")
 
     def tell(self, word):
-        if self.p and self.p.poll() is None:
-            self.p.stdin.write(word + "\n")
-            self.p.stdin.flush()
+        p = self.p
+        if p and p.poll() is None:
+            p.stdin.write(word + "\n")
+            p.stdin.flush()
+            return True
+        return False
 
 
 def parse_setting(text):
@@ -379,6 +384,7 @@ def serve(a):
 
     class Bridge(QtCore.QObject):           # carries events from other threads to Qt's
         status = QtCore.Signal(str, str)
+        recognition = QtCore.Signal(object)
         said = QtCore.Signal(str)
         window = QtCore.Signal()
         ready = QtCore.Signal(str)          # "ears" or "voice": see Splash
@@ -1012,8 +1018,18 @@ def serve(a):
         except Exception as e:
             show("error", str(e))
 
+    def retry_gpu():
+        try:
+            if speech.tell("gpu"):
+                return
+        except (OSError, ValueError):       # worker exited while we were writing
+            pass
+        bridge.recognition.emit({"state": "unavailable"})
+
     def on_speech(e):
         kind, text = e["ev"], e.get("text") or ""
+        if kind == "recognition":
+            return bridge.recognition.emit(e)
         if kind == "ready":
             st["ready"] = True
             return
@@ -1024,6 +1040,7 @@ def serve(a):
             st["open"], gate.passed = True, False
             return bridge.ready.emit("ears")
         if kind == "died":                  # for example, another program took the GPU's memory
+            bridge.recognition.emit({"state": "unavailable"})
             st["ready"] = st["open"] = False
             if voice.hold:
                 carry_on()
@@ -1207,8 +1224,6 @@ def serve(a):
             listen(True)
 
     st["speech"] = prepare.ready()
-    if st["speech"]:
-        speak_and_hear()
     desk.register_shortcut(desktop, "Start or stop listening", in_turn(toggle))
 
     earlier = history.last(SHOWN)
@@ -1235,6 +1250,10 @@ def serve(a):
     bridge.setting.connect(tray.set_option)
     bridge.lesson.connect(window.lesson)
     bridge.accounts.connect(window.account)
+    bridge.recognition.connect(window.recognition.update_device)
+    window.recognition.retry.clicked.connect(lambda: run(retry_gpu)())
+    if st["speech"]:
+        speak_and_hear()                   # connect the device indicator before the first worker event
     run(accounts)()
     if st.get("problem"):
         show("error", st["problem"])

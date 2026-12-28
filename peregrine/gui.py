@@ -1141,6 +1141,58 @@ EARS = (("listen", "Listen", "#3ddc84", "#14141a", "Listen to everything you say
 MODES = {"listening": "listen", "resting": "pause", "stopped": "off", "off": None, "silent": None}      # by state: which of these is on
 
 
+class Recognition(QtWidgets.QWidget):
+    """Persistent recognition device, independent of listening mode and chat status."""
+    def __init__(self):
+        super().__init__()
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(10, 2, 10, 8)
+        self.badge = QtWidgets.QLabel()
+        self.description = QtWidgets.QLabel(wordWrap=True, textFormat=T.PlainText)
+        self.description.setMinimumWidth(120)
+        self.retry = QtWidgets.QPushButton("Switch to GPU", accessibleName="Switch speech recognition to GPU")
+        self.retry.setToolTip("Try the GPU now. CPU recognition stays available while the model loads.")
+        self.retry.clicked.connect(self.pending)
+        row.addWidget(self.badge)
+        row.addWidget(self.description, 1)
+        row.addWidget(self.retry)
+        self.hide()                       # no worker until the first listen
+
+    def pending(self):
+        self.retry.setEnabled(False)
+        self.description.setText("Speech recognition · Trying GPU…")
+
+    def update_device(self, event):
+        state = event["state"]
+        if state == "unavailable":
+            self.badge.clear()
+            self.badge.hide()
+            self.retry.hide()
+            self.setToolTip("")
+            self.description.setText("Speech recognition unavailable. The worker stopped.")
+            self.show()
+            return
+        cpu = event["device"] == "cpu"
+        self.badge.setText("CPU" if cpu else "GPU")
+        self.badge.setStyleSheet("font-weight: bold; padding: 3px 7px; border-radius: 5px; color: #14141a; background: "
+                                 + ("#f2c14e" if cpu else "#3ddc84"))
+        self.badge.show()
+        self.setToolTip(f'{event["model"]} · {event["device"].upper()} · {event["precision"]}')
+        self.retry.setVisible(event["can_retry"])
+        self.retry.setEnabled(state != "trying")
+        if state == "trying":
+            self.pending()
+        elif state == "failed":
+            self.description.setText("Speech recognition · GPU switch failed. " + event["reason"])
+        elif state == "restored":
+            self.description.setText("Speech recognition switched to GPU.")
+        elif cpu and not event["can_retry"]:
+            self.description.setText("Speech recognition · CPU only on this computer")
+        else:
+            self.description.setText("Speech recognition · CPU fallback" if cpu else "Speech recognition")
+        self.show()
+
+
 class Window(QtWidgets.QWidget):
     """Two pages: the conversation, and the settings behind the gear."""
     def __init__(self, colors, ask, listen, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
@@ -1152,7 +1204,13 @@ class Window(QtWidgets.QWidget):
         self.colors, self.ask, self.deaf = colors, ask, None        # deaf: what the status says while it is paused or off
         self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
         self.resize(460, 560)
-        self.pages = QtWidgets.QStackedLayout(self)
+        body = QtWidgets.QVBoxLayout(self)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        self.pages = QtWidgets.QStackedLayout()
+        body.addLayout(self.pages, 1)
+        self.recognition = Recognition()
+        body.addWidget(self.recognition)
         self.pages.addWidget(self._conversation(listen, setting, conf["task_list"], tasks))
         self.pages.addWidget(self._settings(conf, use, setting, clear, preview))
         self.box.setFocus()

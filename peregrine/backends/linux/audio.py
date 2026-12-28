@@ -127,17 +127,23 @@ def stt_models():
             ("Systran/faster-whisper-small.en", "cpu", "int8")]
 
 
-def gpu_room():
-    """Only probe when on CPU. Leave headroom for Kokoro and the desktop."""
+def gpu_problem():
+    """Return the reason a retry is unsafe, or an empty string if there is room."""
+    device = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+    if not device or device == "-1":
+        return "GPU access is disabled by CUDA_VISIBLE_DEVICES."
     try:
-        device = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
-        if not device or device == "-1":
-            return False
-        free = subprocess.check_output(["nvidia-smi", "-i", device, "--query-gpu=memory.free",
-                                        "--format=csv,noheader,nounits"], timeout=2, stderr=subprocess.DEVNULL)
-        return int(free) >= 4096
+        free = int(subprocess.check_output(["nvidia-smi", "-i", device, "--query-gpu=memory.free",
+                                            "--format=csv,noheader,nounits"], timeout=2, stderr=subprocess.DEVNULL))
+    except FileNotFoundError:
+        return "Cannot check GPU memory because nvidia-smi is missing."
+    except subprocess.TimeoutExpired:
+        return "The GPU memory check timed out."
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+        return "Cannot read GPU memory. Check the NVIDIA driver and selected GPU."
+    if free < 4096:
+        return f"Only {free:,} MiB of GPU memory is free. Free up at least {4096-free:,} MiB more to retry."
+    return ""
 
 
 def stt_load(name, device, kind):
