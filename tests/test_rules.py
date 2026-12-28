@@ -4,7 +4,7 @@ os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch 
 from peregrine import actions, planner, schedule
 from peregrine.history import Apps, History
 from peregrine.rules import LENGTH, MOST, Rules
-from peregrine.watcher import Claude, Nova, Reporter, Watcher, clip, event
+from peregrine.watcher import HEARD, Claude, Nova, Reporter, Watcher, clip, event
 from tests import test_agent
 from tests.test_agent import until
 
@@ -154,6 +154,37 @@ class RequestTest(Base):
         a.final("stop")
         self.assertTrue(r.open)
 
+    def test_reports_are_cleared_by_voice(self):
+        self.rules.add(ONE, 1)
+        a, d, p = self.make(["unreport 2", "done"], ['unreport "garden"', 'say "Gone."'], ['say "None."', "done"], ['unreport "all"', "done"])
+        r = a.reports
+        r.put([event("The build has failed."), event("The shop is open."), event("The pond is full.")])
+        self.ask(a, "drop the second report", lambda: len(r.queue) == 2)
+        self.assertIn("1. The build has failed.\n2. The shop is open.\n3.", p.asked[0])
+        self.assertIn(("acting", "Cleared 1 waiting report"), self.case.shown)
+        self.assertEqual([e["plain"] for e in r.queue], ["The build has failed.", "The pond is full."])
+        self.ask(a, "drop the one about the garden", lambda: len(p.asked) == 3)
+        self.assertIn("no report that waits has those words", p.asked[2])
+        self.assertNotIn(("say", "Gone."), self.case.shown)
+        self.ask(a, "clear all of them", lambda: not r.queue)
+        r.step()
+        self.assertEqual(self.said, [])                     # none of it was read out
+
+    def test_a_scheduled_task_clears_no_reports(self):
+        a, d, p = self.make(['unreport "all"'], ["done"])
+        a.reports.put([event("The pond is full.")])
+        out = []
+        a.scheduled({"text": "look at the page", "approved": True}, out.append)
+        until(lambda: out)
+        self.assertEqual(len(a.reports.queue), 1)
+
+    def test_an_answer_with_the_same_news_is_noted(self):
+        self.rules.add(ONE, 1)
+        a, d, p = self.make(['say "The garden pond is full of water."', "done"])
+        a.reports.put([event("The pond in the garden has been filled.")])
+        self.ask(a, "how is the pond", lambda: a.reports.queue[0].get("said"))
+        self.assertEqual(a.reports.queue[0]["said"], ["The garden pond is full of water."])
+
     def test_parse(self):
         for line, want in (('rule "Be \\"brief\\"."', ["", 'Be "brief".', None]), ('rule "One." items=1', ["", "One.", 1]),
                            ('rule 2 "Two." items=2', ["2", "Two.", 2]), ('rule "2" "Any." items=any', ["2", "Any.", 0])):
@@ -162,7 +193,12 @@ class RequestTest(Base):
         for bad in ("rule", 'rule ""', "rule be brief", 'rule "x" items=0', 'rule "x" y'):
             with self.assertRaises(ValueError):
                 actions.parse(bad)
-        for word in ('rule "text"', "unrule", "\nnext "):
+        for line, want in (('unreport "all"', "all"), ("unreport 2", "2"), ("unreport 1, 3", "1, 3"), ('unreport "the garden"', "the garden")):
+            self.assertEqual(actions.parse(line), ("unreport", [want]))
+        for bad in ("unreport", 'unreport ""'):
+            with self.assertRaises(ValueError):
+                actions.parse(bad)
+        for word in ('rule "text"', "unrule", "\nnext ", '\nunreport "all"'):
             self.assertIn(word, planner.PROMPT)
 
 
@@ -264,6 +300,123 @@ class TurnTest(Base):
         self.r.put([self.item(1), event("Claude is done.", of={"kind": "claude", "id": "9"})])
         self.r.forget([{"kind": "nova", "id": ""}])
         self.assertEqual(self.steps(), ["Claude is done."])
+
+    def test_cleared(self):
+        self.r.put([self.item(n) for n in range(1, 5)])
+        self.r.note()
+        self.assertEqual(self.r.drop("2, 3"), 2)
+        self.assertEqual(self.r.drop("2"), 0)               # that number was cleared just now; it is not another one's
+        for wrong in ("9", "0", "elephants", "!"):
+            with self.assertRaises(ValueError):
+                self.r.drop(wrong)
+        self.r.next()
+        self.assertEqual(self.r.drop("all"), 2)
+        self.assertEqual((self.r.wanted, self.waits[-1], self.steps(600)), (False, 0, []))
+        self.assertEqual(self.reporter().queue, [])         # nor after a restart
+
+    def test_what_the_user_heard_otherwise_is_not_told_again(self):
+        """As on 2026-12-28 at 13:52: it told the news itself, then the report came."""
+        judged = []
+        self.r.ask_model = lambda prompt, text: judged.append((prompt, text)) or ["1"]
+        self.r.put([event("The garden shop has opened its new pond.", of={"kind": "task", "id": "a"}), self.item(2)])
+        self.r.heard("Good news, sir: the pond at the garden shop is open.")
+        self.assertEqual(self.steps(), ["Thing 2."])
+        self.assertEqual([p for p, _ in judged], [HEARD])
+        self.assertIn("the pond at the garden shop is open", judged[0][1])
+
+    def test_told_just_before_the_report_came(self):
+        self.r.ask_model = lambda prompt, text: ["1"]
+        self.r.heard("The garden shop has a pond.")
+        self.now += 10
+        self.r.put([event("The garden shop has opened its new pond.")])
+        self.r.next()
+        self.assertEqual(self.steps(), ["Nothing more after all: you have heard what was waiting."])
+        self.r.put([event("The garden shop has opened its new pond.")])
+        self.now += self.r.LATELY
+        self.r.queue.clear()
+        self.r.put([event("The garden shop has opened its new pond.")])
+        self.assertEqual(self.steps()[1:], ["The garden shop has opened its new pond."])
+
+    def test_news_is_not_lost_when_the_model_is_unsure_or_fails(self):
+        for answer in (["none"], [], ["I think 1 was heard"], ["7"], RuntimeError("offline")):
+            self.said.clear()
+            asked = []
+
+            def model(prompt, text):
+                asked.append(prompt)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+            self.r = self.reporter()
+            self.r.ask_model = model
+            self.r.put([event("The garden shop has failed to open.")])
+            self.r.heard("I'm looking at the garden shop now.")
+            self.assertEqual(self.steps(), ["The garden shop has failed to open."], answer)
+            self.assertEqual(asked, [HEARD])                # asked once
+            self.r.heard("Something else.")
+
+    def test_other_words_ask_no_model(self):
+        self.r.put([self.item(1)])
+        self.r.heard("Good morning, sir. Your report is waiting.")
+        self.assertEqual((self.steps(), self.asked), (["Thing 1."], []))
+
+    def test_the_same_news_from_its_source_again(self):
+        claude = lambda text, ask=False: event("Claude in garden has finished.", text, ask, of={"kind": "claude", "id": "7"})
+        self.r.put([claude("The pond is dug.")])
+        self.assertEqual(len(self.steps()), 1)
+        self.r.served()
+        self.r.put([claude("The pond is dug.")])
+        self.assertEqual(self.r.queue, [])
+        for news in (claude("The pond is filled."), claude("Shall I fill it?", True), claude("Shall I fill it?", True),
+                     event("Your alarm.", "x", of={"kind": "task", "id": "7"}), event("Your alarm.", "x", of={"kind": "task", "id": "7"})):
+            self.r.put([news])
+            self.assertEqual(self.r.queue, [news])          # other news, a question, and each run of a task
+            self.r.drop("all")
+
+    def test_cancelled_things_say_no_more(self):
+        """As on 2026-12-28 at 13:53: the tasks and watches were gone, and their reports still came."""
+        def waiting():
+            self.r.queue = []
+            self.r.put([event("Claude is done.", of={"kind": "claude", "id": "9", "label": "Claude in garden"}), self.item(1),
+                        event("The build is done.", of={"kind": "build", "id": "3", "label": "cmake pond"}),
+                        event("Watered.", of={"kind": "task", "id": "t", "label": "Water the ferns"}), event("Hello.")])
+        left = lambda: [e["plain"] for e in self.r.queue]
+        w = Watcher(self.r.put, file=lambda: None, sources={})
+        w.unsaid = self.r.unwatched
+        waiting()
+        w.forget("garden")                                  # its watch ended with the report
+        self.assertEqual(left(), ["Thing 1.", "The build is done.", "Watered.", "Hello."])
+        w.forget("Nova")
+        self.assertEqual(left(), ["The build is done.", "Watered.", "Hello."])
+        with self.assertRaisesRegex(ValueError, "not keeping an eye on that"):
+            w.forget("elephants")
+        w.forget()
+        self.assertEqual(left(), ["Watered.", "Hello."])
+        s = schedule.Scheduler(lambda task, finish: None, self.r.put, file=self.folder + "/schedule.json")
+        s.forgotten = self.r.unscheduled
+        self.assertEqual(s.remove("ferns"), 0)              # it has run for the last time
+        self.assertEqual(left(), ["Hello."])
+        with self.assertRaisesRegex(ValueError, "no such task"):
+            s.remove("ferns")
+        waiting()
+        s.remove("")
+        self.assertEqual(left(), ["Claude is done.", "Thing 1.", "The build is done.", "Hello."])
+
+    def test_a_task_cancelled_while_it_runs_says_nothing(self):
+        now, ends = [1_800_000_000.0], []
+        s = schedule.Scheduler(lambda task, finish: ends.append(finish), self.r.put, file=self.folder + "/schedule.json", clock=lambda: now[0])
+        s.forgotten = self.r.unscheduled
+        s.add("every 10 minutes", "water the ferns")
+        now[0] += 601
+        s.check()
+        self.assertEqual(s.remove("ferns"), 1)
+        ends[0]({"text": "Watered."})
+        self.assertEqual((self.r.queue, s.running, s.muted), ([], {}, set()))
+        s.add("every 10 minutes", "water the ferns")
+        now[0] += 601
+        s.check()
+        ends[1]({"text": "Watered."})
+        self.assertEqual(len(self.r.queue), 1)
 
     def test_the_words_keep_to_the_rules(self):
         self.r.put([self.item(1, detail="a long story"), self.item(2, detail="another")])

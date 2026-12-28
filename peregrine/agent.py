@@ -706,7 +706,7 @@ class Agent:
                         return self.show("acting", "This task will not run again")
                     if verb == "schedule" and auto:
                         raise ValueError("a scheduled task cannot change the schedule")
-                    if verb in ("rule", "unrule", "next") and (auto or job.item and not job.answered):
+                    if verb in ("rule", "unrule", "next", "unreport") and (auto or job.item and not job.answered):
                         raise ValueError(f"a {'scheduled ' if auto else ''}task cannot change the user's rules, or speak for them")
                     if verb == "rule":
                         which, text, items = args
@@ -719,6 +719,9 @@ class Agent:
                         return self.show("acting", f"Rule dropped: {gone}")
                     if verb == "next":
                         return self.reports.next()
+                    if verb == "unreport":
+                        n = self.reports.drop(*args)
+                        return self.show("acting", f"Cleared {n} waiting report{'s' if n != 1 else ''}")
                     if verb == "schedule" and args[3]:
                         state["end"] = (verb, args)         # the user must confirm a full approval
                         return False
@@ -728,7 +731,7 @@ class Agent:
                         return self.show("acting", f"Scheduled {self.scheduler.describe(task)}: {task['text']}")
                     if verb == "unschedule":
                         n = self.scheduler.remove(*args)
-                        return self.show("acting", f"Cancelled {n} scheduled task{'s' if n != 1 else ''}")
+                        return self.show("acting", f"Cancelled {n} scheduled task{'s' if n != 1 else ''}" if n else "Nothing of that is scheduled any more")
                     if verb in ("done", "ignore", "confirm", "recall", "watch", "lookouts", "schedules", "view", "live"):
                         state["end"] = (verb, args)
                         return False
@@ -783,6 +786,8 @@ class Agent:
                             auto["said"].append(args[0])
                             return self.aside(args[0])
                         self.told_user(args[0])
+                        if self.reports:
+                            self.reports.heard(args[0])         # maybe the news of one that waits
                         return self.show("say", args[0])
                     if verb == "type" and actions.PROMPTED.search(args[0]):
                         raise ValueError("start claude or codex by its name alone, then give it its prompt with brief")

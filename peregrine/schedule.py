@@ -173,6 +173,11 @@ def squash(s):
     return re.sub(r"[\W_]+", "", s.lower())
 
 
+def about_task(task):
+    """What a report on it is about: see watcher.event()."""
+    return {"kind": "task", "id": task["id"], "label": task["text"]}
+
+
 class Scheduler:
     """start(task, finish) begins a run and returns None, or returns why it cannot begin now (it is tried again);
     finish(outcome) must be called once when the run ends. outcome: {"text", "detail", "held", "failed", "retry", "stopped",
@@ -182,6 +187,8 @@ class Scheduler:
         self.start_, self.report, self.changed, self.file, self.clock = start, report, changed, file, clock
         self.scripting = scripting
         self.lock, self.running, self.why = threading.RLock(), {}, {}      # id: task; id: why it could not begin
+        self.muted = set()                  # ids of those cancelled while they ran: the user hears no more of them
+        self.forgotten = lambda ids, words: 0       # called with what the user cancelled: drops its waiting reports, and says how many
         self.list = self._load()
 
     def start(self):
@@ -277,7 +284,7 @@ class Scheduler:
                 elif words != t["text"] and words:
                     print(f"task {t['id']} not changed, it would do more than before: {words}", flush=True)
                     events.append(event(f"Your scheduled task, {short(t['text'], 60)}, conflicts with one of your rules, and I could not settle that by "
-                                        "myself. Tell me how it should be.", ask=True, of={"kind": "fit", "id": t["id"]}))
+                                        "myself. Tell me how it should be.", ask=True, of={"kind": "fit", "id": t["id"], "label": t["text"]}))
                     w = {}
                 t["fits"] = digest(rules, t)
                 if not w or not (t["text"] != seen["text"] or w.get("script") and t["background"]):
@@ -286,7 +293,7 @@ class Scheduler:
                     t["script"] = None
                     anew.append(dict(t))
                 events.append(event(f"I changed a scheduled task to fit your rules. {str(w.get('why') or short(t['text'])).strip()}",
-                                    of={"kind": "fit", "id": t["id"]}))
+                                    of={"kind": "fit", "id": t["id"], "label": t["text"]}))
         self._changed()
         for t in anew:
             self.scripting(t)
@@ -322,7 +329,8 @@ class Scheduler:
         return "Your scheduled tasks:\n" + "\n".join(lines) if lines else "You have no tasks scheduled."
 
     def remove(self, name=""):
-        """Cancel the task with that number (as told()) or words; all of them without a name. Returns how many."""
+        """Cancel the task with that number (as told()) or words; all of them without a name. Returns how many. Its reports that still
+        wait go too, also when it has run for the last time and only they are left."""
         with self.lock:
             tasks = sorted(self.list, key=lambda t: t["next"])
             want = name.strip().strip(".")
@@ -334,8 +342,11 @@ class Scheduler:
                 gone = tasks[int(want) - 1:int(want)] if int(want) >= 1 else []
             else:
                 gone = [t for t in tasks if squash(want) in squash(t["text"]) or squash(want) in squash(t["when"])]
-            if want and not gone:
+            words = None if want.isdigit() or any(t["id"] == want for t in tasks) else squash(want)       # "": all
+            dropped = self.forgotten([t["id"] for t in gone], words)
+            if want and not gone and not dropped:
                 raise ValueError("there is no such task. " + self.told())
+            self.muted |= {i for i in self.running if not want or any(t["id"] == i for t in gone)}
             self.list = [t for t in self.list if not any(t is g for g in gone)]
         self._changed()
         return len(gone)
@@ -349,7 +360,7 @@ class Scheduler:
             if late > LATE:
                 why = self.why.pop(task["id"], "Peregrine was not running")
                 events.append(event(f"I missed a task you scheduled, {short(task['text'])}, because {why}. It was due "
-                                    f"{spoken(task['due'], now)}, too long ago to do it now."))
+                                    f"{spoken(task['due'], now)}, too long ago to do it now.", of=about_task(task)))
                 self._advance(task, now)
                 continue
             run = dict(task)                # as it is now: the task itself moves on to its next time
@@ -378,6 +389,11 @@ class Scheduler:
         now = self.clock()
         with self.lock:
             self.running.pop(task["id"], None)
+            muted = task["id"] in self.muted
+            self.muted.discard(task["id"])
+        if muted:
+            return self._changed()
+        with self.lock:
             anew = [t for t in self.list if t["id"] == task["id"]] if outcome.get("rescript") else []
             for t in anew:                 # its script failed: it is written anew before the next run
                 t["script"] = None
@@ -394,10 +410,10 @@ class Scheduler:
         if outcome.get("retry"):
             if now + RETRY - task["due"] > LATE:
                 self.report([event(f"I couldn't do the task you scheduled, {short(task['text'])}: you were using the computer, "
-                                   "and now it's too late.")])
+                                   "and now it's too late.", of=about_task(task))])
             return
         said, name, detail = outcome.get("text") or "", short(task["text"]), outcome.get("detail") or ""
-        of = {"kind": "task", "id": task["id"]}     # of a task that runs again and again, only the latest report is told
+        of = about_task(task)               # of a task that runs again and again, only the latest report is told
         if outcome.get("held"):             # a model words what a script printed: see Reporter
             self.report([event(f"From your scheduled task, {name}: {said} It's waiting for your approval of this: "
                                f"{outcome['held']}".replace(":  ", ": "), detail, ask=True, of=of)])

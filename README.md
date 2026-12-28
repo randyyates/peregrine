@@ -229,6 +229,10 @@ keep to it whatever the model does:
   "shh" it waits until you ask, or talk about something else. If you say nothing, nothing more is said; the window shows how many wait.
 - What is no longer true when its turn comes, such as a pull request merged meanwhile, is left out. Newer news of the same session or
   task takes the place of older. What waits is kept when Peregrine restarts.
+- Nothing is told twice. News that you heard already, also when Peregrine told you in answer to something else, is dropped when its turn
+  comes: your model compares the two. Ask if you want to hear something again.
+- "Clear the reports" empties the line without reading it out; "drop the one about the garden" takes out that one. When you stop a watch or
+  cancel a scheduled task, its waiting reports go too.
 
 Without such a rule, everything that has happened is joined into one report.
 

@@ -69,6 +69,11 @@ def parse(line):
                 set(flags) - {"background", "approved"}:
             raise ValueError(f'schedule needs when and the task in quotes, and maybe background and approved: {line}')
         return verb, [when, task, "background" in flags, "approved" in flags]
+    if verb == "unreport":                  # reports that wait: "all", their numbers, or words of one
+        word = rest.strip('" ')
+        if not word:
+            raise ValueError(f'unreport needs "all", or the number or words of a report: {line}')
+        return verb, [word]
     if verb in ("unschedule", "unrule"):
         return verb, [rest.strip('" ')]
     if verb == "rule":                      # a new one, or another text for one there is: [which or "", text, items or None]

@@ -1176,12 +1176,14 @@ def serve(a):
     watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
     tasks = agent.tasks = Tasks(bridge.tasks.emit, lambda: kept("task-list.json"))
     watcher.forgotten = lambda watches: (reporter.forget(watches), tasks.unwatched(watches))
+    watcher.unsaid = reporter.unwatched
     watcher.happened = tasks.heard
     agent.recollection, agent.recent = recollection, carry.Exchanges(history)
     agent.rules, agent.reports, agent.fit = rules, reporter, lambda: fit()
     agent.talking = lambda: voice.speaking or voice.hold or time.monotonic() - st["talking"] < 1
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
+    scheduler.forgotten = reporter.unscheduled
     speech, voice, ear = Speech(on_speech, conf["wait"]), Voice(on_voice), Interruption()
     gate, lesson = whose.Gate(), whose.Lesson(speech.tell, bridge.lesson.emit, learned)
     speech.voice = conf["only_me"] and whose.enrolled()
