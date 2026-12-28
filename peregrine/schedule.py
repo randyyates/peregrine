@@ -7,7 +7,7 @@ import datetime as dt, hashlib, json, os, re, shlex, signal, subprocess, threadi
 from . import actions, backends
 from .backends import contract
 from .rules import WINS
-from .watcher import event
+from .watcher import event, spoken_detail
 
 FILE = os.path.expanduser("~/.local/state/peregrine/schedule.json")
 LATE = 6 * 3600                             # a run more late than this is skipped, and reported
@@ -398,12 +398,20 @@ class Scheduler:
             return
         said, name, detail = outcome.get("text") or "", short(task["text"]), outcome.get("detail") or ""
         of = {"kind": "task", "id": task["id"]}     # of a task that runs again and again, only the latest report is told
+        subject = "Your scheduled task" + (f", {short(name, 48)}," if not actions.RAW.search(name) else "")
         if outcome.get("held"):             # a model words what a script printed: see Reporter
+            action = spoken_detail(outcome["held"], 60)
+            result = spoken_detail(said, 55)
+            of["preview"] = subject + " needs your approval" + (f" for {action}" if action else "")
+            if result:
+                of["preview"] = of["preview"].rstrip(".") + ". " + result
             self.report([event(f"From your scheduled task, {name}: {said} It's waiting for your approval of this: "
                                f"{outcome['held']}".replace(":  ", ": "), detail, ask=True, of=of)])
         elif outcome.get("failed"):
+            of["preview"] = (subject + " failed. " + spoken_detail(outcome["failed"])).strip()
             self.report([event(f"Your scheduled task, {name}, failed. {outcome['failed']}", of=of)])
         else:
+            of["preview"] = (subject + " finished. " + spoken_detail(said or detail)).strip()
             self.report([event(f"From your scheduled task: {said}" if said else f"Your scheduled task, {name}, is done.", detail, of=of)])
 
     def _changed(self):

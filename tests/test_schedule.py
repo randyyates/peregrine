@@ -1,6 +1,6 @@
 import datetime as dt, json, os, stat, tempfile, threading, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
-from peregrine import actions, schedule
+from peregrine import actions, schedule, watcher
 from peregrine.agent import Agent
 from peregrine.schedule import LATE, RETRY, Scheduler, background, describe, parse
 from tests.test_agent import FakeDesktop, FakePlanner, until
@@ -161,6 +161,7 @@ class SchedulerTest(unittest.TestCase):
         self.now += 60
         self.s.check()
         self.started.pop()[1]({"text": "The report is written.", "held": "sending it to Ana"})
+        self.assertEqual(watcher.preview(self.events[0]), "Your scheduled task, send the report to Ana, needs your approval for sending it to Ana. The report is written.")
         self.assertEqual(self.heard(), [("From your scheduled task, send the report to Ana: The report is written. It's waiting "
                                          "for your approval of this: sending it to Ana", True)])
         self.s.add("in 1m", "x")
