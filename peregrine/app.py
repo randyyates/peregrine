@@ -404,6 +404,7 @@ def serve(a):
     personality, facts, apps, rules = Personality(history), KeyFacts(history), Apps(history), Rules(history)
     recollection = Recollection(history)
     lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
+    planner.Planner.fast_note = staticmethod(lambda: rules.note() + personality.note())
     planner.Planner.note = staticmethod(lambda: own_note(conf["desktop"], overlay.named) + rules.note() + personality.note() +
                                         carry.index(history, apps, lessons))
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())

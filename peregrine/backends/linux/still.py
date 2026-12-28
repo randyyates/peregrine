@@ -166,6 +166,41 @@ class Watcher:
         a, b = (grid(f, rect, covers, origin, size, step=2, large=w * h / 8) for f in (before, new))
         return differs(a, b, LIKE) <= LIKE
 
+    def stroke_safe(self, seen, points, drawn):
+        """One fresh KWin query per stroke. Only painted corridors may differ."""
+        old, before = seen
+        now = self._where()
+        new = self.look()
+        if (new is None or before is None or not old["id"] or old["id"] != now["id"]
+                or tuple(old["rect"]) != tuple(now["rect"])):
+            return False
+        left, top, width, height = now["rect"]
+        if any(not (left <= x < left+width and top <= y < top+height) for x, y in points):
+            return False
+        if before is new:
+            return True
+        def samples(path, spacing):
+            yield path[0]
+            for (x, y), (u, v) in zip(path, path[1:]):
+                n = int(max(abs(u-x), abs(v-y)) / spacing) + 1
+                for i in range(1, n+1):
+                    yield x + (u-x)*i/n, y + (v-y)*i/n
+        origin, size = self.shown()
+        # Compare the complete upcoming path, including between its vertices.
+        # Ignore only differences near pixels already touched by this batch.
+        masks = {}
+        for path in drawn:
+            for x, y in samples(path, 6):
+                masks[round(x/6), round(y/6)] = (x-8, y-8, 16, 16)
+        cursor = [(x-6, y-6, 30, 34) for w in (old, now) if w.get("pointer") for x, y in [w["pointer"]]]
+        for x, y in samples(points, 24):
+            rect = (x-40, y-24, 80, 48)
+            covers = cursor + [box for box in masks.values() if abs(box[0]+8-x)<50 and abs(box[1]+8-y)<34]
+            a, b = (grid(f, rect, covers, origin, size, step=2, large=size[0]*size[1]/8) for f in (before, new))
+            if differs(a, b, LIKE) > LIKE:
+                return False
+        return True
+
     def _grid(self, frame, where):
         return grid(frame, where["rect"], where["covers"], *self.shown())
 

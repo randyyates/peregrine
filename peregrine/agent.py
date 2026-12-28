@@ -1,6 +1,6 @@
 """Turns speech into actions: instant commands, early planning, steering, stopping."""
 import json, queue, re, sys, threading, time
-from . import actions, sight
+from . import actions, drawing, sight
 from .carry import Exchanges
 from .rules import WINS
 from .silence import OVERHEARD
@@ -18,7 +18,9 @@ COURTESY = re.compile(r"\b(?:any|some)thing else\b|\bwhat(?:'s| is)? (?:else|nex
 
 # Only self-contained requests qualify. Ambiguous references and instructions
 # always need the full conversation and command policy.
+POINT = re.compile(r"(?:please )?(?:move (?:the )?(?:mouse|pointer|cursor) to|hover over) ([\w -]{1,55})[.?!]?", re.I)
 GENERAL = re.compile(r"(?:what (?:is|are) (?:the (?:capital|plural|opposite|meaning) of |an? )|define |how do you spell |"
+                     r"what does |who was |explain (?:a |the )?|"
                      r"how many (?:seconds|minutes|hours|days|inches|feet|meters|kilometers|grams) (?:are )?in )"
                      r"([a-zA-Z][a-zA-Z -]{0,55})[.?!]?", re.I)
 OVERVIEW = re.compile(r"what (?:app(?:lication)?|window|program) (?:is (?:open|active|in focus)|am I (?:using|in))(?: right now)?[.?!]?", re.I)
@@ -549,7 +551,10 @@ class Agent:
 
     def _quick_answer(self, job, cancelled):
         p = self.planner
-        visual = OVERVIEW.fullmatch(job.text)
+        point = POINT.fullmatch(job.text)
+        if point and re.search(r"\b(?:and|then|click|press|drag|type|send|delete)\b", point[1], re.I):
+            return False
+        visual = point or OVERVIEW.fullmatch(job.text)
         general = GENERAL.fullmatch(job.text)
         if not visual and (not general or DEPENDENT.search(general[1])):
             return False
@@ -567,7 +572,10 @@ class Agent:
                 shot, seen = self.desktop.picture()
                 if not shot:
                     return False
-            answer = p.short_answer(job.text, shot, cancelled)
+            if point:
+                answer = p.locate(job.text, shot, cancelled)
+            else:
+                answer = p.short_answer(job.text, shot, cancelled)
             if cancelled():
                 return True
             if not answer:
@@ -577,12 +585,23 @@ class Agent:
                 return True
             if visual and not self.desktop.matches(seen, "most"):
                 return False
+            if point:
+                x, y = answer
+                w, h = self.desktop.frame_size
+                if not (0 <= x < w and 0 <= y < h and self.desktop.matches(seen, (x, y))):
+                    return False
         except Exception as exc:
             print(f"short answer deferred: {exc}", file=sys.stderr, flush=True)
             return cancelled()
         with self.lock:
             if cancelled() or job.yields or self.planner is not p:
                 return cancelled() or job.yields
+            if point:
+                self.desktop.run("move", [x, y], cancelled)
+                job.begun = job.finished = job.worked = True
+                job.did.append(f"move {x} {y}")
+                self.show("acting", job.did[-1])
+                return True
             job.begun = job.finished = True
             job.last = answer
             job.did.append("say " + json.dumps(answer, ensure_ascii=False))
@@ -699,6 +718,11 @@ class Agent:
                 try:
                     verb, args = actions.parse(line)
                     job.worked = job.worked or verb not in ("say", "done", "ignore", "remember", "rule", "hush", "continue")
+                    if verb == "paint":
+                        if state["blind"] or state["did"] or not self.seen or self.board and not self.board["aside"]:
+                            raise ValueError("Use paint alone on a fresh, unobstructed screenshot")
+                        state["end"] = (verb, args)
+                        return False
                     if getattr(self.planner, "grid", False):
                         args = actions.from_grid(verb, args, self.desktop.frame_size)
                     if verb == "unschedule" and auto:
@@ -927,6 +951,8 @@ class Agent:
                 self.recollection.gave()
             self.told, answered = note or self.told, False
             end = state["end"]
+            if end and end[0] == "paint":
+                return self._paint(job, end[1][0], cancelled)
             if end and end[0] == "confirm" and auto:
                 if approved:
                     prompt = "Approved in advance: do it now, without asking."
@@ -1122,6 +1148,43 @@ class Agent:
             return verb, args
         text, end = args[0].rstrip("\n"), "\n" if args[0].endswith("\n") else ""
         return "type", [" ".join(text.split()) + end]
+
+    def _paint(self, job, payload, cancelled):
+        desk, model = self.desktop, self.planner
+        grid = getattr(model, "grid", False)
+        size, place = desk.frame_size, desk.place()
+        canvas, strokes = drawing.plan(payload, size, grid)
+        # Keep the summary, not thousands of coordinates, in later requests.
+        job.did[-1] = f"paint {len(strokes)} strokes"
+        self.acting = True
+        desk.watch_pointer(True)
+        drawing.paint(desk, self.seen, strokes, cancelled, self.show)
+        if cancelled():
+            return
+        desk.settle(cancelled)
+        shot, seen = desk.picture()
+        if cancelled():
+            return
+        if not shot or desk.place() != place or not desk.matches(self.seen, "window"):
+            raise ValueError("Cannot verify the drawing because the canvas changed")
+        lines = []
+        model.ask(drawing.REVIEW, shot, lines.append, cancelled)
+        if cancelled():
+            return
+        if len(lines) != 1:
+            raise ValueError("Expected one drawing review")
+        if lines[0].startswith("fix "):
+            _, fixes = drawing.plan(lines[0][4:], size, grid, canvas)
+            if desk.place() != place:
+                raise ValueError("The drawing view changed during review")
+            drawing.paint(desk, seen, fixes, cancelled, self.show)
+            if cancelled():
+                return
+            job.did.append(f"applied {len(fixes)} correction strokes")
+        elif lines[0] != "done":
+            raise ValueError(lines[0][8:][:240] if lines[0].startswith("blocked ") else "Invalid drawing review")
+        job.finished = True
+        self.show("idle", "Drawing corrected" if lines[0] != "done" else "Drawing checked")
 
     def _check(self, verb, args, state, moving):
         """Raises ValueError if the screen no longer matches the screenshot where this command acts: around the place that it clicks, and for

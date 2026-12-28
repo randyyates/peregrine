@@ -63,6 +63,9 @@ class Desktop:
         small part of it may go on moving), "window" (only which window is in use), or a place (x, y) in screenshot pixels: only what is
         around it counts. A system that cannot tell says True."""
 
+    def stroke_safe(self, seen, stroke, drawn):
+        """Check a stroke against the canvas, allowing for previous strokes in this batch."""
+
     def early(self, ms, cancelled):
         """A wait, as in run(), that ends a reply. Returns, as soon as the model can be given the next screenshot although the wait is not over,
         something that watches on: start(seen) begins that, ready() is None while the wait goes on, then whether the screen still matches;

@@ -79,10 +79,24 @@ class Desktop:
 
     def picture(self):
         jpeg = self.jpeg
-        return jpeg, (jpeg,) if jpeg else None
+        return jpeg, (jpeg, self._front_window()) if jpeg else None
+
+    def _front_window(self):
+        import Quartz
+        windows = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+        return next(((w["kCGWindowNumber"], w["kCGWindowBounds"]) for w in windows if w.get("kCGWindowLayer") == 0), None)
+
+    def stroke_safe(self, seen, stroke, drawn):
+        if not seen[1] or seen[1] != self._front_window():
+            return False
+        box = seen[1][1]
+        return all(box["X"] <= x < box["X"] + box["Width"] and box["Y"] <= y < box["Y"] + box["Height"]
+                   for x, y in (self.input.point(a, b) for a, b in zip(stroke[::2], stroke[1::2])))
 
     def matches(self, seen, what="all"):
-        return True                         # it cannot tell here yet
+        if what == "window":
+            return bool(seen and seen[1] and seen[1] == self._front_window())
+        return True
 
     def early(self, ms, cancelled):
         self.run("wait", [ms], cancelled)

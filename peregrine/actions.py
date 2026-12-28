@@ -34,6 +34,8 @@ def parse(line):
     """'click 10 20' -> ('click', [10, 20]). Raises ValueError on anything else."""
     verb, _, rest = line.strip().partition(" ")
     rest = rest.strip()
+    if verb == "paint":
+        return verb, [rest]
     if verb in TEXT:
         try:
             value = json.loads(rest, strict=False)
@@ -345,14 +347,38 @@ def quoted(text):
     return None
 
 
+# Only navigation can be chained. Reusable sequences expand to the same
+# platform-specific shortcuts as their one-step counterparts.
+SEQUENCES = {"zoom in two levels": "zoom in twice", "zoom out two levels": "zoom out twice",
+             "go up a page": "page up", "go down a page": "page down",
+             "switch tabs": "next tab", "go back one tab": "previous tab"}
+NAVIGATION = re.compile(r"(zoom in|zoom out|page down|page up|next tab|previous tab|scroll up|scroll down)"
+                        r"(?: (twice|three times|four times|five times))?")
+
+
+def navigation(text, shortcuts):
+    parts = re.split(r" (?:and then|then|and) ", text)
+    if len(parts) > 5:
+        return
+    sequence = []
+    for part in parts:
+        step = NAVIGATION.fullmatch(SEQUENCES.get(part, part))
+        if not step:
+            return
+        count = [None, "twice", "three times", "four times", "five times"].index(step[2]) + 1
+        sequence.extend(instant(step[1], lambda _: False, shortcuts) * count)
+    return sequence if len(sequence) <= 10 else None
+
+
 def instant(text, find_app, shortcuts=None):
     """Command lines for a request simple enough to skip the model, else None. shortcuts: the backend's keys for
     what a shortcut does (contract.MEANINGS); without them the keys are "?", for when only a yes or no is wanted."""
     t = re.sub(r"^(please|hey peregrine|peregrine|ok|okay) ", "", plain(text))
     # Only repeated navigation, never a free-form sequence with side effects.
-    repeat = re.fullmatch(r"(zoom in|zoom out|page down|page up) (twice|three times)", t)
-    if repeat:
-        return instant(repeat[1], find_app, shortcuts) * (2 if repeat[2] == "twice" else 3)
+    if t in SEQUENCES or " then " in t or " and " in t or t.endswith((" twice", " times")):
+        steps = navigation(t, shortcuts)
+        if steps:
+            return steps
     for pattern, make in INSTANT:
         m = re.fullmatch(pattern, t)
         if m:

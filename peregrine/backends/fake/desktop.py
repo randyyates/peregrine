@@ -91,6 +91,9 @@ class Desktop:
     def matches(self, seen, what="all"):
         return what not in self.changed
 
+    def stroke_safe(self, seen, stroke, drawn):
+        return self.matches(seen, "window") and all(self.matches(seen, p) for p in zip(stroke[::2], stroke[1::2]))
+
     def early(self, ms, cancelled):
         self.run("wait", [ms], cancelled)
         return self.ahead.pop(0) if self.ahead else False

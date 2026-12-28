@@ -487,6 +487,12 @@ class Desktop:
             what = vx + what[0] * vw / fw, vy + what[1] * vh / fh
         return self.still.matches(seen, what)
 
+    def stroke_safe(self, seen, stroke, drawn):
+        (x, y, w, h), (fw, fh) = self.rect, self.frame_size
+        def points(row):
+            return [(x + a*w/fw, y + b*h/fh) for a, b in zip(row[::2], row[1::2])]
+        return self.still.stroke_safe(seen, points(stroke), map(points, drawn))
+
     def early(self, ms, cancelled):
         return self.still.early(min(ms, 3000) / 1000, cancelled)
 
