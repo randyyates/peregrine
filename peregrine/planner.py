@@ -2,7 +2,9 @@
 
   claude:sonnet                the signed-in claude command (subscription), kept warm
   anthropic:claude-sonnet-5-5  the Claude API
-  openai:ID  gemini:ID  ...    every vendor in VENDORS, over one open connection
+  chatgpt:gpt-6.3-astra        the user's ChatGPT plan, once signed in: see chatgpt.py
+  openai:ID                    OpenAI, with an API key
+  gemini:ID  xai:ID  ...       every vendor in VENDORS, over one open connection
 """
 import base64, http.client, json, os, re, socket, subprocess, tempfile, threading, time
 from urllib.parse import urlsplit
@@ -118,6 +120,7 @@ GRID = "Coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is to
 # vendor: (base URL, environment variable with the key)
 VENDORS = {
     "anthropic": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+    "chatgpt": ("https://api.openai.com/v1", None),         # the user's ChatGPT plan: see chatgpt.py
     "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
     "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
@@ -326,9 +329,10 @@ def available(vendors=None, claude=claude_models):
     "model" (the model an alias means). The subscription's first, then each vendor that has a key or runs here. A
     vendor that cannot be reached is left out. Returns (models, problems)."""
     from concurrent.futures import ThreadPoolExecutor
+    from . import chatgpt
     from .keys import get_key
-    asked = ["claude"] + [v for v, (url, env) in VENDORS.items()
-                          if (vendors is None or v in vendors) and v != "custom" and (not env or get_key(v, env))]
+    asked = ["claude"] + [v for v, (url, env) in VENDORS.items() if (vendors is None or v in vendors) and v != "custom" and
+                          (chatgpt.account() if v == "chatgpt" else not env or get_key(v, env))]
     if vendors is None and os.environ.get("PEREGRINE_CUSTOM_URL"):
         asked.append("custom")
 
@@ -336,7 +340,10 @@ def available(vendors=None, claude=claude_models):
         if vendor == "claude":
             return [{"spec": f"claude:{m['value']}", "name": m.get("displayName") or m["value"],
                      "model": m.get("resolvedModel") or m["value"]} for m in claude()]
-        return [{"spec": f"{vendor}:{m}", "name": f"{vendor}:{m}", "model": m} for m in list_models(vendor, timeout=5)]
+        if vendor == "chatgpt":
+            return [{"spec": f"chatgpt:{m}", "name": f"{name} (ChatGPT plan)", "model": m} for m, name in plan_models(timeout=10)]
+        names = {"openai:gpt-6.3-astra": "GPT-6.3 Astra (API key)"}
+        return [{"spec": f"{vendor}:{m}", "name": names.get(f"{vendor}:{m}", f"{vendor}:{m}"), "model": m} for m in list_models(vendor, timeout=5)]
     models, problems = [], []
     with ThreadPoolExecutor(len(asked)) as pool:
         for vendor, job in [(v, pool.submit(one, v)) for v in asked]:
@@ -424,6 +431,7 @@ class HTTP(Planner):
     only ever grows, so the vendor's prompt cache can reuse it."""
     recycle = 8             # these screenshots are uploaded again on every turn
     conn = None
+    given_up = staticmethod(lambda: False)  # the request was dropped: do not send it again
 
     def __init__(self, model, url, key, prompt=None, effort="low"):
         self.url, self.key = urlsplit(url), key
@@ -456,18 +464,23 @@ class HTTP(Planner):
                 break
             except (http.client.HTTPException, ConnectionError):
                 self._shut()            # an idle connection the server had closed
-                if attempt:
+                if attempt or self.given_up():
                     raise
         if r.status != 200:
-            text = r.read().decode("utf-8", "replace")
-            try:
-                err = json.loads(text)
-                err = err[0] if isinstance(err, list) else err
-                text = err["error"]["message"] if isinstance(err["error"], dict) else str(err["error"])
-            except (ValueError, KeyError, TypeError, IndexError):
-                pass
-            raise APIError(r.status, text[:300])
+            raise self._refusal(r)
         return r
+
+    @staticmethod
+    def _refusal(r):
+        text, code = r.read().decode("utf-8", "replace"), ""
+        try:
+            err = json.loads(text)
+            err = err[0] if isinstance(err, list) else err
+            err = err.get("error") or err["detail"]
+            text, code = (str(err["message"]), err.get("code") or "") if isinstance(err, dict) else (str(err), "")
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+            pass
+        return APIError(r.status, text[:300], code)
 
     def _events(self, r, ended):
         """The JSON events of a stream. A turn that has ended hangs up at once."""
@@ -484,9 +497,9 @@ class HTTP(Planner):
 
 
 class APIError(RuntimeError):
-    def __init__(self, status, text):
+    def __init__(self, status, text, code=""):
         super().__init__(f"HTTP {status}: {text}")
-        self.status = status
+        self.status, self.code = status, code
 
 
 class Anthropic(HTTP):
@@ -574,6 +587,109 @@ class OpenAICompatible(HTTP):
         self.messages.append({"role": "assistant", "content": reply or "(stopped)"})
 
 
+class OpenAI(HTTP):
+    """OpenAI's Responses endpoint, with an API key or with the user's ChatGPT plan. OpenAI keeps nothing of it: the conversation is sent
+    again each turn, and its unchanged beginning comes from the prompt cache. So the instructions come first in it, where they are cached too."""
+    recycle = 12
+    PLAN = {"subscription_sharing_usage_limit_exceeded": "Your ChatGPT plan has reached its usage limit. See chatgpt.com/settings/usage, or choose "
+                                                         "Claude on my settings page",
+            "subscription_sharing_user_not_eligible": "Your ChatGPT plan does not allow this. Choose another model on my settings page",
+            "subscription_sharing_usage_unavailable": "OpenAI cannot check your ChatGPT plan at the moment. Try again shortly",
+            "credit_balance_exhausted": "The credit of your OpenAI API key is used up. Add some at platform.openai.com, or choose another model",
+            "insufficient_quota": "The credit of your OpenAI API key is used up. Add some at platform.openai.com, or choose another model"}
+    cached = 0                              # tokens of the last request that came from the cache
+
+    def __init__(self, model, url, key, prompt=None, effort="low"):
+        """key: the API key, or a function that gives a token, as chatgpt.token does."""
+        self.sent = None                    # the token that went with the last request
+        super().__init__(model, url, key, prompt, effort)
+
+    def _headers(self):
+        self.sent = self.key() if callable(self.key) else self.key
+        return {"Authorization": f"Bearer {self.sent}"} if self.sent else {}
+
+    def _open(self):
+        self.messages = [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": self.prompt}]}]
+        self._connect()
+
+    def _failed(self, code, text):
+        return RuntimeError(self.PLAN.get(code) or f"OpenAI: {text or code or 'the request failed'}"[:300])
+
+    def _begin(self):
+        """Send the conversation. Returns the answer, still to be read."""
+        body = {"model": self.model, "input": self.messages, "stream": True, "store": False}
+        renewed = False
+        while True:
+            if self.effort:
+                body["reasoning"] = {"effort": self.effort}
+            else:
+                body.pop("reasoning", None)
+            try:
+                return self._post("/responses", body)
+            except APIError as e:
+                if e.status == 401 and callable(self.key) and not renewed:
+                    renewed = True
+                    self.key(self.sent)     # a new token, or word that the user must sign in again
+                elif self.effort and e.status in (400, 422) and "reasoning" in str(e).lower():
+                    self.effort = "high" if self.effort in ("xhigh", "max") else None      # not every model has these levels, or any
+                else:
+                    raise self._failed(e.code, str(e)) from None
+
+    def _hang_up(self, over, ended):
+        """End the request as soon as it is dropped, also while OpenAI is still thinking: the next one must not wait for it."""
+        while not over.wait(0.02):
+            if ended():
+                sock = getattr(self.conn, "sock", None)
+                if sock:
+                    try:
+                        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+    def _send(self, text, jpeg, ended):
+        def picture(data):
+            return {"type": "input_image", "image_url": "data:image/jpeg;base64," + data, "detail": "original" if self.model.startswith("gpt-6") else "high"}
+        content = [{"type": "input_text", "text": c["text"]} if c["type"] == "text" else c for c in parts(text, jpeg, picture)]
+        self.messages.append({"type": "message", "role": "user", "content": content})
+        said, items, complete, over, self.given_up = "", [], False, threading.Event(), ended
+        threading.Thread(target=self._hang_up, args=(over, ended), daemon=True).start()
+        try:
+            for ev in self._events(self._begin(), ended):
+                kind = ev.get("type")
+                if kind == "response.output_text.delta":
+                    said += ev["delta"]
+                    yield ev["delta"]
+                elif kind == "response.output_item.done":
+                    items.append(ev["item"])
+                elif kind in ("response.completed", "response.incomplete"):
+                    complete = True
+                    usage = ev["response"].get("usage") or {}
+                    self._usage(usage)
+                    self.cached = (usage.get("input_tokens_details") or {}).get("cached_tokens") or 0
+                    why = (ev["response"].get("incomplete_details") or {}).get("reason")
+                    if kind == "response.incomplete" and not said:
+                        raise self._failed("", f"no answer ({why})")
+                elif kind == "response.failed" or kind == "error":
+                    err = (ev["response"] if kind == "response.failed" else ev).get("error") or ev
+                    raise self._failed(err.get("code"), err.get("message"))
+                elif kind == "response.refusal.done":
+                    raise self._failed("", "the model declined this request")
+            if not complete and not ended():
+                raise RuntimeError("OpenAI's answer broke off")
+        except Exception:
+            if not ended():
+                raise
+            self._shut()                    # hung up on purpose
+        finally:
+            over.set()
+        if complete:                        # with what it thought, which only OpenAI can read
+            self.messages += [i for i in items if i.get("type") == "message" or i.get("type") == "reasoning" and i.get("encrypted_content")]
+            return
+        if self.dropped():                  # the picture of a request that came to nothing need not be paid for again; its words may matter
+            content[:] = [c for c in content if c["type"] == "input_text"]
+        self.messages.append({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": said or "(stopped)"}]})
+
+
 def split(spec):
     vendor, _, model = spec.partition(":")
     if not model or vendor not in ("claude", *VENDORS):
@@ -583,6 +699,11 @@ def split(spec):
 
 def endpoint(vendor):
     from .keys import get_key
+    if vendor == "chatgpt":
+        from . import chatgpt
+        if not chatgpt.account():
+            raise ValueError(chatgpt.AGAIN)
+        return chatgpt.API, chatgpt.token
     url, env = VENDORS[vendor]
     url = url or os.environ.get("PEREGRINE_CUSTOM_URL")
     if not url:
@@ -601,7 +722,8 @@ def make(spec, prompt=None, effort="low"):
         p = ClaudeCLI(model, prompt, effort)
     else:
         url, key = endpoint(vendor)
-        p = Anthropic(model, url, key, prompt, effort) if vendor == "anthropic" else OpenAICompatible(model, url, key, vendor, prompt, effort)
+        kind = {"anthropic": Anthropic, "openai": OpenAI, "chatgpt": OpenAI}.get(vendor)
+        p = kind(model, url, key, prompt, effort) if kind else OpenAICompatible(model, url, key, vendor, prompt, effort)
     p.limits = sight.limits(f"{vendor}:{model}")       # the largest picture it takes as it is
     return p
 
@@ -622,16 +744,29 @@ def list_models(vendor, timeout=60):
         return [m["value"] for m in claude_models()]
     if vendor not in VENDORS:
         raise ValueError(f"Vendors: claude, {', '.join(VENDORS)}")
+    if vendor == "chatgpt":
+        return [m for m, _ in plan_models(timeout)]
+    found = _get(vendor, "/models" + ("?limit=1000" if vendor == "anthropic" else ""), timeout)
+    return sorted(m["id"].removeprefix("models/") for m in found["data"])
+
+
+def plan_models(timeout=60):
+    """[(model, its name)] that the user's ChatGPT plan offers, in OpenAI's order."""
+    return [(m["slug"], m.get("display_name") or m["slug"]) for m in _get("chatgpt", "/models", timeout)["models"] if m.get("visibility") == "list"]
+
+
+def _get(vendor, path, timeout):
     url, key = endpoint(vendor)
-    probe = (Anthropic if vendor == "anthropic" else OpenAICompatible).__new__(
-        Anthropic if vendor == "anthropic" else OpenAICompatible)
+    kind = {"anthropic": Anthropic, "openai": OpenAI, "chatgpt": OpenAI}.get(vendor, OpenAICompatible)
+    probe = kind.__new__(kind)
     probe.url, probe.key = urlsplit(url), key
     probe._connect()
-    probe.conn.sock.settimeout(timeout)
-    probe.conn.request("GET", probe.url.path + "/models" + ("?limit=1000" if vendor == "anthropic" else ""),
-                       headers=probe._headers())
-    r = probe.conn.getresponse()
-    data = r.read()
-    if r.status != 200:
-        raise APIError(r.status, data.decode("utf-8", "replace")[:300])
-    return sorted(m["id"].removeprefix("models/") for m in json.loads(data)["data"])
+    try:
+        probe.conn.sock.settimeout(timeout)
+        probe.conn.request("GET", probe.url.path + path, headers=probe._headers())
+        r = probe.conn.getresponse()
+        if r.status != 200:
+            raise probe._refusal(r)
+        return json.loads(r.read())
+    finally:
+        probe._shut()

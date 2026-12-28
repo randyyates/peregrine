@@ -10,7 +10,8 @@
   peregrine --version
 
 Models are named vendor:model, for example claude:sonnet (your Claude
-subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
+subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
+  peregrine --sign-in                 sign in with ChatGPT in your browser, to use that plan (--sign-out ends it)
   peregrine --models openai           list what a vendor offers
   peregrine --set-key openai          save its API key in [[keyring]]
   peregrine --use openai:ID           switch, now and from now on
@@ -29,7 +30,7 @@ Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and 
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
 import argparse, getpass, json, os, queue, re, signal, subprocess, sys, threading, time, traceback
-from . import actions, backends, keys, local, logs, paths, planner, prepare, schedule, whose
+from . import actions, backends, chatgpt, keys, local, logs, paths, planner, prepare, schedule, whose
 from .backends import contract
 from .history import SHOWN, Apps, History, KeyFacts, Personality, Phrases
 from .lessons import Lessons
@@ -216,6 +217,8 @@ def main():
     ap.add_argument("--set", metavar="NAME=VALUE")
     ap.add_argument("--models", metavar="VENDOR")
     ap.add_argument("--set-key", metavar="VENDOR")
+    ap.add_argument("--sign-in", action="store_true")
+    ap.add_argument("--sign-out", action="store_true")
     a = ap.parse_args()
     if a.setup:
         try:
@@ -231,6 +234,13 @@ def main():
     try:
         if a.models:
             return print("\n".join(planner.list_models(a.models)))
+        if a.sign_in:
+            print("Sign in with ChatGPT in your browser. Peregrine then uses your plan when you pick one of its models: for what you ask, and in the "
+                  "background for your scheduled tasks and its own notes.")
+            return print(f"Signed in: {chatgpt.sign_in()}. Pick a model in Settings, or with peregrine --use chatgpt:gpt-6.3-astra")
+        if a.sign_out:
+            done = chatgpt.sign_out()
+            return print("Signed out" if done else "Signed out here. OpenAI could not be told: you can end the access in ChatGPT's settings")
         if a.set_key:
             if not (planner.VENDORS.get(a.set_key) or (0, 0))[1]:
                 sys.exit(f"{a.set_key} does not use a key")
@@ -378,6 +388,7 @@ def serve(a):
         schedules = QtCore.Signal(list)
         tasks = QtCore.Signal(list, str)    # the rows of the task list, and why it waits: see Tasks
         setting = QtCore.Signal(str, object)
+        accounts = QtCore.Signal(object)    # how things stand with OpenAI: see accounts()
         lesson = QtCore.Signal(str, bool)   # what to read aloud, and whether it goes on: see whose.Lesson
         cleared = QtCore.Signal()
         draw = QtCore.Signal(object)        # a mark on the screen, or "clear": see Overlay
@@ -691,7 +702,26 @@ def serve(a):
     def use(spec):
         if change_model(spec, conf["effort"]):
             conf.update(keys.save(model=spec))
+            bridge.setting.emit("model", spec)
             show("idle", f"Using {spec}")
+
+    def accounts(what="", value=""):
+        """Sign in with ChatGPT or out, or save an OpenAI API key, and tell the window how things stand."""
+        new = ""
+        try:
+            if what == "in":
+                bridge.accounts.emit({"busy": True})
+                new = chatgpt.sign_in(stop=lambda: st.get("quit"))
+            elif what == "out" and not chatgpt.sign_out():
+                show("error", "Signed out here. OpenAI could not be told: you can end the access in ChatGPT's settings")
+            elif what == "key":
+                keys.set_key("openai", value)
+        except Exception as e:
+            show("error", str(e))
+        try:
+            bridge.accounts.emit({"plan": chatgpt.account(), "key": bool(keys.get_key("openai", "OPENAI_API_KEY")), "new": bool(new), "changed": bool(what)})
+        except Exception as e:              # no keyring
+            bridge.accounts.emit({"problem": str(e)})
 
     def toggle():
         if voice.speaking:
@@ -1181,7 +1211,7 @@ def serve(a):
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
     window = Window(COLORS, run(typed), in_turn(ears), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
-                    run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks))
+                    run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks), accounts=run(accounts))
     window.restore(earlier)
     tray = Tray(window, in_turn(ears), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):
@@ -1198,6 +1228,8 @@ def serve(a):
     bridge.setting.connect(window.set_option)
     bridge.setting.connect(tray.set_option)
     bridge.lesson.connect(window.lesson)
+    bridge.accounts.connect(window.account)
+    run(accounts)()
     if st.get("problem"):
         show("error", st["problem"])
     tasks.check(watcher.list)

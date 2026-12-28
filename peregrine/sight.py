@@ -4,6 +4,7 @@ import math, re
 
 STANDARD = (1568, 1568)                     # longest side, and visual tokens (28 x 28 pixels each), older Claude models take
 OTHER = (1536, None)                        # what Peregrine always sent other models
+ASTRA = (1600, None)                        # GPT-6: a size at which OpenAI says it clicks well. For small text there is view
 HIGH = (2576, 4784)                         # the same for Claude 4.7 and later
 CLIP_EDGE = 768                             # longest side of a recording's pictures
 FPS, MOST = 10, 30                          # a recording's pictures a second, and at most this many in all
@@ -14,7 +15,7 @@ def limits(model):
     """(longest side, visual tokens or None) of the pictures the model takes, from its name in Peregrine's settings."""
     vendor, _, name = (model or "").partition(":")
     if vendor not in ("claude", "anthropic"):
-        return OTHER
+        return ASTRA if vendor in ("openai", "chatgpt") and name.startswith("gpt-6") else OTHER
     m = re.search(r"(\d+)(?:[-.](\d{1,2})(?!\d))?", name)
     if not m:
         return HIGH                         # an alias such as "sonnet" is the newest of its kind

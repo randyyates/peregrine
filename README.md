@@ -192,13 +192,20 @@ The settings page lists every model your accounts can use, fetched each time the
 Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM Studio when they run.
 
 - `claude:opus` (the default: the newest Opus), `claude:sonnet`, `claude:fable`, `claude:haiku`, or a version such as `claude:claude-opus-5-5`: your Claude subscription, through the `claude` command
+- `chatgpt:gpt-6.3-astra` and the other models of your ChatGPT plan: press **Continue with ChatGPT** on the settings page, or run
+  `peregrine --sign-in`, and allow it in the browser. Requests count towards your plan's limits, which
+  [ChatGPT's settings](https://chatgpt.com/settings/usage) show. Peregrine never sees your password; the tokens stay in the desktop keyring (on a
+  Mac in a file that only you can read). "Sign out of ChatGPT", or `peregrine --sign-out`, ends it. What you say and pictures of your screen then go
+  to OpenAI, whose rules on training apply to your plan
+- `openai:gpt-6.3-astra`: the same through an API key, billed by use. Enter it on the settings page or with `peregrine --set-key openai`
 - `anthropic:`, `openai:`, `gemini:`, `openrouter:`, `xai:`, `groq:`, `mistral:`, `deepseek:`: an API key, saved in the desktop
   keyring with `peregrine --set-key VENDOR` or read from the vendor's usual environment variable
 - `ollama:`, `lmstudio:`: models on this computer
 - `custom:`: an OpenAI-compatible server at the address in `PEREGRINE_CUSTOM_URL`
 
 `peregrine --models VENDOR` lists what a vendor offers. Daily use so far has been with the `claude` command; the API vendors are
-tested mainly against a stand-in server.
+tested mainly against a stand-in server. Speech recognition, Peregrine's voice and talking over it stay on this computer, whichever model you pick.
+Work handed to Claude Code still needs the `claude` command.
 
 ## Rules
 Your rules are kept in `Rules.md` in [the vault](#the-vault), one a line, until you change or drop them; you may edit the note as well.

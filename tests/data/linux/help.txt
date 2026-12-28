@@ -10,7 +10,8 @@ Peregrine: talk, and it uses the computer.
   peregrine --version
 
 Models are named vendor:model, for example claude:sonnet (your Claude
-subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
+subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
+  peregrine --sign-in                 sign in with ChatGPT in your browser, to use that plan (--sign-out ends it)
   peregrine --models openai           list what a vendor offers
   peregrine --set-key openai          save its API key in the desktop keyring
   peregrine --use openai:ID           switch, now and from now on

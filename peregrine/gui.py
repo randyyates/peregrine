@@ -1,7 +1,7 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
 import bisect, math, os, threading, time
 from PySide6 import QtCore, QtGui, QtWidgets
-from . import actions, backends, keys, paths, whose
+from . import actions, backends, chatgpt, keys, paths, whose
 from .board import curve, samples, scale_for
 from .monitors import spoken
 from .voice import VOICES
@@ -980,6 +980,11 @@ class Models(QtWidgets.QComboBox):
         i = self.findText(text)
         return self.itemData(i) if i >= 0 and self.itemData(i) else text.strip()
 
+    def choose(self, spec):
+        """Show the model in use, chosen here or elsewhere."""
+        i = self.findData(spec)
+        self.setCurrentIndex(i) if i >= 0 else self.setCurrentText(spec)
+
     def refresh(self):
         if self.busy:
             return
@@ -1131,9 +1136,10 @@ MODES = {"listening": "listen", "resting": "pause", "stopped": "off", "off": Non
 class Window(QtWidgets.QWidget):
     """Two pages: the conversation, and the settings behind the gear."""
     def __init__(self, colors, ask, listen, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
-                 preview=lambda voice: None, models=lambda: ([], []), tasks=lambda what, n: None):
+                 preview=lambda voice: None, models=lambda: ([], []), tasks=lambda what, n: None, accounts=lambda what, value="": None):
         super().__init__()
         self.models = models                # fetches the live model list: see Models
+        self.accounts = accounts            # "in", "out" (of ChatGPT) or "key" and an OpenAI API key; account() is told how that went
         self.stop_watching, self.unschedule = forget, unschedule
         self.colors, self.ask, self.deaf = colors, ask, None        # deaf: what the status says while it is paused or off
         self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
@@ -1235,6 +1241,13 @@ class Window(QtWidgets.QWidget):
         model.addWidget(self.model, 1)
         model.addWidget(QtWidgets.QLabel("Effort:"))
         model.addWidget(self.effort)
+        self.plan = QtWidgets.QLabel(textFormat=T.RichText, wordWrap=True, openExternalLinks=True)
+        self.sign, self.key = QtWidgets.QPushButton("Continue with ChatGPT"), QtWidgets.QPushButton("OpenAI API key…")
+        self.key.setToolTip("Another way to use OpenAI's models: a key from platform.openai.com, billed by use. It is kept in the system's keyring")
+        self.sign.clicked.connect(lambda: self.accounts("out" if self.signed else "in"))
+        self.key.clicked.connect(self._ask_key)
+        self.signed, self.using = "", conf["model"]
+        self.account({})
         self.where = QtWidgets.QComboBox(accessibleName="Where Peregrine works")
         self.where.setToolTip("On a desktop of its own Peregrine has its own mouse and keyboard, full screen on the monitor you pick, while "
                               "you go on with yours on the other. For a password there, move your mouse onto that monitor and type it in")
@@ -1268,7 +1281,7 @@ class Window(QtWidgets.QWidget):
                           "What it heard in the last ten minutes goes to the model with what you then ask, and is not saved", False),
                     line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait),
                     only_me, line(self.teach, QtWidgets.QLabel("Match:"), self.match), self.sentence]),
-                ("Model", [model]),
+                ("Model", [model, self.plan, line(self.sign, self.key)]),
                 ("Where Peregrine works", [self.where]),
                 ("Privacy and screen", [
                     line(check("history", "Save history", "Conversations are kept on this computer. What Peregrine recalls goes to the "
@@ -1405,6 +1418,10 @@ class Window(QtWidgets.QWidget):
             self.tasks.setVisible(value)
         if name == "effort":
             self.effort.setCurrentIndex(self.effort.findData(value))
+        if name == "model":
+            self.using = value
+            self.model.choose(value)
+            self._plan()
         if name == "desktop":
             self._place(value)
         if name == "voice_name":
@@ -1413,6 +1430,42 @@ class Window(QtWidgets.QWidget):
             self.wait.blockSignals(True)    # set elsewhere: do not save it again
             self.wait.setValue(value)
             self.wait.blockSignals(False)
+
+    def account(self, now):
+        """now: "plan" (the ChatGPT account signed in, or ""), "key" (there is an OpenAI API key), "new" (just signed in), "changed", or "busy"
+        while the browser is open for the sign-in, or "problem"."""
+        self.sign.setEnabled(not now.get("busy"))
+        if now.get("busy"):
+            return self.plan.setText("Sign in and allow Peregrine to use your plan in the browser window that has opened…")
+        self.signed = now.get("plan", "")
+        self.sign.setText("Sign out of ChatGPT" if self.signed else "Continue with ChatGPT")
+        self.key.setText("OpenAI API key: saved…" if now.get("key") else "OpenAI API key…")
+        self._plan()
+        if now.get("changed"):
+            self.model.refresh()
+        if now.get("new"):
+            box = self.welcome = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Information, "You're using your ChatGPT plan", "Pick GPT-6.3 Astra or another "
+                "model of your plan in the model list. Requests to it count towards your plan's limits, which you can see in ChatGPT's settings.", parent=self)
+            box.addButton("Got it", QtWidgets.QMessageBox.AcceptRole)
+            box.setAttribute(T.WA_DeleteOnClose)
+            box.open()
+
+    def _plan(self):
+        manage = f"<a href='{chatgpt.USAGE}'>Manage usage</a>"
+        if self.signed and self.using.startswith("chatgpt:"):
+            text = f"Using ChatGPT plan ({self.signed.replace('&', '&amp;').replace('<', '&lt;')}). {manage}"
+        elif self.signed:
+            text = f"Signed in to ChatGPT ({self.signed.replace('&', '&amp;').replace('<', '&lt;')}): your plan's models are in the list. {manage}"
+        else:
+            text = ("To use OpenAI's models with your ChatGPT plan, sign in. Peregrine uses the plan for what you ask and, in the background, for your "
+                    "scheduled tasks and its own notes. What you say and pictures of your screen then go to OpenAI.")
+        self.plan.setText(text)
+
+    def _ask_key(self):
+        key, ok = QtWidgets.QInputDialog.getText(self, "OpenAI API key", "Your key from platform.openai.com. Its use is billed separately from ChatGPT. "
+                                                 "Leave it empty to remove a saved one.", QtWidgets.QLineEdit.Password)
+        if ok:
+            self.accounts("key", key.strip())
 
     def _place(self, monitor):
         if self.where.findData(monitor) < 0:        # that monitor is not connected now

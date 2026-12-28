@@ -1,6 +1,19 @@
 # Peregrine on OpenAI: GPT-6.3 Astra as a choice beside Claude
 
-An investigation, 28 December 2026. Nothing is built, and no request was sent to OpenAI: what is said of Astra comes from OpenAI's pages, what is said of Peregrine from its code and logs.
+An investigation, 28 December 2026, made before anything was built: what is said of Astra comes from OpenAI's pages, what is said of Peregrine from its code and logs.
+
+## What was built (0.20.0)
+
+- **Both ways in:** "Continue with ChatGPT" and "OpenAI API key" on the settings page, or `peregrine --sign-in` and `peregrine --set-key openai`. The
+  models then stand in the model list beside Claude's. Claude stays the default.
+- **Code:** `peregrine/chatgpt.py` signs in and keeps the tokens, `planner.OpenAI` talks to the Responses endpoint, for both ways in.
+- **Screenshots** go at 1600 x 900 with `detail: "original"`, about 1,740 tokens: a size OpenAI names as working well for clicks, and quick to send. `view` still shows
+  small text enlarged.
+- **Talking over Peregrine** ends the request at once, also while Astra is still thinking. The screenshot of a request that came to nothing is left out afterwards, so it is
+  not paid for again.
+- **Checked:** OpenAI's sign-in page accepts Peregrine's address, and its API answers. The rest was tested against a stand-in for OpenAI.
+- **Not checked:** a real sign-in, a real answer from Astra, its speed and its aim. That needs the user's account.
+- **Left out:** audio input, Fast mode and the WebSocket. The WebSocket's address is not on the pages read.
 
 ## In short
 
@@ -31,7 +44,7 @@ Peregrine calls its model in `peregrine/planner.py`. Every model gets the instru
 
 | Part | Now | For Astra |
 |---|---|---|
-| Endpoint | Chat Completions | Responses, which has the audio, the sign-in route and the better cache controls |
+| Endpoint | Chat Completions (before 0.20.0) | Responses, which has the audio, the sign-in route and the better cache controls |
 | Screenshots | At most 1536 pixels wide for models other than Claude | Full size with `detail: "original"`; 2560 x 1440 is about 4,320 tokens. 1600 x 900 is about 1,740 and is a size OpenAI names as working well |
 | Click places | Pixels of the picture that was sent | The same. How well Astra aims when it writes plain lines instead of using OpenAI's computer tool is not documented and must be measured |
 | Command lines | Read from the text stream | The same, from `response.output_text.delta` |
