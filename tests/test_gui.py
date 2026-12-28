@@ -307,6 +307,25 @@ class ModelListTest(unittest.TestCase):
         w.model.hidePopup()
         self.assertEqual(len(asked), 2)
 
+    def test_the_open_list_stays_open_when_the_models_arrive(self):
+        for now in (LIVE, LIVE + [{"spec": "ollama:new", "name": "ollama:new"}]):        # the same ones, and one more
+            offered = [LIVE]
+            w, used, asked = self.make("claude:sonnet", lambda: (offered[0], []))
+            spin(lambda: w.model.count() == len(LIVE))
+            w.show()
+            w.pages.setCurrentIndex(1)
+            offered[0] = now
+            with mock.patch.object(w.model, "hidePopup", wraps=w.model.hidePopup) as hidden:   # macOS fades a list out once it is told to hide
+                w.model.showPopup()
+                spin(lambda: len(asked) == 2 and not w.model.busy)
+                app.processEvents()
+                hidden.assert_not_called()
+            self.assertTrue(w.model.view().isVisible())
+            self.assertEqual(w.model.count(), len(now))
+            self.assertEqual(w.model.itemData(w.model.currentIndex()), "claude:sonnet")
+            w.model.hidePopup()
+            w.hide()
+
     def test_a_list_that_cannot_be_fetched_keeps_the_model(self):
         w, used, asked = self.make("claude:opus", lambda: ([], ["claude: not signed in"]))
         spin(lambda: not w.model.busy)
