@@ -236,6 +236,29 @@ class EarlyTest(Timed):
 
 
 class MatchTest(unittest.TestCase):
+    def test_only_an_identical_frame_can_share_a_short_wait_baseline(self):
+        s = Screen()
+        mark = lambda: s.watcher.mark(pointer=True)
+        mark()
+        mark()
+        self.assertEqual(s.asked, 1)
+        s.frame = Frame([PAGE])
+        mark()
+        self.assertEqual(s.asked, 2)
+        s.sleep(0.05)
+        mark()
+        self.assertEqual(s.asked, 3)
+        s.watcher.mark()
+        self.assertEqual(s.asked, 4)
+
+    def test_an_unchanged_target_needs_no_window_query(self):
+        s = Screen()
+        seen = s.watcher.seen(), s.look()
+        s.frame = Frame([(200, 200, 60, 30, 90)])
+        self.assertTrue(s.watcher.matches(seen, (60, 60)))
+        self.assertEqual(s.asked, 1)
+        self.assertFalse(s.watcher.matches(seen, (210, 210)))
+
     def test_around_a_place(self):
         s = Screen()
         seen = s.watcher.seen(), s.look()

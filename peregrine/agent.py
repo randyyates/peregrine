@@ -803,12 +803,17 @@ class Agent:
                         state["wait"] = args
                     else:
                         state["acted"] = state["acted"] or verb != "move"
+                        began = time.monotonic()
                         self.desktop.run(*self._given(verb, args), cancelled)
+                        if verb in ("click", "drag", "move"):
+                            print(f"pointer {verb}: {(time.monotonic() - began)*1000:.1f} ms", flush=True)
                         job.granted = None if line == job.granted else job.granted
                     state["did"] += 1
                     job.briefed = job.briefed or verb == "brief"
                 except ValueError as e:
                     state["errors"].append(str(e))
+                    if line.split(" ", 1)[0] in ("click", "drag", "move"):
+                        print(f"pointer rejected: {e}", flush=True)
                     state["failed_line"] = line
                     job.did.append("(that was not done)")
                     return False
@@ -1115,14 +1120,15 @@ class Agent:
         """Raises ValueError if the screen no longer matches the screenshot where this command acts: around the place that it clicks, and for
         keys in the window in use, unless Peregrine itself has changed that since. moving: that window never rests, which has held up a
         command already: then it only has to be the same one."""
-        places = {"click": [args[:2]], "drag": [args[:2], args[2:4]]}.get(verb, [])
+        places = list(zip(args[::2], args[1::2])) if verb == "drag" else [tuple(args[:2])] if verb == "click" else []
         if places and state["blind"]:
             raise ValueError("you have no screenshot, so you cannot know what is there")
         if state["blind"]:
             return
-        if not all(self.desktop.matches(self.seen, tuple(p)) for p in places):
-            raise ValueError(f"{verb} was not done, because the screen has changed there since your screenshot. Go by the new one. If that place "
-                             "never stays as it is, use keys, or tell the user")
+        for point in places:
+            if not self.desktop.matches(self.seen, point):
+                raise ValueError(f"{verb} was not done, because the screen has changed there since your screenshot. "
+                                 f"Check {point} in the new screenshot. If that place never stays as it is, use keys, or tell the user")
         if verb in ("type", "brief", "press", "scroll") and not state["acted"] and not self.desktop.matches(self.seen, "window" if moving else "most"):
             state["moved"] = True
             raise ValueError(f"{verb} was not done, because the window in use has changed since your screenshot. Go by the new one")

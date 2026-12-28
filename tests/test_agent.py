@@ -181,6 +181,15 @@ class AheadTest(unittest.TestCase):
         d, p = self.ran(((30, 40),), ["drag 10 20 30 40"], ["done"])
         self.assertEqual(d.ran, [])
 
+    def test_check_the_whole_stroke_before_touching_the_canvas(self):
+        stroke = "drag 10 20 30 40 50 60"
+        d, p = self.ran(((30, 40),), [stroke], ["done"])
+        self.assertEqual(d.ran, [])
+        self.assertIn("(30, 40)", p.asked[1])
+        d, p = self.ran((), [stroke, "done"])
+        self.assertEqual(d.ran, [("drag", 10, 20, 30, 40, 50, 60)])
+        self.assertEqual(len(p.asked), 1)
+
     def test_an_approval_stands_when_the_window_has_changed(self):
         d = FakeDesktop()
         d.changed = ("window",)
@@ -701,6 +710,13 @@ class StayTest(unittest.TestCase):
 
 
 class ActionsTest(unittest.TestCase):
+    def test_stroke_coordinates(self):
+        verb, args = actions.parse("drag 50 100 200 300 400 500")
+        self.assertEqual(actions.from_grid(verb, args, (2000, 500)), [100, 50, 400, 150, 800, 250])
+        for bad in ("drag 1 2 3 4 5", "drag" + " 1 2" * 25):
+            with self.assertRaises(ValueError):
+                actions.parse(bad)
+
     def test_parse(self):
         self.assertEqual(actions.parse("click 10 20 right x2"), ("click", [10, 20, "right", "x2"]))
         self.assertEqual(actions.parse('type "a \\"b\\"\\n"'), ("type", ['a "b"\n']))

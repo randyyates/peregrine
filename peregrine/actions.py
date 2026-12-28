@@ -6,7 +6,7 @@ except ImportError:                         # the speech workers load this file 
     from backends import contract
 
 TEXT = ("type", "brief", "open", "say", "confirm")
-COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 4), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
+COUNTS = {"click": (2, 4), "move": (2, 2), "drag": (4, 48), "scroll": (3, 3), "press": (1, 1), "wait": (1, 1),
           "done": (0, 0), "ignore": (0, 0), "lookouts": (0, 0), "schedules": (0, 0), "pause": (0, 0), "hush": (0, 0), "continue": (0, 0),
           "afresh": (0, 0), "next": (0, 0)}
 # Marks Peregrine draws on the screen to point things out. Each kind: what its numbers are (x and y count across and down
@@ -146,7 +146,7 @@ def parse(line):
     low, high = COUNTS[verb]
     if verb in ("done", "ignore"):
         return verb, []
-    if not low <= len(args) <= high:
+    if not low <= len(args) <= high or (verb == "drag" and len(args) % 2):
         raise ValueError(f"wrong arguments: {line}")
     if verb == "press":
         chord(args[0])
@@ -219,7 +219,7 @@ def from_grid(verb, args, size):
         return args[:2] + [round(a * size[i % 2] / 1000) for i, a in enumerate(args[2:])]
     if verb == "view" and len(args) == 4:
         return [round(a * size[i % 2] / 1000) for i, a in enumerate(args)]
-    pairs = {"click": 2, "move": 2, "scroll": 2, "drag": 4}.get(verb, 0)
+    pairs = {"click": 2, "move": 2, "scroll": 2, "drag": len(args)}.get(verb, 0)
     return [round(a * size[i % 2] / 1000) for i, a in enumerate(args[:pairs])] + args[pairs:]
 
 
