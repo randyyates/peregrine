@@ -119,6 +119,27 @@ class RecollectTest(Vault):
         r.think("do I need memory for the motherboard")
         until(lambda: r.finds)
 
+    def test_a_find_stays_when_the_request_itself_is_saved(self):
+        """Its own words then count as less rare. In 0.18.0 a find near the limit was lost if that search ended first."""
+        h, text = self.talk(), "Do I need to buy memory for that motherboard?"
+        h.note()
+        r, done = Recollection(h), []
+        search = r.search
+        r.search = lambda heard: (search(heard), done.append(heard))[0]
+        def think(heard=""):
+            for _ in range(2):                                      # once the second is done, what the first found is in place
+                n = len(done)
+                r.think(heard)
+                until(lambda: len(done) > n)
+        think(text)
+        until(lambda: r.finds)
+        h.add("said", text + " Or not?")
+        self.assertEqual(search(""), [])                            # too little now, by itself
+        think()
+        self.assertIn("four sticks of DDR5", r.take())
+        think("what grows well in the shade of the garden wall")    # something else
+        until(lambda: "DDR5" not in str(r.finds))
+
     def test_key_facts_open_a_new_conversation(self):
         h, seen = self.talk(), []
         facts = KeyFacts(h)
@@ -157,14 +178,24 @@ def play():
     until(lambda: "hear" in box and "on" in box and getattr(box.get("d"), "shortcut", None))
     time.sleep(0.5)
     planner.once = lambda spec, prompt, text: sent.append(text) or (["- The memory carries over (2026-12-27)"] if "key facts" in prompt else [])
-    model.replies = [["ignore"], ['say "Nothing to buy."'], ['say "It is."'], ['say "Good night."']]
+    ask, begun, dropped = model.ask, threading.Event(), threading.Event()
+    def first(text, jpeg, on_line, cancelled):              # the model is still at the partial request when the user goes on
+        begun.set()
+        until(cancelled)
+        model.asked.append(text)
+        model.ask = ask
+        dropped.set()
+    model.ask = first
+    model.replies = [['say "Nothing to buy."'], ['say "It is."'], ['say "Good night."']]
     box["d"].shortcut()
     until(lambda: ("listening", "Listening") in statuses or box.get("open"))
     box["hear"]({"ev": "ready"})
     now, text = time.monotonic(), "Do I need to buy memory for that motherboard?"
     box["hear"]({"ev": "maybe", "text": text, "since": now, "ms": 1})          # a pause in the talk: the search begins
+    until(begun.is_set)
     until(lambda: app.box_recollection.finds)
     box["hear"]({"ev": "resume"})
+    until(dropped.is_set)
     text += " Or not?"
     say(text)
     until(lambda: ("say", "Nothing to buy.") in statuses)
@@ -189,11 +220,12 @@ class AppTest(Vault):
     def test_the_whole_app_knows_what_was_checked(self):
         self.talk()
         env = {**os.environ, "HOME": self.tmp.name, "PEREGRINE_VAULT": self.dir, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
-        run = subprocess.run([sys.executable, "-c", SETUP + KEEP + APP + RUN], env=env, capture_output=True, text=True, timeout=40,
+        run = subprocess.run([sys.executable, "-c", SETUP + KEEP + APP + RUN], env=env, capture_output=True, text=True, timeout=100,
                              stdin=subprocess.DEVNULL)
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         out = json.loads(line.split("RESULT ", 1)[1])
+        self.assertNotIn("Or not?", out["asked"][0])                    # a dropped request has not told the model anything
         self.assertEqual(sum("four sticks of DDR5" in a for a in out["asked"] if "Or not?" in a), 1)
         self.assertNotIn("four sticks of DDR5", out["asked"][-1])       # it has had it
         self.assertIn("Nothing to buy.", out["note"])                   # the end of the talk

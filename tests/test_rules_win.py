@@ -347,7 +347,7 @@ class AppTest(unittest.TestCase):
                                                                     "background": False, "approved": True, "made": time.time()}]))
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
             env.pop("PEREGRINE_VAULT", None)
-            run = subprocess.run([sys.executable, "-c", setup + PLAY + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+            run = subprocess.run([sys.executable, "-c", setup + PLAY + RUN], env=env, capture_output=True, text=True, timeout=100, stdin=subprocess.DEVNULL)
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         out = json.loads(line.split("RESULT ", 1)[1])

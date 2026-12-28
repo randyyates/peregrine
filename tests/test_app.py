@@ -117,7 +117,7 @@ class EarlyTest(unittest.TestCase):
         with open(os.path.join(ROOT, "peregrine", "app.py")) as f:
             made = f.read().split("desktop = desk.Desktop({")[1].split("})")[0]
         for name in ("Ask", "Toggle", "Use", "Set", "Stop", "ClearHistory", "takeover"):
-            self.assertRegex(made, f'"{name}": later\\(')
+            self.assertRegex(made, f'"{name}": (later\\(|in_turn\\(when\\(started, )')
 
 
 class StartTest(unittest.TestCase):

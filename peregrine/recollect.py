@@ -48,6 +48,7 @@ class Recollection:
         self.history, self.lock, self.wake = history, threading.Lock(), threading.Event()
         self.heard = ""                     # what the user is saying now, as far as it is known
         self.finds = []                     # the best finds for it so far: (key, text)
+        self.now = frozenset()              # the user's words that the last search was for
         self.given, self.offered = set(), []        # what this model conversation has had; what the request now going out takes along
         self.took = 0.0                     # seconds the last search took
         threading.Thread(target=self._loop, daemon=True).start()
@@ -74,9 +75,14 @@ class Recollection:
             self.wake.wait()
             self.wake.clear()
             try:
-                start = time.monotonic()
+                start, before = time.monotonic(), self.now
                 finds = self.search(self.heard)
                 with self.lock:
+                    # The same request, or more of it: what was found stays. Once it is saved, its words are less rare, and a
+                    # find that was just good enough no longer was: whether it went along hung on which search was done first.
+                    if before and before <= self.now:
+                        new = {key for key, _ in finds}
+                        finds += [f for f in self.finds if f[0] not in new]
                     self.finds, self.took = finds, time.monotonic() - start
             except Exception as e:          # the request goes without
                 print(f"nothing recollected: {e!r}", file=sys.stderr, flush=True)
@@ -109,6 +115,7 @@ class Recollection:
         recent = [m for m in history.last(RECENT[0]) if today - m[0] < RECENT[1]]
         said = heard or next((m[2] for m in reversed(recent) if m[1] == "said"), "")
         now = words(said)
+        self.now = frozenset(now)
         about = [w for w in words(" ".join(m[2] for m in recent)) if w not in now]
         if not (now or about):
             return []

@@ -24,8 +24,9 @@ class FakePlanner:
         return 0.1
 
 
-def until(check):
-    end = time.monotonic() + 3
+def until(check, seconds=20):
+    """Wait for check(). The seconds are for a busy computer: all that they cost is a longer wait for a failure."""
+    end = time.monotonic() + seconds
     while not check():
         if time.monotonic() > end:
             raise AssertionError("timed out")

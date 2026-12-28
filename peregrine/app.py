@@ -28,7 +28,7 @@ subscription), anthropic:claude-sonnet-5-5, openai:ID, gemini:ID, ollama:ID.
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
-import argparse, getpass, json, os, re, signal, subprocess, sys, threading, time
+import argparse, getpass, json, os, queue, re, signal, subprocess, sys, threading, time, traceback
 from . import actions, backends, keys, local, logs, paths, planner, prepare, schedule, whose
 from .backends import contract
 from .history import SHOWN, Apps, History, KeyFacts, Personality, Phrases
@@ -388,7 +388,7 @@ def serve(a):
                                 "brief": False, "reply": False}     # listening for an answer to a report only; about to
     conf, silence = keys.settings(), Silence()
     st["stopped"] = conf.get("stopped", False)      # switched off with a click, and only a click ends that. No setting: --set has no way to it
-    changing = threading.RLock()            # whether it listens
+    changing = threading.RLock()            # whether it listens, and what is shown of that: both together, or they could differ
     history = History(conf["history"])
     personality, facts, apps, rules = Personality(history), KeyFacts(history), Apps(history), Rules(history)
     recollection = Recollection(history)
@@ -396,6 +396,16 @@ def serve(a):
     planner.Planner.note = staticmethod(lambda: own_note(conf["desktop"], overlay.named) + personality.note() + apps.note() +
                                         lessons.note() + facts.note() + history.note() + recollection.fresh())
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
+    turns = queue.SimpleQueue()
+    in_turn = lambda f: (lambda *x: turns.put((f, x)))      # clicks and the shortcut: one after the other, so that the last one counts
+
+    def take_turns():
+        while True:
+            f, args = turns.get()
+            try:
+                f(*args)
+            except Exception:
+                traceback.print_exc()
 
     def show(state, text):
         if state == "pause":                # the model understood that it should stop listening
@@ -547,9 +557,11 @@ def serve(a):
         if name == "voice_name":
             sample()
         if name == "wake" and not st["on"] and st["speech"]:
-            hear(value or st["paused"])
-            if not st["paused"] and not st["stopped"]:
-                show("resting" if value else "off", "")
+            with changing:
+                if not st["on"]:            # still
+                    hear(value or st["paused"])
+                    if not st["paused"] and not st["stopped"]:
+                        show("resting" if value else "off", "")
         if name == "lock":
             awake()
         if name == "sleep":
@@ -722,12 +734,16 @@ def serve(a):
             hear(True)
         if aloud:
             show("say", "I'll rest, then. Just ask when you want me back.")
-        show("resting", RESTING)
+        with changing:
+            if st["paused"]:                # still
+                show("resting", RESTING)
         run(ask_back)()
 
     def ask_back():
-        if local.warm() and st["paused"]:
-            show("resting", f"{RESTING}, or ask me back in other words")
+        if local.warm():
+            with changing:
+                if st["paused"]:
+                    show("resting", f"{RESTING}, or ask me back in other words")
 
     def loud():
         """No longer silent, whatever comes instead."""
@@ -749,10 +765,15 @@ def serve(a):
             silence.start()
             voice.stop()
             voice.release()
-            st.update(on=True, paused=False, brief=False, reply=False, heard=time.monotonic())
-            hear(True)
-        bridge.setting.emit("silent", True)
-        show("silent", SILENT)
+            with changing:
+                if st["stopped"]:           # switched off meanwhile
+                    return loud()
+                st.update(on=True, paused=False, brief=False, reply=False, heard=time.monotonic())
+                hear(True)
+        with changing:
+            if silence.on:
+                bridge.setting.emit("silent", True)
+                show("silent", SILENT)
 
     def overhear(text, mine=True):
         """Silent, and something was said."""
@@ -935,13 +956,17 @@ def serve(a):
                 loud()
             st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
             hear(on or conf["wake"])
+            if on:
+                show("listening", "Listening" if st["ready"] else "Loading speech recognition…")
         voice.release()
         if not on:
             lesson.stop()
             agent.stop("")
-            show(*("stopped", STOPPED) if st["stopped"] else ("resting" if conf["wake"] else "off", why))
+            with changing:
+                if st["on"] or st["paused"]:
+                    return                  # called back meanwhile
+                show(*("stopped", STOPPED) if st["stopped"] else ("resting" if conf["wake"] else "off", why))
             return desktop.close()          # no screen sharing while asleep
-        show("listening", "Listening" if st["ready"] else "Loading speech recognition…")
         if not brief:
             run(connect)()
 
@@ -957,8 +982,9 @@ def serve(a):
             st["ready"] = True
             return
         if kind == "open":
-            if not st["open"] and st["on"]:
-                show("silent", SILENT) if silence.on else show("listening", "Listening")
+            with changing:
+                if not st["open"] and st["on"]:
+                    show("silent", SILENT) if silence.on else show("listening", "Listening")
             st["open"], gate.passed = True, False
             return bridge.ready.emit("ears")
         if kind == "died":                  # for example, another program took the GPU's memory
@@ -1085,7 +1111,7 @@ def serve(a):
         st["typed"] = True
         request(text)
 
-    desktop = desk.Desktop({"Ask": later(typed), "Toggle": later(toggle), "Use": later(use), "Set": later(setting),
+    desktop = desk.Desktop({"Ask": later(typed), "Toggle": in_turn(when(started, toggle)), "Use": later(use), "Set": later(setting),
                        "Stop": later(lambda: agent.stop("Stopped")), "Window": bridge.window.emit, "ClearHistory": later(clear_history),
                        "Quit": lambda: st.update(quit=True), "takeover": later(lambda: agent.takeover()), "notice": lambda text: show("say", text)})
     if conf["desktop"]:
@@ -1147,17 +1173,17 @@ def serve(a):
     st["speech"] = prepare.ready()
     if st["speech"]:
         speak_and_hear()
-    desk.register_shortcut(desktop, "Start or stop listening", run(toggle))
+    desk.register_shortcut(desktop, "Start or stop listening", in_turn(toggle))
 
     earlier = history.last(SHOWN)
     pill, subtitles = Pill(app, COLORS), Subtitles(app)
     bridge.subtitle.connect(subtitles.change)
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
-    window = Window(COLORS, run(typed), run(ears), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
+    window = Window(COLORS, run(typed), in_turn(ears), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
                     run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks))
     window.restore(earlier)
-    tray = Tray(window, run(ears), app.quit, COLORS, run(setting))
+    tray = Tray(window, in_turn(ears), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):
         bridge.status.connect(part.change)
     bridge.quiet.connect(window.change)
@@ -1179,6 +1205,7 @@ def serve(a):
     reporter.start()
     scheduler.start()
     run(work_through)()
+    run(take_turns)()
     fit()
     started.set()
     if not st["speech"]:
