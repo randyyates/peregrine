@@ -1,4 +1,5 @@
 """Screen frames and input through the desktop portal, windows through KWin, the peregrine command over D-Bus."""
+from functools import lru_cache
 import json, os, secrets, subprocess, tempfile, threading, time
 import gi
 gi.require_version("Gst", "1.0")
@@ -38,6 +39,12 @@ META_SPACE = 0x10000000 | 0x20
 V = GLib.Variant
 ERRORS = (GLib.Error,)
 OWN_DESKTOP = True                          # see Desktop.move_to
+
+
+@lru_cache(maxsize=2)
+def motion_prefix(session, node):
+    """The immutable part of every absolute move, scoped to the current portal stream."""
+    return V.new_object_path(session), V("a{sv}", {}), V.new_uint32(node)
 
 
 class Frame:
@@ -624,8 +631,12 @@ class Desktop:
 
     # ---- input ----
     def _notify(self, what, sig, *args):
-        self._call(PORTAL, PATH, "org.freedesktop.portal.RemoteDesktop", "Notify" + what,
-                   V(f"(oa{{sv}}{sig})", (self.session, {}, *args)))
+        if what == "PointerMotionAbsolute":
+            node, x, y = args
+            parameters = V.new_tuple(*motion_prefix(self.session, node), V.new_double(x), V.new_double(y))
+        else:
+            parameters = V(f"(oa{{sv}}{sig})", (self.session, {}, *args))
+        self._call(PORTAL, PATH, "org.freedesktop.portal.RemoteDesktop", "Notify" + what, parameters)
 
     def _move(self, x, y):
         (vx, vy, vw, vh), (fw, fh) = self.rect, self.frame_size
@@ -653,7 +664,7 @@ class Desktop:
 
     def run(self, verb, args, cancelled):
         if verb not in ("wait", "move"):
-            self.still.mark()
+            self.still.mark(pointer=verb in ("click", "drag"))
         if verb == "press":
             names = actions.chord(args[0])
             if {"ctrl", "v"} <= set(names) or {"shift", "insert"} <= set(names):
@@ -679,13 +690,26 @@ class Desktop:
                 self._button(button, True)
                 self._button(button, False)
         elif verb == "drag":
-            x1, y1, x2, y2 = args
-            self._move(x1, y1)
+            points = list(zip(args[::2], args[1::2]))
+            fw, fh = self.frame_size
+            for x, y in points:             # reject the entire stroke before pressing
+                if not (0 <= x < fw and 0 <= y < fh):
+                    raise ValueError(f"{x} {y} is outside the screenshot")
+            if cancelled():
+                return
+            self._move(*points[0])
             self._button(BUTTONS["left"], True)
             try:
-                for i in range(1, 9):       # toolkits ignore a drag that jumps
-                    self._move(x1 + (x2 - x1) * i / 8, y1 + (y2 - y1) * i / 8)
-                    time.sleep(0.012)
+                for (x, y), (end_x, end_y) in zip(points, points[1:]):
+                    dx, dy = end_x - x, end_y - y
+                    # Cross the toolkit drag threshold progressively, even for
+                    # a short stroke. Keep a little time at each corner.
+                    steps = min(12, max(4, 1 + max(abs(dx), abs(dy)) // 40))
+                    for i in range(1, steps + 1):
+                        if cancelled():
+                            return
+                        self._move(x + dx * i / steps, y + dy * i / steps)
+                        time.sleep(0.003)
             finally:
                 self._button(BUTTONS["left"], False)
 
