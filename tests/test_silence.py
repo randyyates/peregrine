@@ -106,7 +106,6 @@ class Model(FakePlanner):
     lock, once = threading.RLock(), None
     def warm(self): pass
     def close(self): pass
-    def tell(self, note): pass
 
 
 model = Model(['say "The ninth."'], ['confirm "Send it to Dana?"'], ['say "Sent."'], ['say "Typed answer."'], ['say "Aloud again."'])

@@ -1,6 +1,7 @@
 import json, os, subprocess, sys, tempfile, threading, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine.agent import Agent
+from peregrine.carry import Exchanges
 from peregrine.history import Apps, History, KeyFacts, secrets
 from peregrine.recollect import LATER, MOST, Recollection
 from tests.test_agent import FakeDesktop, FakePlanner, until
@@ -44,6 +45,11 @@ class RecollectTest(Vault):
         self.assertNotIn("balcony", " ".join(found))
         self.assertEqual(r.search("thank you")[:1], r.search("yes please")[:1])        # then the talk itself says what it is about
 
+    def test_one_rare_word_is_enough_and_a_common_one_is_not(self):
+        r = Recollection(self.talk())
+        self.assertIn("DDR5", " ".join(l for _, l in r.search("which kind of ddr is it")))       # "DDR" is in "DDR5"
+        self.assertNotIn("DDR5", " ".join(l for _, l in r.search("which kind of balcony is it")))
+
     def test_it_finds_facts_in_the_notes_on_apps(self):
         h = self.talk()
         Apps(h).learn("Seed Shop", "The balcony order there holds two hostas and a bag of compost")
@@ -75,7 +81,7 @@ class RecollectTest(Vault):
     def test_nothing_that_this_conversation_has_already(self):
         h = self.talk()
         r = Recollection(h)
-        h.note()                            # the conversation begins with the end of the latest talk
+        Exchanges(h).note()                 # the request carries the end of the latest talk
         self.assertLess(h.told_from, NOW + 1)
         self.assertNotIn("in the cart the right one", " ".join(l for _, l in r.search("motherboard memory in the cart, the right one")))
         r.think("do I need memory for the motherboard")
@@ -122,7 +128,7 @@ class RecollectTest(Vault):
     def test_a_find_stays_when_the_request_itself_is_saved(self):
         """Its own words then count as less rare. In 0.18.0 a find near the limit was lost if that search ended first."""
         h, text = self.talk(), "Do I need to buy memory for that motherboard?"
-        h.note()
+        Exchanges(h).note()
         r, done = Recollection(h), []
         search = r.search
         r.search = lambda heard: (search(heard), done.append(heard))[0]
@@ -134,21 +140,25 @@ class RecollectTest(Vault):
         think(text)
         until(lambda: r.finds)
         h.add("said", text + " Or not?")
-        self.assertEqual(search(""), [])                            # too little now, by itself
+        r.search = lambda heard: (setattr(r, "now", r.now | {"not"}), done.append(heard), [])[2]        # too little now, by itself
         think()
         self.assertIn("four sticks of DDR5", r.take())
+        r.search = lambda heard: (search(heard), done.append(heard))[0]
         think("what grows well in the shade of the garden wall")    # something else
         until(lambda: "DDR5" not in str(r.finds))
 
-    def test_key_facts_open_a_new_conversation(self):
+    def test_key_facts_are_kept_and_found(self):
         h, seen = self.talk(), []
         facts = KeyFacts(h)
         self.assertEqual((facts.note(), facts.new), ("", 3))
+        self.assertFalse(facts.due())                               # three requests: the carried exchanges still have them
+        facts.new = KeyFacts.EVERY
         self.assertTrue(facts.due())
-        self.assertTrue(facts.grow(lambda prompt, text: seen.append(text) or ["- The memory carries over: DDR5, four sticks (2026-12-27)"]))
+        self.assertTrue(facts.grow(lambda prompt, text: seen.append(text) or ["- The memory carries over, and the spare fan sits on header two (2026-12-27)"]))
         self.assertIn("Peregrine: The machine has four sticks", seen[0])
         self.assertIn(time.strftime("%Y-%m-%d", time.localtime(NOW - DAY)), seen[0])
         self.assertIn("carries over", facts.note())
+        self.assertIn("Your key facts: The memory carries over", " ".join(l for _, l in Recollection(h).search("which header is the spare fan on")))
         self.assertFalse(facts.due())
         self.assertEqual(KeyFacts(h).new, 0)                        # after a restart
         h.clear()
@@ -158,9 +168,10 @@ class RecollectTest(Vault):
         self.session(2 * DAY, ("said", "the canoe is red"))
         self.session(1800, ("said", "the garden plan has six beds"), ("say", "Six beds it is."))
         h = self.session(0, ("said", "good morning"))
-        self.assertIn("six beds", h.note())
-        self.assertIn("good morning", h.note())
-        self.assertNotIn("canoe", h.note())
+        carried = Exchanges(h).note("good morning")
+        self.assertIn("six beds", carried)
+        self.assertNotIn("good morning", carried)                   # that is the request itself
+        self.assertNotIn("canoe", carried)
 
     def test_an_index_of_the_old_layout_is_made_again(self):
         import sqlite3
@@ -203,7 +214,7 @@ def play():
     until(lambda: ("say", "It is.") in statuses)
     say("Then that is all for tonight.")
     until(lambda: any("Then that is all" in t for t in sent))
-    until(lambda: "carries over" in planner.Planner.note())
+    until(lambda: "carries over" in app.box_facts.text())
     out = {"asked": model.asked, "note": planner.Planner.note()}
     sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
     os._exit(0)
@@ -213,6 +224,10 @@ KEEP = r"""
 class Kept(app.Recollection):
     def __init__(self, *a): super().__init__(*a); app.box_recollection = self
 app.Recollection = Kept
+class Facts(app.KeyFacts):
+    EVERY = 3
+    def __init__(self, *a): super().__init__(*a); app.box_facts = self
+app.KeyFacts = Facts
 """
 
 
@@ -227,6 +242,6 @@ class AppTest(Vault):
         out = json.loads(line.split("RESULT ", 1)[1])
         self.assertNotIn("Or not?", out["asked"][0])                    # a dropped request has not told the model anything
         self.assertEqual(sum("four sticks of DDR5" in a for a in out["asked"] if "Or not?" in a), 1)
-        self.assertNotIn("four sticks of DDR5", out["asked"][-1])       # it has had it
-        self.assertIn("Nothing to buy.", out["note"])                   # the end of the talk
-        self.assertIn("The memory carries over (2026-12-27)", out["note"])
+        self.assertIn('Or not?\nYou: say "Nothing to buy."', out["asked"][-1])      # the last exchanges go along
+        self.assertNotIn("Nothing to buy.", out["note"])                # what is always carried stays the same from one request to the next
+        self.assertIn('recall "key facts"', out["note"])

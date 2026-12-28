@@ -29,7 +29,7 @@ Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and 
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
 import argparse, getpass, json, os, queue, re, signal, subprocess, sys, threading, time, traceback
-from . import actions, backends, keys, local, logs, paths, planner, prepare, schedule, whose
+from . import actions, backends, carry, keys, local, logs, paths, planner, prepare, schedule, whose
 from .backends import contract
 from .history import SHOWN, Apps, History, KeyFacts, Personality, Phrases
 from .lessons import Lessons
@@ -393,8 +393,8 @@ def serve(a):
     personality, facts, apps, rules = Personality(history), KeyFacts(history), Apps(history), Rules(history)
     recollection = Recollection(history)
     lessons = Lessons(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text))
-    planner.Planner.note = staticmethod(lambda: own_note(conf["desktop"], overlay.named) + personality.note() + apps.note() +
-                                        lessons.note() + facts.note() + history.note() + recollection.fresh())
+    planner.Planner.note = staticmethod(lambda: own_note(conf["desktop"], overlay.named) + rules.note() + personality.note() +
+                                        carry.index(history, apps, lessons))
     run = lambda f: (lambda *x: threading.Thread(target=f, args=x, daemon=True).start())
     turns = queue.SimpleQueue()
     in_turn = lambda f: (lambda *x: turns.put((f, x)))      # clicks and the shortcut: one after the other, so that the last one counts
@@ -650,7 +650,8 @@ def serve(a):
         with agent.planner.lock:
             agent.planner.close()           # the model forgets as well
         recollection.forget()
-        personality.new, facts.new, voice.cut, agent.missed = 0, 0, None, []
+        agent.recent.forget()
+        personality.new, facts.new, voice.cut, agent.missed, agent.dropped, agent.offer = 0, 0, None, [], "", ("", 0.0)
         agent.planner.warm()
         bridge.cleared.emit()
         show("idle", "History cleared")
@@ -658,15 +659,15 @@ def serve(a):
     def grow():
         try:
             if personality.grow(lambda prompt, text: planner.once(keys.settings()["model"], prompt, text)):
-                agent.planner.tell(personality.note())
                 print("personality updated", flush=True)
+                agent.planner.rest()        # it carries the new one from here on
         except Exception as e:              # it can wait until after the next conversation
             print(f"personality not updated: {e}", flush=True)
 
     noting = threading.Lock()
 
     def note_down():
-        """Keep the key facts up to date between requests, so that a new conversation can begin with them at once."""
+        """Keep the key facts up to date between requests: a request looks up those that bear on it."""
         with noting:
             start = time.monotonic()
             try:
@@ -1131,7 +1132,7 @@ def serve(a):
     except Exception as e:                  # a missing key must not stop the app from opening
         first = planner.make("claude:sonnet", None, conf["effort"])
         st["problem"] = f"{e}. Using claude:sonnet"
-    agent = Agent(desktop, first, show, lambda q: apps.about(q) + history.recall(q), Phrases(history),
+    agent = Agent(desktop, first, show, lambda q: carry.recall(q, history, apps, facts, tasks), Phrases(history),
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
                   screens=lambda: desktop.monitors() or overlay.named, lessons=lessons, setting=setting)
     agent.lost = lost
@@ -1141,7 +1142,7 @@ def serve(a):
     tasks = agent.tasks = Tasks(bridge.tasks.emit, lambda: kept("task-list.json"))
     watcher.forgotten = lambda watches: (reporter.forget(watches), tasks.unwatched(watches))
     watcher.happened = tasks.heard
-    agent.recollection = recollection
+    agent.recollection, agent.recent = recollection, carry.Exchanges(history)
     agent.rules, agent.reports, agent.fit = rules, reporter, lambda: fit()
     agent.talking = lambda: voice.speaking or voice.hold or time.monotonic() - st["talking"] < 1
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),

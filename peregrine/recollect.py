@@ -1,15 +1,19 @@
 """What was said or found out before that bears on what is being talked about now: looked up in the background, while the
-user talks and between requests, in the saved conversations and the notes on apps, all on this computer. Each request takes
-along the few best finds there are when it goes out, and never waits for more.
+user talks and between requests, in the saved conversations, the key facts and the notes, all on this computer. Each request takes
+along the few best finds there are when it goes out, and waits PATIENCE for them at most.
 """
 import functools, math, re, sys, threading, time
+from .history import source
 
 MOST, LATER = 5, 3                          # finds that go along with a new request, and with each later step of it
 LENGTH = 320                                # characters of each
+PATIENCE = 0.15                             # seconds a request waits for a search that is still going on: most take 0.02 to 0.04
 RECENT = 6, 3600                            # the latest messages, which tell what the talk is about, and how old they may be, in seconds
 TOPIC = 0.5                                 # how much a word from those counts, beside one of the user's words now
-ENOUGH = 0.9                                # the least score of a find, times the logarithm of how much is saved: words are worth more in more
-WORDS = 2, 3                                # words of the talk that it must have: with one of the user's words now, and without
+ENOUGH = 0.6                                # the least score of a find. Each word that it shares with the talk adds to it, the more the rarer the word
+                                            # is; one that is in no other line adds 1. So a rare word of the user's is enough, or a few common ones
+WORDS = 3                                   # words of the talk that a find must have if none of them is the user's now
+COMMON = 400                                # lines with a word that are looked at; one of the talk's that has more does not count
 FADE = 4 * 86400                            # seconds in which a find loses half of what its age can cost it: half its worth
 SAME = 0.5                                  # share of words from which two finds say the same: the newer one counts
 # Said in every talk, about nothing.
@@ -35,6 +39,7 @@ def words(text):
 
 
 def stem(word):
+    word = re.sub(r"(?<=[a-z]{3})\d+$", "", word)       # "ddr" finds "DDR5"
     return re.sub(r"(?:ies|es|s|ing|ed|y)$", "", word) if len(word) > 4 else word
 
 
@@ -51,24 +56,26 @@ class Recollection:
         self.now = frozenset()              # the user's words that the last search was for
         self.given, self.offered = set(), []        # what this model conversation has had; what the request now going out takes along
         self.took = 0.0                     # seconds the last search took
+        self.idle = threading.Event()       # no search is going on or due
+        self.idle.set()
         threading.Thread(target=self._loop, daemon=True).start()
 
     def think(self, heard=""):
         """The talk went on: search again, in the background. heard: the user's words so far."""
         self.heard = heard
+        self.idle.clear()
         self.wake.set()
 
     def fresh(self):
-        """A new model conversation: it has had nothing yet but its note."""
+        """A new request, and so a new model conversation: it has had nothing yet."""
         with self.lock:
             self.given, self.offered = set(), []
-        self.wake.set()
-        return ""
 
     def forget(self):
         with self.lock:
             self.heard, self.finds = "", []
         self.fresh()
+        self.think()
 
     def _loop(self):
         while True:
@@ -86,9 +93,12 @@ class Recollection:
                     self.finds, self.took = finds, time.monotonic() - start
             except Exception as e:          # the request goes without
                 print(f"nothing recollected: {e!r}", file=sys.stderr, flush=True)
+            if not self.wake.is_set():
+                self.idle.set()
 
     def take(self, later=False):
-        """For the request that goes out now: what has been found by now, if the model has not had it. Returns at once."""
+        """For the request that goes out now: what has been found by now, if the model has not had it."""
+        self.idle.wait(PATIENCE)
         with self.lock:
             finds = [f for f in self.finds if f[0] not in self.given][:LATER if later else MOST] if self.history.on else []
             self.offered = [f[0] for f in finds]
@@ -119,25 +129,28 @@ class Recollection:
         about = [w for w in words(" ".join(m[2] for m in recent)) if w not in now]
         if not (now or about):
             return []
-        scores, total = {}, 1
-        for terms, weight in ((now[:40], 1), (about[:40], TOPIC)):
-            for name, n, kind, at, text, rank, total in history._index(names, " OR ".join(f'"{w}"' for w in terms)) if terms else ():
-                old = scores.get((name, n))
-                scores[name, n] = (old[0] if old else 0) - rank * weight, kind, at, text
-        mine, ranked = {stem(w) for w in now}, []
-        talk = mine | {stem(w) for w in about}
-        for key, (score, kind, at, text) in scores.items():
-            if kind not in ("said", "say", "app") or at >= history.told_from:       # secret, a question, or in this conversation already
+        terms, scores = [*((w, 1) for w in now[:40]), *((w, TOPIC) for w in about[:40])], {}
+        found, total = history.holding(names, [w for w, _ in terms], COMMON)
+        for (word, weight), rows in zip(terms, found):
+            if weight < 1 and len(rows) == COMMON:
+                continue                    # in so many lines, it says nothing about the talk
+            rare = (math.log(total / len(rows)) / math.log(total)) ** 1.5 if rows and total > 1 else 0
+            for name, n, kind, at, text in rows:
+                worth, mine, shared, *_ = scores.get((name, n), (0, 0, 0))
+                scores[name, n] = worth + rare * weight, mine + (weight == 1), shared + 1, kind, at, text
+        ranked = []
+        for key, (score, mine, shared, kind, at, text) in scores.items():
+            if kind not in ("said", "say", "app", "fact", "note") or "/" not in key[0] and at >= history.told_from:     # secret, a question, or carried already
                 continue
             has = stems(text)
-            if len(has) < 4 or len(has & talk) < WORDS[not has & mine]:
+            if len(has) < 4 or not mine and shared < WORDS:
                 continue
             score *= 0.5 + 0.5 * 0.5 ** (max(0, today - at) / FADE)
             if PROGRESS.match(text):
                 score *= 0.4
             elif text.rstrip().endswith("?") and kind == "said":
                 score *= 0.6
-            if score >= ENOUGH * math.log(total):
+            if score >= ENOUGH:
                 ranked.append((score, at, key, kind, text, has))
         ranked.sort(key=lambda r: -r[0])
         best = []
@@ -149,8 +162,8 @@ class Recollection:
                 best[same] = r
         finds = []
         for _, at, key, kind, text, _ in best[:3 * MOST]:
-            who = {"said": "The user", "say": "You"}.get(kind) or f"Your note on {key[0][5:-3]}"
-            line = f"- {time.strftime('%Y-%m-%d' if kind == 'app' else '%Y-%m-%d %H:%M', time.localtime(at))} {who}: " + \
+            who = {"said": "The user", "say": "You"}.get(kind) or source(key[0], kind)
+            line = f"- {time.strftime('%Y-%m-%d' if '/' in key[0] else '%Y-%m-%d %H:%M', time.localtime(at))} {who}: " + \
                 " ".join(text.split())[:LENGTH]
             finds.append((key, line))
         return finds

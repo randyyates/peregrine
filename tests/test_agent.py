@@ -12,8 +12,11 @@ json_quote = json.dumps
 
 
 class FakePlanner:
-    def __init__(self, *replies): self.replies, self.asked, self.pics = list(replies), [], []
-    def recycle_if_long(self, now=False): self.renewed = getattr(self, "renewed", 0) + now
+    def __init__(self, *replies): self.replies, self.asked, self.pics, self.begun = list(replies), [], [], []
+    def begin(self): self.begun.append(len(self.asked))     # a clean page before the request that comes next
+    def rest(self): pass
+    def context(self): return ""
+    def spent(self): return ""
     def ask(self, text, jpeg, on_line, cancelled):
         self.asked.append(text)
         self.pics.append(jpeg)
@@ -215,16 +218,23 @@ class AgentTest(unittest.TestCase):
     def test_it_is_told_how_large_its_conversation_is(self):
         a, d, p = self.make(["click 1 2"], ["done"])
         p.context = lambda: "[Your conversation so far: 12,345 tokens.]"
-        a.final("save the file please now")
+        a.final("how full is your memory right now")
         until(lambda: ("idle", "Done") in self.shown)
         self.assertTrue(p.asked[0].startswith("[Your conversation so far: 12,345 tokens.]"))
         self.assertNotIn("12,345", p.asked[1])          # once a request, not every step
+        a.final("save the file please now")
+        until(lambda: len(p.asked) == 3)
+        self.assertNotIn("12,345", p.asked[2])          # and only when it is asked
 
     def test_it_can_start_a_new_conversation(self):
-        a, d, p = self.make(['say "Starting afresh"', "afresh", "done"])
-        a.final("start a new conversation")
-        until(lambda: getattr(p, "renewed", 0))
-        self.assertEqual(p.renewed, 1)
+        a, d, p = self.make(['say "Four."'], ['say "Starting afresh"', "afresh", "done"], ["done"])
+        for n, text in enumerate(("what is two and two", "start a new conversation", "good morning to you"), 1):
+            a.final(text)
+            until(lambda: len(p.asked) == n)
+            until(lambda: a.job is None)
+        self.assertIn("what is two and two\nYou: say \"Four.\"", p.asked[1])
+        self.assertIn("Starting afresh", p.asked[2])
+        self.assertNotIn("Four.", p.asked[2])           # only the last exchange stays
 
     def test_runs_turns_until_done(self):
         a, d, p = self.make(["click 1 2"], ["press ctrl+s", "done", "click 9 9"])
@@ -250,7 +260,8 @@ class AgentTest(unittest.TestCase):
         a.final("click the button on the left")
         until(lambda: ("idle", "Done") in self.shown)
         self.assertEqual(d.ran, [("click", 3, 4)])
-        self.assertIn("Disregard", p.asked[1])
+        self.assertNotIn("click the button\n", p.asked[1])          # a clean page: it never sees the partial request
+        self.assertEqual(p.begun, [0, 1])
 
     def test_stop_ends_the_task(self):
         a, d, p = self.make(["click 1 2", "SLOW", "click 3 4"])
