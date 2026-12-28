@@ -42,6 +42,43 @@ def bare(source):
 
 @unittest.skipIf(desktop is None, "needs GStreamer and PySide6")
 class CaptureTest(unittest.TestCase):
+    def test_pointer_on_an_isolated_canvas(self):
+        from types import SimpleNamespace
+        from peregrine.agent import Agent
+        from peregrine.backends.linux.still import Watcher
+        from tests.test_still import Frame
+        d = desktop.Desktop.__new__(desktop.Desktop)
+        d.origin, d.size, d.frame_size, d.rect = (0, 0), (800, 400), (800, 400), (0, 0, 800, 400)
+        d.session, d.node = "/canvas", 7
+        events = []
+        d._call = lambda *args: events.append(args[-1].unpack())
+        canvas = Frame([])
+        d.still = Watcher(lambda: canvas, lambda: None, lambda: (d.origin, d.size))
+        agent = SimpleNamespace(desktop=d, seen=(d.still.seen(), canvas))
+        check = lambda points: Agent._check(agent, "drag", points, {"blind": False}, False)
+        stroke = [100, 200, 200, 200, 200, 300]
+        check(stroke)
+        d.run("drag", stroke, lambda: False)
+        self.assertEqual([e[-1] for e in events if len(e) == 4], [1, 0])
+        self.assertIn(("/canvas", {}, 7, 200., 200.), events)
+        self.assertEqual(events[-2][-2:], (200., 300.))
+        # A painted first segment trips the stale check on a separate second drag.
+        canvas = Frame([(100, 194, 100, 12, 255)])
+        with self.assertRaisesRegex(ValueError, "changed there"):
+            check(stroke[2:])
+        events.clear()
+        with self.assertRaises(ValueError):
+            d.run("drag", stroke + [800, 300], lambda: False)
+        self.assertEqual(events, [])
+        d.run("drag", stroke, lambda: len(events) >= 4)
+        self.assertEqual(len(events), 5)
+        self.assertEqual(events[-1][-1], 0)
+        events.clear()
+        d.session, d.node = "/new", 8
+        d.run("click", [55, 65, "x2"], lambda: False)
+        self.assertEqual(events[0], ("/new", {}, 8, 55., 65.))
+        self.assertEqual([e[-1] for e in events[1:]], [1, 0, 1, 0])
+
     def test_cropping_with_row_padding_and_short_final_stride(self):
         from types import SimpleNamespace
         d = SimpleNamespace(size=(128, 100), origin=(0, 0))

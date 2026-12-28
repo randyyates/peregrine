@@ -102,18 +102,20 @@ class Input:
             self.post(Quartz.CGEventCreateScrollWheelEvent(self.source, Quartz.kCGScrollEventUnitLine, 1, way * LINES))
             time.sleep(TICK)
 
-    def _drag(self, start, end, cancelled):
+    def _drag(self, points, cancelled):
+        start = points[0]
         self._move(start)
         time.sleep(REST)
         at = start
         self._mouse(Quartz.kCGEventLeftMouseDown, at, count=1)
         try:
-            for i in range(1, 11):          # apps ignore a drag that jumps
-                if cancelled():
-                    return
-                at = tuple(a + (b - a) * i / 10 for a, b in zip(start, end))
-                self._move(at, Quartz.kCGEventLeftMouseDragged)
-                time.sleep(GAP)
+            for start, end in zip(points, points[1:]):
+                for i in range(1, 11):      # apps ignore a drag that jumps
+                    if cancelled():
+                        return
+                    at = tuple(a + (b - a) * i / 10 for a, b in zip(start, end))
+                    self._move(at, Quartz.kCGEventLeftMouseDragged)
+                    time.sleep(GAP)
         finally:
             self._mouse(Quartz.kCGEventLeftMouseUp, at, count=1)
 
@@ -140,8 +142,8 @@ class Input:
                 self._mouse(down, at, button, n)
                 self._mouse(up, at, button, n)
         elif verb == "drag":
-            start, end = self.point(*args[:2]), self.point(*args[2:])
-            self._drag(start, end, cancelled)
+            points = [self.point(x, y) for x, y in zip(args[::2], args[1::2])]
+            self._drag(points, cancelled)
         else:
             return False
         return True

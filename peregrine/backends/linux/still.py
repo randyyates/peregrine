@@ -121,7 +121,8 @@ class Watcher:
     def __init__(self, look, front, shown, clock=time.monotonic, sleep=time.sleep):
         self.look, self.front, self.shown, self.clock, self.sleep = look, front, shown, clock, sleep
         self.late = None
-        self.before = None                  # (window, grid) from just before the last action; see mark()
+        self.marked_at = 0.0
+        self.before = None                  # (window, frame, geometry) from just before the last action; see mark()
         self.opened = None                  # the last action opened an app: "new", or "there" when its window was open already
 
     def _where(self):
@@ -139,8 +140,8 @@ class Watcher:
         (old, before), new = seen, self.look()
         if before is None or new is None:
             return False
-        now = self._where()
         if isinstance(what, str):
+            now = self._where()
             if now["id"] != old["id"]:
                 return False
             if what == "window":
@@ -153,20 +154,43 @@ class Watcher:
         if new is before:
             return True
         x, y = what
+        rect = (x - NEAR[0], y - NEAR[1], 2 * NEAR[0], 2 * NEAR[1])
+        origin, size = self.shown()
+        # Unchanged pixels need no KWin script to locate cursor and overlay masks.
+        if grid(before, rect, (), origin, size, step=2) == grid(new, rect, (), origin, size, step=2):
+            return True
+        now = self._where()
         spots = [w["pointer"] for w in (old, now) if w.get("pointer")]          # the arrow itself, there or gone
         covers = [*old.get("own", ()), *now.get("own", ()), *([px - 6, py - 6, 30, 34] for px, py in spots)]
-        rect, (_, (w, h)) = (x - NEAR[0], y - NEAR[1], 2 * NEAR[0], 2 * NEAR[1]), self.shown()
-        a, b = (grid(f, rect, covers, *self.shown(), step=2, large=w * h / 8) for f in (before, new))
+        w, h = size
+        a, b = (grid(f, rect, covers, origin, size, step=2, large=w * h / 8) for f in (before, new))
         return differs(a, b, LIKE) <= LIKE
 
     def _grid(self, frame, where):
         return grid(frame, where["rect"], where["covers"], *self.shown())
 
-    def mark(self):
+    def mark(self, pointer=False):
         """An action comes now: what it changes is told from how things are before it."""
         frame, self.opened = self.look(), None
+        # Only the baseline for a possible wait can be shared in a burst.
+        # Every target has its own fresh matches() check before dispatch.
+        now = self.clock()
+        if pointer and self.before and frame is self.before[1] and now - self.marked_at < EVERY:
+            return
+        self.marked_at = now
         where = self._where()
-        self.before = (where, self._grid(frame, where)) if frame else None
+        # Most commands are followed by another action, not a wait. Keep the
+        # immutable frame and sample the whole window only if a wait uses it.
+        self.before = (where, frame, self.shown()) if frame else None
+
+    def _effect(self):
+        before = None
+        if self.before:
+            where, frame, shown = self.before
+            before = where, grid(frame, where["rect"], where["covers"], *shown)
+        effect = Effect(before, self.opened)
+        self.before = self.opened = None
+        return effect
 
     def _changes(self, cancelled, most):
         """Yields (now, seconds without movement, without more than a little, window, grid) every EVERY seconds, for most seconds."""
@@ -201,8 +225,7 @@ class Watcher:
         """The wait at the end of a reply, seconds at most. Returns an Ahead as soon as the model can be given the next screenshot: the action
         shows and the window has come to rest for a moment, or nothing has happened for a little while. If the wait is over before that,
         returns whether the window is at rest."""
-        begin, effect = self.clock(), Effect(self.before, self.opened)
-        self.before = self.opened = None
+        begin, effect = self.clock(), self._effect()
         new = effect.opened == "new"
         late, self.late = self.late, None
         for now, moved, much, where, seen in self._changes(cancelled, seconds):
@@ -223,8 +246,7 @@ class Watcher:
     def wait(self, seconds, cancelled):
         """Until what the last action did to the window shows, and the window is at rest; seconds at most. If nothing changes, it takes all of
         them: whatever is waited for has not come yet."""
-        begin, effect = self.clock(), Effect(self.before, self.opened)
-        self.before = self.opened = None
+        begin, effect = self.clock(), self._effect()
         for now, moved, _, where, seen in self._changes(cancelled, seconds):
             if effect.over(moved, where, seen):
                 print(f"waited {now - begin:.2f}s of {seconds:g}s: the window is ready", flush=True)
