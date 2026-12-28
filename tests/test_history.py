@@ -3,7 +3,7 @@ os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch 
 from peregrine import planner
 from peregrine.app import parse_setting
 from peregrine.agent import Agent
-from peregrine.history import NOTE, Apps, History, Personality, Phrases
+from peregrine.history import Apps, History, Personality, Phrases
 from tests.test_agent import FakeDesktop, FakePlanner, until
 
 
@@ -32,7 +32,7 @@ class HistoryTest(unittest.TestCase):
         h = self.session("2026-11-01 1000.md", ("said", "hello"))
         h.on = False
         h.add("said", "private")
-        self.assertEqual((h.last(5), h.note()), ([], ""))
+        self.assertEqual((h.last(5), h.latest(5)), ([], []))
         h.on = True
         self.assertEqual(len(h.last(5)), 1)
 
@@ -42,7 +42,7 @@ class HistoryTest(unittest.TestCase):
         open(self.dir + "/Sessions/My own note.md", "w").close()
         h.clear()
         self.assertEqual((os.listdir(self.dir + "/Sessions"), os.listdir(self.dir + "/.peregrine")), (["My own note.md"], []))
-        self.assertEqual(([], h.last(5), h.note()), ([], [], ""))
+        self.assertEqual((h.last(5), h.latest(5)), ([], []))
 
     def test_a_line_cut_short_is_skipped(self):
         h = self.session("2026-11-01 1000.md", ("said", "hello"))
@@ -53,9 +53,8 @@ class HistoryTest(unittest.TestCase):
     def test_only_the_latest_session_is_given_without_asking(self):
         self.session("2026-12-01 1000.md", ("said", "buy a Acme keyboard"))
         h = self.session("2026-12-18 1000.md", *[("said", f"{i} " + "x" * 1000) for i in range(40)])
-        self.assertLess(len(h.note()), NOTE[1] + 500)
-        self.assertIn("User: 39 ", h.note())
-        self.assertNotIn("Acme", h.note())
+        self.assertEqual([m[2][:3] for m in h.latest(2)], ["38 ", "39 "])
+        self.assertNotIn("Acme", str(h.latest(99)))
 
     def test_notes_read_back_exactly_and_make_no_links(self):
         odd = "see [[Other note]] #tag *a* `b` 50% \\[x\\] <b>\n  - 10:00:00 **You:** not me\n\nend"
@@ -109,23 +108,28 @@ class HistoryTest(unittest.TestCase):
         h.clear()
         self.assertIn("Nothing is saved", h.recall("giraffe"))
 
-    def test_only_the_first_request_carries_the_note(self):
-        sent = []
+    def test_every_request_starts_clean_with_what_is_always_carried(self):
+        did, note = [], ["RULES 1"]
 
         class P(planner.Planner):
-            note = staticmethod(lambda: "PAST ")
-            def _open(self): pass
+            def _open(self): did.append("open " + self.system()[-7:])
             def _shut(self): pass
+            def _clear(self): did.append("clear"); return True
             def _send(self, text, *_):
-                sent.append(text)
+                did.append(text)
                 yield "done"
+        P.note = staticmethod(lambda: note[0])
         p = P("m")
-        for text in ("a", "b"):
-            p.ask(text, None, lambda l: True, lambda: False)
-        with p.lock:
-            p.close()
-        p.ask("c", None, lambda l: True, lambda: False)
-        self.assertEqual(sent, ["PAST a", "b", "PAST c"])
+        for request in (("a", "b"), ("c",)):
+            p.begin()
+            for text in request:                                    # the steps of one request are one conversation
+                p.ask(text, None, lambda l: True, lambda: False)
+        p.rest()
+        p.begin()                                                   # clean already
+        note[0] = "RULES 2"                                         # a rule was added meanwhile: the next request has it
+        p.begin()
+        p.ask("d", None, lambda l: True, lambda: False)
+        self.assertEqual(did, ["open RULES 1", "a", "b", "clear", "c", "clear", "open RULES 2", "d"])
 
     def test_the_model_can_ask(self):
         p, shown = FakePlanner(['recall "keyboard"'], ['say "The A70."', "done"]), []

@@ -122,14 +122,14 @@ class PlannerTest(unittest.TestCase):
         o = planner.OpenAICompatible("m", self.url, "k", "ollama")
         self.ask(o)
         self.assertEqual(o.used, 709)
-        self.assertIn("709 tokens.", o.context())               # no window known: only the size
+        self.assertIn("709 tokens, ", o.context())               # no window known: only the size
 
     def test_the_claude_command_tells_the_window_too(self):
         class Pipe:
             def __init__(self, events): self.lines = [json.dumps(e) + "\n" for e in events]
             def __iter__(self): return iter(self.lines)
         p = planner.ClaudeCLI.__new__(planner.ClaudeCLI)
-        p.used = p.window = None
+        p.used, p.window, p.usage = None, None, {}
         p.p = type("P", (), {"stdin": type("S", (), {"write": lambda s, x: None, "flush": lambda s: None})(),
                              "stdout": Pipe([
             {"type": "stream_event", "event": {"type": "message_start", "message": {"usage": {
@@ -158,7 +158,7 @@ class PlannerTest(unittest.TestCase):
                     yield json.dumps(e) + "\n"
         p = planner.ClaudeCLI.__new__(planner.ClaudeCLI)
         p.used = p.window = None
-        p.lock, p.up, p.count, p.past = threading.Lock(), True, 0, ""
+        p.lock, p.up, p.wanted, p.usage = threading.Lock(), True, 0, {}
         p.p = type("P", (), {"stdin": In(), "stdout": out(), "poll": lambda s: None})()
         return p, sent
 

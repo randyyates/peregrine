@@ -95,17 +95,11 @@ class RequestTest(Base):
         until(check)
         until(lambda: a.job is None)
 
-    def test_a_rule_is_saved_and_then_goes_with_every_request(self):
+    def test_a_rule_is_saved_and_changes_what_is_always_carried(self):
         a, d, p = self.make([f'rule "{ONE}" items=1', 'say "One thing at a time."', "done"], ["done"], ["done"])
         self.ask(a, "make a rule for yourself give me one thing at a time", lambda: len(p.asked) == 1 and self.rules.items())
-        self.assertIn("no standing rules yet", p.asked[0])
         self.assertIn(("acting", f"Rule saved: {ONE}"), self.case.shown)
-        for n in (2, 3):                                    # not only once in a conversation: those start afresh all the time
-            self.ask(a, f"what is the weather like {n}", lambda: len(p.asked) == n)
-            self.assertIn(f"1. {ONE}", p.asked[-1])
-        a, d, p = self.make(["done"])                       # another run
-        self.ask(a, "what is the weather like", lambda: p.asked)
-        self.assertIn(f"1. {ONE}", p.asked[0])
+        self.assertIn(f"1. {ONE}", self.rules.note())       # which the planner's note holds: see test_carry
 
     def test_hearing_changing_and_dropping_by_voice(self):
         self.rules.add("Be brief.")
@@ -126,7 +120,7 @@ class RequestTest(Base):
         out = []
         a.scheduled({"text": "look at the page", "approved": True}, out.append)
         until(lambda: out)
-        self.assertIn(f"1. {ONE}", p.asked[0])
+        self.assertIn("the rule wins", p.asked[0])
         self.assertIn("cannot change the user's rules", p.asked[1])
         self.assertEqual(len(self.rules.all()), 1)
 

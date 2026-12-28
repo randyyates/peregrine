@@ -52,7 +52,7 @@ board "back"             (brings it back as it was)
 board "off"              (takes the board down)
 teach "subject"          (ends your turn; your teaching guide for that subject comes next, written for you the first time)
 confirm "what will happen"   (asks the user for approval, aloud; ends your turn)
-recall "words"           (searches all saved conversations with the user and ends your turn; what is found comes next. "" gives the latest session in full and a list of older ones, "YYYY-MM-DD" a day)
+recall "words"           (searches your vault, which holds all conversations with the user, your notes and your key facts, and ends your turn; what is found comes next. "" gives the latest session in full and a list of older ones, "YYYY-MM-DD" a day, "key facts" and "task list" all of those, an app's name your whole note on it)
 pause                    (you stop listening until the user says "start listening"; for when they ask you to, in any words. Write nothing else: you are announced)
 stay "on"                (you keep listening, and never stop by yourself, until the user lets you again; a setting that lasts. stay "off": you stop by yourself after two quiet minutes again, the default)
 silent "on"              (silent mode, for calls: you go on hearing, but say and do nothing until the user calls you by name; for when they ask for that, in any words. silent "off" ends it. Write nothing else: it is announced)
@@ -70,13 +70,13 @@ task "few words"         (puts something the user gave you to do on their task l
 task N STATE "note"      (how the task with that number stands, or without a number the one in progress. STATE, with a note if one helps: now (you begin it in this request), done, needs (note: what you need from the user), handed (note: to whom), waiting, first (next in turn) or gone (off the list). "all" in place of N: every task)
 task N "few words" "details"   (puts that in the place of what task N says)
 tasks "show"             (shows the list in your window; tasks "hide" hides it; tasks "go" goes on with it after a stop)
-rule "text" [items=N]    (saves a standing rule from the user for how you behave, for good; every later request brings your rules, numbered. items=N: only for a rule on how many things to tell them at a time; reports you make by yourself are then held to that number too)
+rule "text" [items=N]    (saves a standing rule from the user for how you behave, for good; you always carry your rules, numbered. items=N: only for a rule on how many things to tell them at a time; reports you make by yourself are then held to that number too)
 rule NUMBER "text" [items=N]   (puts that text in the place of the rule with that number; items=any lifts its limit)
 unrule "number or words" (drops that rule)
 next                     (lets the user hear the next report that waits its turn, right after this reply)
 continue                 (says the rest of what you were saying when the user cut in, from the very word where you stopped)
 ignore                   (the speech was not meant for you)
-afresh                   (once this request is done, starts a new conversation that keeps only a short note of this one)
+afresh                   (once this request is done, puts the exchanges you still carry aside, all but the last; they stay in the vault)
 done                     (the task is finished)
 
 Rules:
@@ -88,7 +88,7 @@ Rules:
 - Never begin a task with say: act first. A reply holding only say ends the task.
 - For a question, answer with say, then done.
 - A screenshot cannot show movement. When the user asks you to watch something, or about movement, an animation or flicker, use watch, at once: 2 seconds for something quick such as a walk or flicker, more for slow things, or the time they name. Give the area whenever only part of the screen matters, with some room around it: the frames are small, so this shows far more detail. Then say what you saw, from what differs between the frames. Three frames in the middle are only hundredths of a second apart: what jumps about between those is flicker, not movement. If the frames do not settle it, say so. Take coordinates only from the last picture, the screenshot. Do not record without such a request.
-- A request may begin by saying how large your conversation is. Mention it only when asked about it, or when a task you are about to start will not fit in what is left: then say so, and offer to start afresh first with afresh.
+- Each request starts from a clean page. You carry your rules, a small index of your vault and the last few exchanges; what else seemed to bear on the request was looked up by its words and comes with it. All the rest is still in the vault. When the user refers to something that you do not see, or the pieces you got do not settle it, recall it. A request says how much you carry only when they ask about that.
 - Your screenshot shows one view: the monitor in use unless you chose another, and a note says which when it changes. Coordinates always count in the screenshot you have. When text is too small to read, or a target too small to hit surely, write view with its area, with some room around it, then act on the larger picture. Use view "whole" only when you need everything at once.
 - When the user wants you to wait for something to happen on the screen and then act or tell them, such as a page loading, a reply arriving or a progress bar finishing, use live with the area that will change. A change you get is not always the one you wait for: if it is not, write live again with the seconds left. Never promise to watch the screen without live; for a program's end, lookout is better.
 - When the user wants to be told when something finishes, fails or needs them, or asks you to keep an eye on it, use lookout, then say so briefly. Add keep only if they want to hear of it every time. Never promise to keep an eye on something without a lookout; if it fails, or it is something else, say that you cannot. It is not watch, which records the screen now.
@@ -99,7 +99,7 @@ Rules:
 - After writing tasks, do the first one in the same reply, and write done when it is finished: that ticks it off, and each of the others then comes to you by itself, as a request of its own. When another task is in progress or waiting already, a new one takes its turn after it: say so in a few words, then done, or write task N now to do it at once when the user or one of their rules wants that.
 - When a task cannot go on without the user, write task needs, and ask. When their answer comes, write task N now and go on. When you give a task to Claude, write lookout for that session once it is at work: the task is then handed over, and ticked off when the session finishes. For another agent, write task handed. When the user changes, drops, reorders or finishes a task, or asks for the list, go by the numbers in the request.
 - To give work to Claude Code or Codex, start it by its name alone if it is not running, then use brief. Write only the work itself and what it takes to do it: the standing rules are yours to keep to, also in how you word the prompt, and are not copied into it. Never tell it to leave undone what a rule asks for.
-- When the user asks for your rules, say them from the list in the request, in the way the rules themselves ask for. When they want one changed or gone, use rule with its number, or unrule, then say which it was.
+- When the user asks for your rules, say them from their list, in the way the rules themselves ask for. When they want one changed or gone, use rule with its number, or unrule, then say which it was.
 - Reports that wait their turn are listed in the request. Never read them out or sum them up yourself, unless asked how many or what they are about. Write next when the user asks for the next one, or has dealt with the last and has nothing else going on; not when they are busy, or want quiet.
 - A request may bring lines from earlier talks and your notes that bear on it. Take them as known: build on what was found out, chosen or turned down. Before you ask the user for a fact about them, their things or their plans, or tell them that something is missing, go by those lines and your key facts, and use recall first if they leave it open.
 - When the user refers to something from before that you do not have, use recall before you answer. Never claim you cannot remember, and never guess, without trying it. Recall again with other words if needed.
@@ -145,14 +145,6 @@ def parts(text, jpeg, image):
     return out + [{"type": "text", "text": text}]
 
 
-def weight(jpeg):
-    """How many screenshots of the old kind (1536 across, about 150 KB) the pictures weigh: a whole monitor at full
-    size weighs about 4, a recording at least 4."""
-    pictures = [data for _, data in jpeg if data] if isinstance(jpeg, list) else [jpeg] if jpeg else []
-    size = sum(map(len, pictures)) / 150_000
-    return max(4 if isinstance(jpeg, list) else 1, round(size))
-
-
 def open_quote(line):
     """Whether a command line ends inside a quoted text, as when a model writes a real line break in it."""
     return len(re.findall(r'(?<!\\)"', line)) % 2 == 1
@@ -164,16 +156,18 @@ def instructions(facts=None):
 
 
 class Planner:
-    """One conversation with a model. Subclasses supply _open, _send and _shut."""
-    recycle = 25            # screenshots per conversation; a long history gets slower
-    note = staticmethod(lambda: "")     # what a new conversation should know of earlier ones
+    """A model, and the conversation with it, which lasts one request: see begin(). Subclasses supply _open, _send, _shut and _clear."""
+    note = staticmethod(lambda: "")     # what it always carries, beside its instructions: see carry.py. Unchanged, it comes from the vendor's cache
     grid = False            # the model points on a 0-1000 grid instead of pixels
+    opening = ""
+    clean = False           # nothing has been asked in this conversation yet
 
     def __init__(self, model, prompt=None, effort="low"):
         """With a prompt of its own it is for something else than operating the computer: see once(). effort: one of keys.EFFORTS."""
         self.effort = effort
-        self.model, self.lock, self.up, self.count, self.past = model, threading.Lock(), False, 0, ""
+        self.model, self.lock, self.up, self.wanted = model, threading.Lock(), False, 0
         self.used, self.window = None, None     # tokens in the conversation after the last reply, and how many fit
+        self.usage = {}                         # what the vendor reported of the last reply, by its own names
         self.prompt, self.single = prompt or instructions(), bool(prompt)
         if prompt:
             self.prompt, self.note = prompt, lambda: ""
@@ -192,10 +186,45 @@ class Planner:
     def _ensure(self):
         if not self.up or not self._alive():
             self._shut()
-            self.count, self.used, self.read = 0, None, None
+            self.used, self.read, self.usage = None, None, {}
+            self.opening = self.note()
             self._open()
-            self.past = self.note()
-            self.up = True
+            self.up = self.clean = True
+
+    def system(self):
+        """The instructions and what it always carries. The same words each time, so that they are read from the cache."""
+        return f"{self.prompt}\n\n{self.opening}" if self.opening else self.prompt
+
+    def begin(self):
+        """A clean conversation for a new request: the turns, plans and screenshots of the one before are gone, and what it carries is
+        up to date."""
+        self.wanted += 1                # a warm-up gives way
+        try:
+            with self.lock:
+                if self.up and (self.note() != self.opening or not self.clean and not (self._alive() and self._clear())):
+                    self.close()
+                self._ensure()
+                self.clean = True
+        finally:
+            self.wanted -= 1
+
+    def rest(self):
+        """A request is done: be ready for the next one."""
+        try:
+            self.begin()
+            with self.lock:
+                if self.clean and not self.wanted:
+                    self.clean = self._prime() and not self.wanted
+        except Exception:
+            self.close()                # the next request reports it, or finds that it works again
+
+    def _clear(self):
+        """Forget all turns of the conversation. Returns whether it did."""
+        return False
+
+    def _prime(self):
+        """Have what never changes read once, if that makes the next request cheaper. Returns whether the conversation is still fit for use."""
+        return True
 
     def _alive(self):
         return True
@@ -208,8 +237,7 @@ class Planner:
             self.dropped = lambda: cancelled() and not begun
             try:
                 self._ensure()
-                self.count += weight(jpeg)
-                text, self.past = self.past + text, ""
+                self.clean, self.usage = False, {}
                 for delta in self._send(text, jpeg, lambda: not live or cancelled()):
                     first = first or time.monotonic() - start
                     buf += delta
@@ -236,6 +264,7 @@ class Planner:
         """Note the size of the conversation from what the vendor reports of one reply: all it read, and what it wrote."""
         if not usage:
             return
+        self.usage = {**self.usage, **{k: v for k, v in usage.items() if v is not None}}
         read = sum(usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
                                                 "prompt_tokens"))
         wrote = (usage.get("output_tokens") or 0) + (usage.get("completion_tokens") or 0)
@@ -245,26 +274,26 @@ class Planner:
             self.used = self.read + wrote        # Anthropic counts what it wrote so far, not what it added
 
     def context(self):
-        """The size of the conversation, in words for the model, or "" if it is not known yet."""
+        """How much it carried at the last request, in words for the model, or "" if it is not known yet."""
         if not self.used:
             return ""
         size = f"{self.used:,} tokens"
         if self.window:
             size += f" of the {self.window:,} that fit ({self.used * 100 // self.window}%)"
-        return (f"[Your conversation so far: {size}. It holds {self.count} screenshots' worth and starts afresh by itself "
-                f"at {self.recycle}, keeping only a short note of what came before.]")
+        return f"[At your last request you held {size}, instructions and screenshots included. Each request starts from a clean page; " \
+               "everything said before is in your vault, which has no such limit.]"
 
-    def recycle_if_long(self, now=False):
-        """A new conversation when this one is long, or now when asked."""
-        if now or self.count >= self.recycle:
-            with self.lock:
-                self.close()
-            self.warm()
-
-    def tell(self, text):
-        """Something to pass on with the next request."""
-        with self.lock:
-            self.past += text
+    def spent(self):
+        """The last reply's tokens, for the log: new, written to the cache, read from it, and output."""
+        u = self.usage
+        details = u.get("input_tokens_details") or u.get("prompt_tokens_details") or {}
+        if not u:
+            return ""
+        cached = u.get("cache_read_input_tokens") or details.get("cached_tokens") or 0
+        written = u.get("cache_creation_input_tokens") or details.get("cache_write_tokens") or 0
+        new = max(0, (u.get("input_tokens") or u.get("prompt_tokens") or 0) - (cached + written if details else 0))       # OpenAI counts those in
+        return f"new {new}, written {written}, cached {cached}, " \
+               f"out {u.get('output_tokens') or u.get('completion_tokens') or 0}"
 
     def close(self):
         self.up = False
@@ -362,15 +391,35 @@ class ClaudeCLI(Planner):
         env = subscription_env()
         self.p = subprocess.Popen(
             ["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
-             "--model", self.model, "--effort", self.effort, "--system-prompt", self.prompt, "--input-format",
+             "--model", self.model, "--effort", self.effort, "--system-prompt", self.system(), "--input-format",
              "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
             env=env, cwd=tempfile.gettempdir())
-        for _ in () if self.single else self._send("Warm-up. Reply: ignore", None, None):
-            pass
+        if not self.single:
+            self._prime(False)
 
     def _alive(self):
         return self.p.poll() is None
+
+    def _clear(self):
+        """The command's own /clear: it keeps running, which takes 0.1 s in place of the second or more of a new start."""
+        self.p.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": "/clear"}}) + "\n")
+        self.p.stdin.flush()
+        cleared = False
+        for line in self.p.stdout:
+            kind = json.loads(line).get("type")
+            cleared = cleared or kind == "conversation_reset"
+            if kind == "result":
+                return cleared
+        return False
+
+    def _prime(self, gives_way=True):
+        """The command adds some 900 tokens of its own to the first turn of a conversation. In a turn that is always the same they come
+        from the cache; in the user's request they would be paid anew each time."""
+        self.dropped = lambda: bool(self.wanted)
+        for _ in self._send("Warm-up. Reply: ignore", None, (lambda: False) if gives_way else None):
+            pass
+        return True
 
     def _drop(self, over, lock):
         """Interrupt the turn as soon as its request is dropped, so that the next one need not wait for a reply nobody wants.
@@ -427,9 +476,8 @@ class ClaudeCLI(Planner):
 
 
 class HTTP(Planner):
-    """Streaming over one open connection. The history is resent each turn and
-    only ever grows, so the vendor's prompt cache can reuse it."""
-    recycle = 8             # these screenshots are uploaded again on every turn
+    """Streaming over one open connection. The turns of a request are resent each time and
+    only ever grow, so the vendor's prompt cache can reuse them."""
     conn = None
     given_up = staticmethod(lambda: False)  # the request was dropped: do not send it again
 
@@ -446,6 +494,10 @@ class HTTP(Planner):
     def _open(self):
         self.messages = []
         self._connect()
+
+    def _clear(self):
+        self.messages = []
+        return True
 
     def _shut(self):
         if self.conn:
@@ -511,7 +563,8 @@ class Anthropic(HTTP):
             "type": "base64", "media_type": "image/jpeg", "data": data}})
         self.messages.append({"role": "user", "content": content})
         low = self.effort == "low"      # what it thinks counts in max_tokens too
-        body = {"model": self.model, "max_tokens": 4096 if low else 64000, "stream": True, "system": self.prompt,
+        body = {"model": self.model, "max_tokens": 4096 if low else 64000, "stream": True,
+                "system": [{"type": "text", "text": self.system(), "cache_control": {"type": "ephemeral"}}],     # kept from one request to the next
                 "messages": self.messages, "cache_control": {"type": "ephemeral"},
                 "output_config": {"effort": self.effort}}
         if low and "sonnet-5-5" in self.model:
@@ -557,7 +610,7 @@ class OpenAICompatible(HTTP):
 
     def _send(self, text, jpeg, ended):
         if not self.messages:
-            self.messages.append({"role": "system", "content": self.prompt})
+            self.messages.append({"role": "system", "content": self.system()})
         content = parts(text, jpeg, lambda data: {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + data}})
         self.messages.append({"role": "user", "content": content})
         body = {"model": self.model, "messages": self.messages, "stream": True}
@@ -589,15 +642,14 @@ class OpenAICompatible(HTTP):
 
 class OpenAI(HTTP):
     """OpenAI's Responses endpoint, with an API key or with the user's ChatGPT plan. OpenAI keeps nothing of it: the conversation is sent
-    again each turn, and its unchanged beginning comes from the prompt cache. So the instructions come first in it, where they are cached too."""
-    recycle = 12
+    again each turn, and its unchanged beginning comes from the prompt cache. So what Peregrine always carries comes first in it, where it is
+    cached too."""
     PLAN = {"subscription_sharing_usage_limit_exceeded": "Your ChatGPT plan has reached its usage limit. See chatgpt.com/settings/usage, or choose "
                                                          "Claude on my settings page",
             "subscription_sharing_user_not_eligible": "Your ChatGPT plan does not allow this. Choose another model on my settings page",
             "subscription_sharing_usage_unavailable": "OpenAI cannot check your ChatGPT plan at the moment. Try again shortly",
             "credit_balance_exhausted": "The credit of your OpenAI API key is used up. Add some at platform.openai.com, or choose another model",
             "insufficient_quota": "The credit of your OpenAI API key is used up. Add some at platform.openai.com, or choose another model"}
-    cached = 0                              # tokens of the last request that came from the cache
 
     def __init__(self, model, url, key, prompt=None, effort="low"):
         """key: the API key, or a function that gives a token, as chatgpt.token does."""
@@ -607,10 +659,6 @@ class OpenAI(HTTP):
     def _headers(self):
         self.sent = self.key() if callable(self.key) else self.key
         return {"Authorization": f"Bearer {self.sent}"} if self.sent else {}
-
-    def _open(self):
-        self.messages = [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": self.prompt}]}]
-        self._connect()
 
     def _failed(self, code, text):
         return RuntimeError(self.PLAN.get(code) or f"OpenAI: {text or code or 'the request failed'}"[:300])
@@ -649,6 +697,8 @@ class OpenAI(HTTP):
     def _send(self, text, jpeg, ended):
         def picture(data):
             return {"type": "input_image", "image_url": "data:image/jpeg;base64," + data, "detail": "original" if self.model.startswith("gpt-6") else "high"}
+        if not self.messages:
+            self.messages.append({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": self.system()}]})
         content = [{"type": "input_text", "text": c["text"]} if c["type"] == "text" else c for c in parts(text, jpeg, picture)]
         self.messages.append({"type": "message", "role": "user", "content": content})
         said, items, complete, over, self.given_up = "", [], False, threading.Event(), ended
@@ -663,9 +713,7 @@ class OpenAI(HTTP):
                     items.append(ev["item"])
                 elif kind in ("response.completed", "response.incomplete"):
                     complete = True
-                    usage = ev["response"].get("usage") or {}
-                    self._usage(usage)
-                    self.cached = (usage.get("input_tokens_details") or {}).get("cached_tokens") or 0
+                    self._usage(ev["response"].get("usage"))
                     why = (ev["response"].get("incomplete_details") or {}).get("reason")
                     if kind == "response.incomplete" and not said:
                         raise self._failed("", f"no answer ({why})")

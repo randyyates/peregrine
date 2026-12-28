@@ -33,8 +33,8 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
   text such as a terminal's tab names, it looks at that part alone, enlarged, and can click on what it sees there.
 - **Watch movement:** asked to ("watch how he walks"), it records up to 10 seconds of the screen, ten pictures a second, and
   describes what changed.
-- **Know how much it remembers:** it knows how large your conversation has grown ("how full is your memory?"), and starts
-  afresh when you ask, keeping only a short note of it.
+- **Know how much it remembers:** ask "how full is your memory?", and it says how much it carries with a request. Everything else is
+  in its vault, which does not fill up. Ask it to start afresh, and it puts the exchanges it still carries aside, all but the last.
 - **Wait for something on the screen:** "tell me when this page has loaded", "click Continue when the download finishes". It
   watches the screen itself, at no cost, and shows the model only what changed. Say anything, or "stop", to end it.
 - **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the
@@ -46,8 +46,9 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
   without you there, then tells you how it went. A task that needs no screen (files, commands, the web) becomes a script that runs
   in the background, even while the screen is locked, and the computer stays awake while anything is scheduled. See
   [Scheduled tasks](#scheduled-tasks).
-- **Remember:** while you talk it searches earlier conversations and its notes for what bears on the subject, keeps the key facts and
-  decisions when its conversation starts afresh, looks things up, keeps notes on how your apps work, and gets used to how you talk.
+- **Remember:** everything goes into [its vault](#the-vault). With each request it carries only your rules, a small index and the last few
+  exchanges, and looks up on your computer what else in the vault bears on what you say. If that leaves something open, it searches the
+  vault itself. It also keeps the key facts and decisions, keeps notes on how your apps work, and gets used to how you talk.
 - **Ask first** before it sends, buys, deletes or posts something.
 
 ## Requirements
@@ -209,7 +210,7 @@ Work handed to Claude Code still needs the `claude` command.
 
 ## Rules
 Your rules are kept in `Rules.md` in [the vault](#the-vault), one a line, until you change or drop them; you may edit the note as well.
-Every request carries all of them, and so do scheduled tasks and the model that words a report nobody asked for. There can be 30, of at
+It always carries all of them, and so do scheduled tasks and the model that words a report nobody asked for. There can be 30, of at
 most 300 characters.
 
 - **Rules win.** Where the words of a scheduled task differ from a rule, the rule counts. When a rule or a task changes, and at the
@@ -304,10 +305,10 @@ Its files are in `~/.local/share/peregrine/desktop`. Other settings and files of
 - **What it keeps an eye on** is checked on your computer: the status files of Claude Code, Nova Control's local pages (set
   `PEREGRINE_NOVA` if they are not at port 8790) and the list of your programs. Only when something has happened does the end of that
   session's last message, Nova's text or the last lines of the build's log go to the model, to be put into a sentence.
-- **Saved conversations** go to that model only in part: the end of the latest talk, what it looks up, the few lines
-  from earlier talks and app notes that bear on a request, its key facts, your rules, your app notes, and the new conversation when it
-  updates its key facts and its notes on how you talk. The search for those lines runs on your computer, and passes over whatever
-  mentions a password or code.
+- **The vault** goes to that model only in part. With each request: your rules, its notes on how you talk, the names of your notes and apps
+  with a line on each app, the last eight exchanges, and the few lines from earlier talks, key facts and notes that bear on what you say.
+  Beside that, what it looks up, and the new conversation when it updates its key facts and its notes on how you talk. The search for those lines
+  runs on your computer, and passes over whatever mentions a password or code.
 - **Recordings of the screen** are never written to disk.
 - **The microphone** closes after two minutes without speech, unless `sleep` is off, `wake` is on or it is paused, and at once when you click **Off**. What it hears then, before you
   call it, is neither saved nor sent. In silent mode the last ten minutes are kept in memory, and go to your model with your request when you
@@ -327,11 +328,12 @@ vault in [Obsidian](https://obsidian.md) ("Open folder as vault"; show hidden fi
 | `Sessions/` | one note per conversation |
 | `Apps/` | what Peregrine has learned about using your apps and sites |
 | `Rules.md` | the rules you gave it |
-| `Key facts.md` | what was found out and decided lately, so that a new conversation starts with it |
+| `Key facts.md` | what was found out and decided lately; a request takes along the lines that bear on it |
 | `Personality.md` | how you talk and how it should talk with you |
 | `Ways of saying yes and no.md` | what your answers meant before, as a hint |
 
-You may edit or delete any of it, and add notes of your own; keep the date and time at the start of the names in `Sessions`.
+You may edit or delete any of it, and add notes of your own: those directly in the vault's folder are searched too, and Peregrine knows
+their names. Keep the date and time at the start of the names in `Sessions`.
 "Clear history…" or `peregrine --clear-history` deletes the conversations, `Key facts.md`, `Personality.md`, `Ways of saying yes and no.md` and
 the search index, empties the task list, and stops everything it keeps an eye on. It keeps `Rules.md`, `Apps/`, your own notes and the scheduled tasks.
 

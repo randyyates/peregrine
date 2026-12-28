@@ -271,8 +271,28 @@ class AnswerTest(Case):
                                                       {"type": "input_text", "text": "hi"}])
         self.assertEqual(two["input"][:2], one["input"])                # an unchanged beginning, for the cache
         self.assertEqual([i.get("encrypted_content") or i["role"] for i in two["input"][2:]], ["secret", "assistant", "user"])
-        self.assertEqual((p.used, p.cached), (5030, 4000))
+        self.assertEqual((p.used, p.spent()), (5030, "new 1000, written 0, cached 4000, out 30"))
         self.assertEqual(self.server.tokens, ["Bearer k"] * 2)
+
+    def test_the_users_rules_reach_it_with_every_request(self):
+        """Each request starts on a clean page, with the rules and the index of the vault at its head, and a rule changed since then."""
+        rules = ["Your rules:\n1. Speak softly.\n"]
+        with mock.patch.object(planner.Planner, "note", staticmethod(lambda: rules[0])):
+            p = self.planner()
+            for text in ("one", "two"):
+                p.begin()
+                self.ask(p, text)
+            rules[0] = "Your rules:\n1. Speak up.\n"
+            p.begin()
+            self.ask(p, "three")
+            self.ask(p, "three, next step")
+            p.rest()
+        heads = [b["input"][0] for b in self.server.bodies]
+        self.assertEqual([h["role"] for h in heads], ["developer"] * 4)
+        self.assertEqual(heads[0], heads[1])                            # word for word, for the cache
+        self.assertEqual(heads[0]["content"][0]["text"], f"{p.prompt}\n\nYour rules:\n1. Speak softly.\n")
+        self.assertIn("1. Speak up.", heads[2]["content"][0]["text"])
+        self.assertEqual([len(b["input"]) for b in self.server.bodies], [2, 2, 2, 5])        # nothing of the request before
 
     def test_words_are_spoken_while_the_rest_is_still_being_written(self):
         self.server.say = [['say "Right a', 'way, sir."\n', "think", "click 1 2\n"]]

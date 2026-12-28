@@ -11,9 +11,25 @@ An investigation, 28 December 2026, made before anything was built: what is said
   small text enlarged.
 - **Talking over Peregrine** ends the request at once, also while Astra is still thinking. The screenshot of a request that came to nothing is left out afterwards, so it is
   not paid for again.
-- **Checked:** OpenAI's sign-in page accepts Peregrine's address, and its API answers. The rest was tested against a stand-in for OpenAI.
-- **Not checked:** a real sign-in, a real answer from Astra, its speed and its aim. That needs the user's account.
+- **Checked:** tested against a stand-in for OpenAI, then used with a real ChatGPT plan.
 - **Left out:** audio input, Fast mode and the WebSocket. The WebSocket's address is not on the pages read.
+
+### Measured with a real plan (0.22.0, 28 December 2026)
+
+The made-up site of [desktop-speed.md](desktop-speed.md), three runs of ten steps with each model, medium effort, hidden desktops side by side:
+
+| | Claude Opus 5.6 | GPT-6.3 Astra, ChatGPT plan |
+|---|---|---|
+| Typical step | 3.25 s | 5.01 s |
+| Slow step (90th percentile) | 4.73 s | 11.28 s |
+| First text of an answer, typical | 1.67 s | 3.09 s |
+| Clicks in the wrong place | 0 | 0 |
+| Pages done | 30 of 30 | 29 of 30: one run ran out of time |
+
+- With 26 and 27 steps the typical figures are rough and the slow ones rougher.
+- **No caching was reported on the plan.** Every request showed 0 cached tokens, also with an unchanged beginning, a cache key, or the instructions in their own field.
+  `prompt_cache_options` and `prompt_cache_breakpoint` are refused there. What that means for the plan's limits is not known. It makes short conversations worth more.
+- Not measured: an API key, Fast mode, and real, crowded screens.
 
 ## In short
 

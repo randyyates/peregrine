@@ -52,6 +52,7 @@ class ApprovalTest(Base):
         a.told_user("The pull request is ready to merge.")          # as at 02:23:32, when "yep" was asked about again
         self.done(a, "Yep.")
         self.assertEqual((d.ran, self.questions()), ([("press", "return")], []))
+        self.assertIn("(approved already: Yep.)", a.recent.note())  # and the next request knows
 
     def test_what_is_not_a_yes_to_it_is_asked(self):
         for offer, said, early, judge in (("It is raining.", "Yes.", False, ["no"]),          # to something else
@@ -260,7 +261,7 @@ class HandedOnTest(Base):
         self.done(a, "have claude look at the pull requests")
         (verb, text), = d.ran
         self.assertEqual((verb, text), ("type", "Look at the pull requests. Merge none.\n"))    # a line break would send half of it
-        self.assertIn(CLEAN, p.asked[0])        # Peregrine itself still has them
+        self.assertIn(CLEAN, a.rules.note())    # Peregrine itself still has them: see test_the_whole_app
         a, d, p = self.make(['type "cd ~/x && claude --model sonnet \\"Look at every pull request that is open, then merge none\\"\\n"'], ["done"])
         self.done(a, "have claude look at the pull requests")
         self.assertEqual(d.ran, [])
@@ -322,7 +323,7 @@ def play():
     say("Go ahead.")
     until(lambda: "It is merged." in said())
     out["questions"] = [s for s in statuses if s[0] == "confirm"]
-    out["asked"] = model.asked
+    out["asked"], out["carried"] = model.asked, planner.Planner.note()
     sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
     os._exit(0)
 
@@ -355,6 +356,7 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(out["fit"]), 1)
         self.assertIn(CLEAN, out["fit"][0])
         self.assertEqual(out["questions"], [])
+        self.assertIn(CLEAN, out["carried"])                        # the rules go with every request
         self.assertIn("this has been done", out["asked"][-1])
 
 
