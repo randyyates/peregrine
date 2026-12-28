@@ -1009,13 +1009,18 @@ class Models(QtWidgets.QComboBox):
         self.default = planner.newest_opus(models)
         current, was_open = self.currentText(), self.view().isVisible()
         shown = self.spec(current)
-        self.blockSignals(True)
-        self.clear()
+        lines = []
         for m in models:
             label = m["spec"] if m["name"] == m["spec"] else f"{m['name']} — {m['spec']}"
             if m["spec"] == self.default:
                 label += " (default)"
-            self.addItem(label, m["spec"])
+            lines.append((label, m["spec"]))
+        fresh = lines != [(self.itemText(i), self.itemData(i)) for i in range(self.count())]
+        self.blockSignals(True)
+        if fresh:
+            self.clear()
+            for line in lines:
+                self.addItem(*line)
         i = self.findData(shown)
         if i >= 0:
             self.setCurrentIndex(i)
@@ -1024,9 +1029,8 @@ class Models(QtWidgets.QComboBox):
         self.blockSignals(False)
         if problems:
             self.setToolTip(self.toolTip().split("\n")[0] + "\nNot reached: " + "; ".join(problems))
-        if was_open:                            # the open list grows to its new length, without fetching again
-            self.hidePopup()
-            super().showPopup()
+        if was_open and fresh:                  # the open list grows to its new length, without fetching again. Not hidden first:
+            super().showPopup()                 # macOS fades a hidden list out, and takes the one shown again with it
 
     def showPopup(self):
         self.refresh()
