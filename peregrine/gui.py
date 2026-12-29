@@ -1774,8 +1774,9 @@ class Window(QtWidgets.QWidget):
         self.activateWindow()
         self.box.setFocus()
 
-    def closeEvent(self, event):            # keep running in the tray
-        event.ignore()
+    def closeEvent(self, event):            # its close button: keep running in the tray
+        if event.spontaneous():
+            event.ignore()                  # not when Peregrine quits: Qt closes every window then, and one that refuses can stop it
         self.hide()
         self.show_conversation()
 

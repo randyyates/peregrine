@@ -671,6 +671,24 @@ class EarsTest(unittest.TestCase):
                 self.assertEqual(self.on(), [["listen"], ["listen"]])       # not yet
         self.assertEqual(self.clicked, ["off", "pause", "listen"] * 2)
 
+    def open_menu(self, how):
+        """What Qt says when the icon is clicked. On a Mac the menu opens with both buttons, and the left one opens the window too."""
+        reason = QtWidgets.QSystemTrayIcon.ActivationReason
+        self.tray.activated.emit({"left": reason.Trigger, "right": reason.Context}[how])
+
+    def test_the_other_items_work_however_the_menu_was_opened(self):
+        said = []
+        tray = self.tray = gui.Tray(self.w, self.clicked.append, lambda: None, ALL, said.append)
+        self.addCleanup(tray.hide)
+        for how in ("left", "right"):
+            self.clicked.clear(), said.clear(), self.w.hide()
+            for item in tray.menu.actions():
+                if item.text() and item.text() != "Quit":
+                    self.open_menu(how)
+                    item.trigger()
+            self.assertEqual((self.clicked, said), (["listen", "pause", "off"], [f"silent={'on' if how == 'left' else 'off'}"]), how)
+            self.assertTrue(self.w.isVisible())             # "Open Peregrine"
+
     def test_after_a_typed_request_it_says_again_that_it_is_deaf(self):
         self.change("stopped", "Off. Click Listen")
         self.change("say", "Done.")
