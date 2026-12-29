@@ -100,8 +100,11 @@ You need a Mac with macOS 14 or later, [`uv`](https://docs.astral.sh/uv/) and th
     ./install-mac.sh
     peregrine "open Safari"
 
-macOS asks once for Screen Recording, Accessibility and the Microphone, for the app you start Peregrine from, such as Terminal.
-Allow all three, then quit that app and start again. Option+Space takes the place of Meta+Space. It works on the main display.
+It also puts Peregrine.app into ~/Applications, so you can open it from Launchpad or Spotlight. The app starts the code in this
+folder, so after a `git pull` it runs the new version; run `./install-mac.sh` again only if the pull changed it.
+
+macOS asks once for Screen Recording, Accessibility and the Microphone, for the app you start Peregrine from: Peregrine.app, or
+Terminal if you use the command. Allow all three, then quit that app and start again. Option+Space takes the place of Meta+Space. It works on the main display.
 
 The first start sets up speech, as on Linux: about 1.5 GB for the libraries and the voice, and 1.5 GB for the recognition model
 when you first talk to it. Both run on the Mac itself and take about 3 GB of memory. An Intel Mac gets a smaller recognition model
