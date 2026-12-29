@@ -117,6 +117,9 @@ class Desktop:
     def watch_pointer(self, on):
         pass
 
+    def follow_pointer(self, on_move):
+        self.following = on_move
+
     def engaged(self, own):
         return False
 

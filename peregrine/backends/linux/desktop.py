@@ -32,6 +32,7 @@ SERVICE = f"""<node><interface name="{BUS}">
 <method name="Use"><arg type="s" direction="in"/></method><method name="Set"><arg type="s" direction="in"/></method><method name="Toggle"/><method name="Window"/><method name="ClearHistory"/><method name="Stop"/><method name="Quit"/>
 <method name="Reply"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
 <method name="Pointer"><arg type="s" direction="in"/></method>
+<method name="Moved"><arg type="s" direction="in"/></method>
 <signal name="Status"><arg type="s"/><arg type="s"/></signal>
 </interface></node>"""
 BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
@@ -85,6 +86,7 @@ class Desktop:
         self.bus, self.handlers = Gio.bus_get_sync(Gio.BusType.SESSION), handlers
         self.replies, self.session, self.node, self.watching = {}, None, None, None
         self.expected, self.moved_at, self.frame_at = None, 0.0, 0.0
+        self.on_move, self.following, self.follow_lock = None, None, threading.Lock()
         self.size = self.frame_size = (0, 0)
         self.origin, self.sink = (0, 0), None
         self._frames()
@@ -124,6 +126,10 @@ class Desktop:
                 self.replies[args[0]][0].set()
         elif name == "Pointer":
             self._pointer(*map(float, args[0].split(",")))
+        elif name == "Moved":
+            on_move = self.on_move
+            if on_move:
+                on_move(*map(float, args[0].split(",")))
         else:
             self.handlers[name](*args)
 
@@ -917,6 +923,19 @@ class Desktop:
         elif not on and self.watching:
             name, self.watching = self.watching, None
             self._unload(name)
+
+    def follow_pointer(self, on_move):
+        """X11 programs learn of the pointer only while it is over their own windows, so KWin tells."""
+        with self.follow_lock:
+            self.on_move = on_move
+            if on_move and not self.following:
+                self.following = self._load(
+                    f"const tell=()=>{{const p=workspace.cursorPos;callDBus('{BUS}','{OBJ}','{BUS}','Moved',"
+                    "p.x+','+p.y+','+workspace.virtualScreenSize.width)};const t=new QTimer();t.singleShot=true;t.interval=16;"
+                    "t.timeout.connect(tell);workspace.cursorPosChanged.connect(()=>{if(!t.active)t.start()});tell();", self.bus)
+            elif not on_move and self.following:
+                name, self.following = self.following, None
+                self._unload(name, self.bus)
 
     def _pointer(self, x, y):
         if not self.watching:

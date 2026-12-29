@@ -1280,7 +1280,7 @@ def serve(a):
     desk.register_shortcut(desktop, "Start or stop listening", in_turn(toggle))
 
     earlier = history.last(SHOWN)
-    pill, subtitles = Pill(app, COLORS), Subtitles(app)
+    pill, subtitles = Pill(app, COLORS, desktop.follow_pointer), Subtitles(app)
     bridge.subtitle.connect(subtitles.change)
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
@@ -1379,6 +1379,8 @@ def serve(a):
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
     print(f"{READY} Press {shortcut} and talk.", flush=True)
     app.exec()
+    pill.hide()
+    desktop.follow_pointer(None)
     desktop.watch_pointer(False)
     desktop.close()
     if conf["desktop"]:

@@ -282,7 +282,7 @@ class CallTest(unittest.TestCase):
     def test_recognition_button_reaches_the_worker_and_shows_its_reply(self):
         play = r"""
 def play():
-    until(lambda: "hear" in box and "window" in box and "on" in box)
+    until(lambda: "hear" in box and "window" in box and "voice" in box)     # the workers start once the window listens to them
     commands = []
     Speech.tell = lambda self, word: commands.append(word) or True
     panel = box["window"].recognition

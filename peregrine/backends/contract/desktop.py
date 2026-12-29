@@ -94,6 +94,10 @@ class Desktop:
     def watch_pointer(self, on):
         """While on, call handlers["takeover"] when the user moves the mouse themselves."""
 
+    def follow_pointer(self, on_move):
+        """Until it is called with None: call on_move(x, y, wide) from any thread with where the pointer is on the user's own
+        desktop, now and as it moves. wide: the width of all monitors together in the same units, or 0 if those are Qt's."""
+
     def engaged(self, own):
         """Do Not Disturb is on, or another program uses a microphone. own: the process that listens for us."""
 

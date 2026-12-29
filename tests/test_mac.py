@@ -1220,6 +1220,19 @@ class WholeDesktopTest(unittest.TestCase):
         self.at = (800, 800)
         self.assertFalse(self.taken.wait(0.2))
 
+    def test_the_pointer_is_followed(self):
+        seen = []
+        self.desk.follow_pointer(lambda *at: seen.append(at))
+        time.sleep(0.1)
+        self.at = (300, 300)
+        time.sleep(0.2)
+        self.desk.follow_pointer(None)
+        self.assertEqual((len(seen), seen[-1]), (2, (300, 300, 0)))
+        time.sleep(0.1)
+        self.at = (800, 800)
+        time.sleep(0.1)
+        self.assertEqual(len(seen), 2)
+
     def test_our_own_moves_do_not(self):
         self.desk.connect()
         self.desk.watch_pointer(True)

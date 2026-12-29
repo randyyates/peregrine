@@ -17,8 +17,36 @@ def icon():
     return i
 
 
+NEAR, BACK, EDGE = 40, 50, 10               # pixels the pill keeps from the pointer, more before it returns, and from the screen's edges
+
+
+def dodge(area, size, home, at, pointer):
+    """Where the pill goes, as (x, y). area: the screen as (x, y, w, h); home: its usual place; at: where it is or is going;
+    pointer: (x, y), or None if unknown. It goes aside along its own row, to the side that is nearer to it, and below or
+    above the pointer only if it is too long for either side."""
+    (w, h), left, top = size, area[0] + EDGE, area[1] + EDGE
+    right, bottom = area[0] + area[2] - EDGE - w, area[1] + area[3] - EDGE - h
+    fits = lambda p: left <= p[0] <= right and top <= p[1] <= bottom
+    if pointer is None:
+        return home
+    px, py = pointer
+    gap = lambda p: math.hypot(max(p[0] - px, 0, px - p[0] - w), max(p[1] - py, 0, py - p[1] - h))
+    if gap(home) >= (NEAR if at == home else NEAR + BACK):
+        return home
+    if fits(at) and gap(at) >= NEAR:
+        return at
+    beside = [p for p in ((math.floor(px - NEAR - w), home[1]), (math.ceil(px + NEAR), home[1])) if fits(p)]
+    over = [p for p in ((home[0], math.ceil(py + NEAR)), (home[0], math.floor(py - NEAR - h))) if fits(p)]
+    return min(beside or over or [home], key=lambda p: math.dist(p, at))
+
+
 class Pill(QtWidgets.QWidget):
-    def __init__(self, app, colors):
+    """What Peregrine does, at the top of the screen. It slides out of the pointer's way, and back once that has gone.
+    follow: see Desktop.follow_pointer. It is only followed while the pill shows."""
+    moved = QtCore.Signal(float, float, float)
+    PACE = 0.35                             # how much of the way is left behind in each 16 ms
+
+    def __init__(self, app, colors, follow=None):
         super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
                          T.BypassWindowManagerHint | T.WindowTransparentForInput | T.WindowDoesNotAcceptFocus)
         backends.load("desktop").prepare_window(self, "pill")
@@ -27,6 +55,12 @@ class Pill(QtWidgets.QWidget):
         self.app, self.colors, self.state, self.text = app, colors, "off", ""
         self.logo = icon().pixmap(26, 26)
         self.setFont(QtGui.QFont("Noto Sans", 12))
+        self.follow, self.wanted, self.followed, self.turn = follow, False, False, threading.Lock()
+        self.home = self.target = self.place = (0, 0)
+        self.pointer = None
+        self.moved.connect(self.avoid)      # it comes from another thread
+        self.slide = QtCore.QTimer(self, interval=16)
+        self.slide.timeout.connect(self.step)
 
     def change(self, state, text):
         if state == "finished":
@@ -34,12 +68,71 @@ class Pill(QtWidgets.QWidget):
         if state in ("off", "resting") and not text:
             return self.hide()          # with words, such as why it stopped listening, it says so first
         metrics = QtGui.QFontMetrics(self.font())
-        self.state, self.text = state, metrics.elidedText(" ".join(text.split()), T.ElideRight, 1400)
         area = self.app.primaryScreen().geometry()
+        self.state = state
+        self.text = metrics.elidedText(" ".join(text.split()), T.ElideRight, min(1400, area.width() - 2 * EDGE - 88))
         w = metrics.horizontalAdvance(self.text) + 88
-        self.setGeometry(area.x() + (area.width() - w) // 2, area.y() + 10, w, 42)
+        shown, at_home = self.isVisible(), self.place == self.target == self.home
+        self.home = area.x() + (area.width() - w) // 2, self.home[1] if shown else area.y() + EDGE
+        if not shown or at_home:
+            self.target = self.place = self.home
+        x = max(area.x() + EDGE, min(self.place[0], area.x() + area.width() - EDGE - w))
+        self.place = x, self.place[1]
+        self.setGeometry(round(x), round(self.place[1]), w, 42)
         self.show()
+        if not shown and self.y() != self.home[1]:      # a Mac puts it below its menu bar
+            self.home = self.target = self.place = self.home[0], self.y()
+        self.aim()
         self.update()
+
+    def avoid(self, x, y, wide):
+        """The pointer is there, in the desktop's units; wide: how many of them all monitors span, or 0 if they are Qt's."""
+        if not self.isVisible():
+            return
+        spans = [s.geometry() for s in self.app.screens()]
+        left, top = min(g.x() for g in spans), min(g.y() for g in spans)
+        k = (max(g.x() + g.width() for g in spans) - left) / wide if wide else 1
+        self.pointer = (left + x * k, top + y * k) if wide else (x, y)
+        self.aim()
+
+    def aim(self):
+        area = self.app.primaryScreen().geometry().getRect()
+        self.target = dodge(area, (self.width(), self.height()), self.home, self.target, self.pointer)
+        if self.target != self.place:
+            self.slide.start()
+
+    def step(self):
+        dx, dy = self.target[0] - self.place[0], self.target[1] - self.place[1]
+        if math.hypot(dx, dy) < 1.5:
+            self.place = self.target
+            self.slide.stop()
+        else:
+            self.place = self.place[0] + dx * self.PACE, self.place[1] + dy * self.PACE
+        self.move(round(self.place[0]), round(self.place[1]))
+
+    def showEvent(self, _):
+        self.watch(True)
+
+    def hideEvent(self, _):
+        self.slide.stop()
+        self.pointer = None                 # it may be anywhere when the pill shows again
+        self.watch(False)
+
+    def watch(self, on):
+        self.wanted = on
+        if self.follow:
+            threading.Thread(target=self._watch, daemon=True).start()       # the desktop may take a moment to answer
+
+    def _watch(self):
+        with self.turn:                     # whichever comes last sees what is wanted in the end
+            if self.wanted == self.followed:
+                return
+            on = self.wanted
+            try:
+                self.follow(self.moved.emit if on else None)
+                self.followed = on
+            except Exception as e:          # then it stays where it is
+                print(f"the pill cannot follow the pointer: {e}", flush=True)
 
     def paintEvent(self, _):
         p = QtGui.QPainter(self)

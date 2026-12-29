@@ -151,7 +151,8 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 - **To give it a rule,** say how it should behave from now on: "make a rule: one thing at a time", "never open a second tab for the
   same site". It saves the rule for good and says what it saved. "What are my rules?", "change the first rule to ..." and "drop the
   rule about tabs" work too. See [Rules](#rules).
-- **While it records the screen,** the pill at the top is red.
+- **The pill at the top** slides out of the way when your pointer comes near it, and back when that has gone.
+- **While it records the screen,** the pill is red.
 
 ## The task list
 What you give Peregrine to do goes onto its list as it hears it. Questions, remarks and what takes a single step, such as opening an

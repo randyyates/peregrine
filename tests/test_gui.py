@@ -1,15 +1,135 @@
-import os, unittest
+import math, os, random, threading, time, unittest
 from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtGui, QtWidgets
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import gui, keys, paths
-from peregrine.gui import Overlay, Window, on_desktop, region_name, scale_for
+from peregrine.gui import BACK, EDGE, NEAR, Overlay, Pill, dodge, Window, on_desktop, region_name, scale_for
 from tests.test_agent import AgentTest, until
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 COLORS = dict.fromkeys("off listening hearing thinking acting say confirm error idle recording".split(), "#888888")
 ALL = {**COLORS, **dict.fromkeys(("silent", "resting", "stopped"), "#888888")}
+
+
+def gap(at, size, pointer):
+    (x, y), (w, h), (px, py) = at, size, pointer
+    return math.hypot(max(x - px, 0, px - x - w), max(y - py, 0, py - y - h))
+
+
+class DodgeTest(unittest.TestCase):
+    AREA, SIZE, HOME = (0, 0, 2560, 1440), (400, 42), (1080, 10)
+
+    def test_it_stays_until_the_pointer_comes_near(self):
+        for pointer in (None, (1280, 700), (1280, 52 + NEAR), (1080 - NEAR, 30), (1480 + NEAR, 30), (3000, 30)):
+            self.assertEqual(dodge(self.AREA, self.SIZE, self.HOME, self.HOME, pointer), self.HOME, pointer)
+
+    def test_from_any_direction(self):
+        for pointer, side in (((1060, 30), 1), ((1500, 30), -1), ((1200, 80), 1), ((1400, 80), -1), ((1200, 0), 1), ((1400, 0), -1),
+                              ((1060, 70), 1), ((1500, 70), -1)):
+            x, y = dodge(self.AREA, self.SIZE, self.HOME, self.HOME, pointer)
+            self.assertEqual((y, (x > 1080) - (x < 1080)), (10, side), pointer)          # aside on its row, away from the pointer
+            self.assertGreaterEqual(gap((x, y), self.SIZE, pointer), NEAR)
+
+    def test_followed_to_the_edge_it_gets_past_and_comes_home(self):
+        size, home = (1000, 42), (780, 10)
+        at, seen = home, []
+        for px in range(1800, 0, -5):
+            at = dodge(self.AREA, size, home, at, (px, 30))
+            seen.append(at)
+            self.assertGreaterEqual(gap(at, size, (px, 30)), NEAR)
+        self.assertEqual(min(x for x, _ in seen), EDGE)
+        self.assertGreater(max(x for x, _ in seen), 1000)   # there was no more room on that side
+        self.assertEqual((seen[-1], {y for _, y in seen}), (home, {10}))
+
+    def test_it_does_not_tremble_at_the_border(self):
+        away = dodge(self.AREA, self.SIZE, self.HOME, self.HOME, (1280, 52 + NEAR - 1))
+        self.assertNotEqual(away, self.HOME)
+        self.assertEqual(dodge(self.AREA, self.SIZE, self.HOME, away, (1280, 52 + NEAR + 1)), away)
+        self.assertEqual(dodge(self.AREA, self.SIZE, self.HOME, away, (1280, 52 + NEAR + BACK)), self.HOME)
+
+    def test_wherever_the_pointer_goes_it_is_clear_of_it_and_on_the_screen(self):
+        chance = random.Random(7)
+        for area in ((0, 0, 2560, 1440), (2560, 200, 1920, 1080), (-1366, 0, 1366, 768)):
+            for w in (90, 400, 1300, area[2] - 2 * EDGE):
+                size, home = (w, 42), (area[0] + (area[2] - w) // 2, area[1] + EDGE)
+                at, px, py = home, area[0] + 5.0, area[1] + 5.0
+                for _ in range(3000):
+                    px = min(max(px + chance.uniform(-90, 90), area[0]), area[0] + area[2] - 1)
+                    py = min(max(py + chance.uniform(-40, 38), area[1]), area[1] + area[3] - 1)
+                    at = dodge(area, size, home, at, (px, py))
+                    self.assertGreaterEqual(gap(at, size, (px, py)), NEAR, (area, w, px, py))
+                    self.assertTrue(area[0] + EDGE <= at[0] <= area[0] + area[2] - EDGE - w and
+                                    area[1] + EDGE <= at[1] <= area[1] + area[3] - EDGE - 42, (area, w, at))
+
+
+class PillTest(unittest.TestCase):
+    def setUp(self):
+        self.asked = []
+        self.pill = Pill(app, ALL, self.asked.append)
+        self.addCleanup(self.pill.hide)
+        self.area = app.primaryScreen().geometry()
+        self.pill.change("listening", "Listening")
+        self.home = self.pill.x(), self.pill.y()
+
+    def goes(self, x, y, wide=0):
+        """Tell it as the desktop does, from another thread, and let it slide."""
+        until(lambda: self.asked and self.asked[-1])
+        t = threading.Thread(target=self.asked[-1], args=(x, y, wide))
+        t.start()
+        t.join()
+        app.processEvents()
+        path = [(self.pill.x(), self.pill.y())]
+        end = time.monotonic() + 3
+        while self.pill.slide.isActive() and time.monotonic() < end:
+            app.processEvents()
+            path.append((self.pill.x(), self.pill.y()))
+            self.assertTrue(self.area.contains(self.pill.geometry()))
+        return list(dict.fromkeys(path))
+
+    def test_it_slides_aside_and_back(self):
+        x, y = self.pill.x() + self.pill.width() + 5, 30
+        path = self.goes(x, y)
+        self.assertGreater(len(path), 4)                    # it slides, and does not jump
+        self.assertLessEqual(self.pill.x() + self.pill.width(), x - NEAR + 1)
+        before = self.pill.x()
+        self.goes(x - 30, y)
+        self.assertEqual(self.pill.x(), before - 30)        # and goes on as the pointer follows
+        self.pill.change("thinking", "Thinking")            # new words do not bring it back under the pointer
+        app.processEvents()
+        self.goes(x - 31, y)
+        self.assertGreaterEqual(gap((self.pill.x(), self.pill.y()), (self.pill.width(), 42), (x - 31, y)), NEAR - 1)
+        self.goes(x, 600)
+        self.assertEqual((self.pill.x(), self.pill.y()), (self.area.x() + (self.area.width() - self.pill.width()) // 2, self.home[1]))
+
+    def test_units_of_a_scaled_desktop(self):
+        """Qt has twice as many pixels as the desktop has units."""
+        self.goes((self.pill.x() + self.pill.width() + 5) / 2, 15, self.area.width() / 2)
+        self.assertLess(self.pill.x(), self.home[0])
+
+    def test_long_words_stay_on_the_screen(self):
+        self.pill.change("say", "many words " * 300)
+        self.assertTrue(self.area.contains(self.pill.geometry()))
+        self.goes(self.area.center().x(), 30)
+        self.assertGreaterEqual(self.pill.y(), 30 + NEAR)   # too long for either side
+
+    def test_the_pointer_is_followed_only_while_it_shows(self):
+        until(lambda: len(self.asked) == 1)
+        self.pill.hide()
+        until(lambda: self.asked[1:] == [None])
+        self.pill.avoid(self.home[0], 30, 0)
+        self.pill.change("listening", "Listening")
+        until(lambda: len(self.asked) == 3)
+        self.assertEqual((self.pill.x(), self.pill.y()), self.home)
+
+    def test_a_desktop_that_cannot_tell(self):
+        def fails(_):
+            raise RuntimeError("no KWin")
+        pill = Pill(app, ALL, fails)
+        self.addCleanup(pill.hide)
+        pill.change("listening", "Listening")
+        until(lambda: not pill.turn.locked())
+        self.assertEqual((pill.x(), pill.y()), self.home)
 
 
 class ChatTest(unittest.TestCase):

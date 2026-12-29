@@ -25,6 +25,7 @@ class Desktop:
         self.input = input.Input(self.screen.place)
         self.holds, self.hold_lock = {}, threading.Lock()               # what: the caffeinate that holds it off
         self.watching = None                # an Event that ends the watch on the pointer
+        self.following = None               # the same for follow_pointer
 
     # ---- where it works ----
     def move_to(self, monitor):
@@ -145,6 +146,23 @@ class Desktop:
             elif by_hand(at, expected, self.input.moved_at, time.monotonic()) and not over.is_set():
                 self.input.expected = at
                 self.handlers["takeover"]()
+
+    def follow_pointer(self, on_move):
+        if self.following:
+            self.following.set()
+            self.following = None
+        if on_move:
+            self.following = threading.Event()
+            threading.Thread(target=self._follow_pointer, args=(on_move, self.following), daemon=True).start()
+
+    def _follow_pointer(self, on_move, over):
+        last = None
+        while not over.is_set():
+            at = self.input.where()
+            if at != last:
+                last = at
+                on_move(*at, 0)
+            over.wait(0.03)
 
     # ---- speaking up unasked ----
     def engaged(self, own):
