@@ -53,6 +53,10 @@ def play():
     a.say({"do": "set", "id": "s2", "name": "voice_speed", "value": 1.25})
     out["setting"] = a.next(lambda m: "setting" in m)["setting"]
     until(lambda: keys.settings()["voice_speed"] == 1.25)
+    a.say({"do": "set", "id": "s3", "name": "voice_speed", "value": 9})
+    out["wrong value"] = a.next(lambda m: m.get("id") == "s3")["error"]
+    box["on"]["Set"]("subtitles=off")             # at the computer: the phone learns of it
+    out["from the computer"] = a.next(lambda m: m.get("setting", {}).get("name") == "subtitles", 10)["setting"]
     out["aloud while at the phone"] = said()
     box["on"]["Ask"]("And now?")               # someone at the computer: aloud again
     until(lambda: "Aloud again." in said(), 15)
@@ -95,3 +99,5 @@ class PhoneAppTest(unittest.TestCase):
         self.assertEqual(out["aloud while at the phone"], [])      # nothing aloud at the computer while Randy is at the phone
         self.assertEqual(out["at the computer"], ["said", "say"])
         self.assertEqual(out["cleared"], [])
+        self.assertTrue(out["wrong value"])
+        self.assertEqual(out["from the computer"], {"name": "subtitles", "value": False})
