@@ -72,6 +72,20 @@ def pace(text, speaking=False):
     return ("a bit " if "bit" in is_ else "much " if "lot" in is_ else "") + ("faster" if "up" in is_ else "slower")
 
 
+LOOK, SYSTEM = r"(?:theme|mode|look|appearance|colou?rs)", r"(?:the |my )?(?:system|computer|mac|macos|desktop)(?:'?s)?"
+THEMES = [re.compile(p) for p in (          # always "your": "dark mode" alone may be about the computer, or an app
+    rf"(?:use|switch to|change to|go to|turn on|put on|go back to) your (?P<to>light|dark) {LOOK}",
+    rf"(?:make|turn|set|switch|change) your (?:(?:own )?window|{LOOK})(?:'?s {LOOK})? (?:to )?(?:the |a )?(?P<to>light|dark)(?: {LOOK})?",
+    rf"(?:make|let|have|set|switch|change) your (?:(?:own )?window|{LOOK})(?:'?s {LOOK})? (?:to )?(?:follow|match) {SYSTEM}(?: {LOOK})?")]
+
+
+def theme(text):
+    """One of actions.THEMES when all the user said is how Peregrine's own window should look, else None."""
+    said = re.match(rf"{NAMED}{ASKED}(.*?){AFTER}(?: from now on)?{AFTER}$", actions.plain(text), re.S)[1]
+    m = next(filter(None, (p.fullmatch(said) for p in THEMES)), None)
+    return m and m.groupdict().get("to", "system")
+
+
 def woken(text, resting=False):
     """What follows its name, if that wakes it, else None. Resting, it must be greeted: the user asked it not to listen, so a
     mention of the name is not a call."""

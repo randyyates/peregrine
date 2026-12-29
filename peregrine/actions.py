@@ -147,6 +147,11 @@ def parse(line):
         if word not in PACES and not (re.fullmatch(r"\d(?:\.\d+)?", word) and SLOWEST <= float(word) <= FASTEST):
             raise ValueError(f'pace needs one of {", ".join(PACES)}, or a number from {SLOWEST} to {FASTEST}: {line}')
         return verb, [word]
+    if verb == "theme":
+        word = rest.strip().strip('"').strip().lower()
+        if word not in THEMES:
+            raise ValueError(f'theme needs one of {", ".join(THEMES)}: {line}')
+        return verb, [word]
     if verb == "teach":
         subject = rest.strip().strip('"').strip()
         if not subject:
@@ -321,6 +326,7 @@ def told(question, heard):
     return question[:risky[-1] + pause.start() if pause else len(question)] in heard
 
 
+THEMES = ("system", "light", "dark")        # how the window looks. "system": as the rest of the computer, also when that changes
 SLOWEST, FASTEST = 0.5, 2                   # how fast it can speak: what the voice model takes
 PACES = {"a bit faster": 0.1, "faster": 0.25, "much faster": 0.5, "fastest": FASTEST,
          "a bit slower": -0.1, "slower": -0.25, "much slower": -0.5, "slowest": -FASTEST, "normal": None}

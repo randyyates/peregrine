@@ -733,6 +733,20 @@ class PaceTest(unittest.TestCase):
                 actions.parse(bad)
 
 
+class ThemeTest(unittest.TestCase):
+    def test_the_model_can_change_how_the_window_looks(self):
+        made, changed = AgentTest(), []
+        a, d, p = made.make(['theme "dark"', "done"])
+        a.setting = changed.append
+        a.final("that window of yours is blinding me at night")
+        until(lambda: ("acting", "My window is dark") in made.shown)
+        self.assertEqual(changed, ["theme=dark"])
+        self.assertEqual([actions.parse(f"theme {x}") for x in ('"System"', "light")], [("theme", ["system"]), ("theme", ["light"])])
+        for bad in ("theme", 'theme "blue"'):
+            with self.assertRaises(ValueError):
+                actions.parse(bad)
+
+
 class ActionsTest(unittest.TestCase):
     def test_stroke_coordinates(self):
         verb, args = actions.parse("drag 50 100 200 300 400 500")

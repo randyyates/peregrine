@@ -193,6 +193,7 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" next to the model in the window): how much the model thinks before it acts. Higher is slower and uses more of your plan. It is for what you ask; side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 ("Speaking speed" in the window), or `faster`, `slower`, `a bit faster`, `much slower`, `fastest`, `slowest`, `normal`: how fast Peregrine speaks. The voice keeps its pitch. See below for changing it by voice | 1.25 |
+| `theme` | `system`, `light`, `dark` ("Theme" in the window): how Peregrine's window looks. `system` is as the rest of your computer, and changes with it. Or say "switch your theme to dark", "make your window light" or "make your window follow the system" | `system` |
 | `task_list` | `on`, `off` (the ☰ button in the window): show the task list above the conversation | `on` |
 | `only_me` | `on`, `off` ("Act only on my voice" in the window): ignore other voices. It works once Peregrine knows yours: see below | `off` |
 | `voice_match` | `relaxed`, `normal`, `strict` ("Match" in the window): how sure Peregrine must be that it is your voice | `normal` |

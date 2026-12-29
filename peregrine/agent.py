@@ -368,6 +368,11 @@ class Agent:
         self.setting(f"voice_speed={how}")
         self.show("acting", f"My speaking speed: {how}")
 
+    def theme(self, name):
+        """How the window looks: one of actions.THEMES. A setting: it lasts."""
+        self.setting(f"theme={name}")
+        self.show("acting", "My window follows the system" if name == "system" else f"My window is {name}")
+
     def open_board(self, where, glass):
         """Put up the board, or close it, put it aside or bring it back. Returns what the model should know, or None."""
         if where in ("off", "aside", "back"):
@@ -843,6 +848,8 @@ class Agent:
                         return self.stay(*args)
                     if verb == "pace":
                         return self.pace(*args)
+                    if verb == "theme":
+                        return self.theme(*args)
                     if verb == "board" and args[0] in ("off", "aside", "back"):
                         self.open_board(*args)
                         state["did"] += args[0] != "off"     # the screen changes: look again

@@ -24,6 +24,7 @@ subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonne
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
                                       effort=low (or medium, high, xhigh, max: how much the model thinks before it acts),
                                       task_list=on|off (show the task list in the window),
+                                      theme=system (or light, dark: how the window looks),
                                       voice_name=bm_george, voice_speed=1.25 (0.5 to 2, or faster, slower, normal)
 
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
@@ -40,7 +41,7 @@ from .rules import Rules
 from .silence import Silence, wish
 from .tasks import Tasks
 from .watcher import Reporter, Watcher
-from .voice import HUSH, NAME, QUIET, SAMPLE, Interruption, Voice, events, hushes, murmur, pace, phantom, stops, switch, without_echo, woken
+from .voice import HUSH, NAME, QUIET, SAMPLE, Interruption, Voice, events, hushes, murmur, pace, phantom, stops, switch, theme, without_echo, woken
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -103,9 +104,11 @@ def parse_setting(text):
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
         raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, "
-                         "voice_speed, only_me, voice_match, desktop, task_list")
+                         "voice_speed, only_me, voice_match, desktop, task_list, theme")
     if name == "effort" and value not in keys.EFFORTS:
         raise ValueError(f"{name} is one of: {', '.join(keys.EFFORTS)}")
+    if name == "theme" and value not in actions.THEMES:
+        raise ValueError(f"{name} is one of: {', '.join(actions.THEMES)}")
     if name == "voice_match" and value not in whose.LIMITS:
         raise ValueError(f"{name} is one of: {', '.join(whose.LIMITS)}")
     if name == "desktop":
@@ -363,7 +366,7 @@ def serve(a):
     app = desk.application()                # before Qt is loaded here: a backend may have to prepare for that
     from PySide6 import QtCore, QtWidgets
     from .agent import Agent
-    from .gui import Overlay, Pill, Splash, Subtitles, Tray, Window, icon
+    from .gui import Overlay, Pill, Splash, Subtitles, Theme, Tray, Window, icon
     app.setApplicationName("peregrine")
     app.setApplicationDisplayName(f"Peregrine {paths.version()}")     # Qt adds it to titles that do not end in it
     app.setWindowIcon(icon())
@@ -410,6 +413,7 @@ def serve(a):
                                 "typed": False,         # the last request, not spoken
                                 "brief": False, "reply": False}     # listening for an answer to a report only; about to
     conf, silence = keys.settings(), Silence()
+    dress = Theme(app, conf["theme"])
     st["stopped"] = conf.get("stopped", False)      # switched off with a click, and only a click ends that. No setting: --set has no way to it
     changing = threading.RLock()            # whether it listens, and what is shown of that: both together, or they could differ
     history = History(conf["history"])
@@ -588,6 +592,17 @@ def serve(a):
                 "matters, such as a result, a problem or a question, also when you only act on what they say. Leave out what their " \
                 "words have settled. If they were not talking to you, write continue: then it is said as it was" if lost() else ""
         return ""
+
+    def change_theme(text, name, cut):
+        """The user said how the window should look. cut: they cut in with it; what was left unsaid goes on after a word on that."""
+        show("said", text)
+        agent.missed.append(f"The user said: {text} (done already)")
+        rest = voice.rest() if cut else ""
+        setting(f"theme={name}")
+        show("say", "My window follows the system now." if name == "system" else f"My window is {name} now.")
+        if rest and aloud():
+            voice.say(rest, conf["voice_name"], conf["voice_speed"])
+            speech.tell("partials")
 
     def setting(text, alone=True):
         """alone: nothing else will be said about it."""
@@ -882,6 +897,8 @@ def serve(a):
         what = switch(text)
         if how := pace(text, cut or voice.speaking):
             return change_pace(text, how, cut)
+        if name := theme(text):
+            return change_theme(text, name, cut)
         if wish(text) is not None:
             show("said", text)
             return silent(wish(text), True)
@@ -1121,7 +1138,7 @@ def serve(a):
             if (not st["on"] or st["paused"] or silence.on or lesson.on or st.get("locked")
                     or own or voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
                     or not text or phantom(text) or not gate.mine(e, conf) or switch(text)
-                    or wish(text) is not None or hushes(text) or pace(text) or agent.question):
+                    or wish(text) is not None or hushes(text) or pace(text) or theme(text) or agent.question):
                 return
             if not agent.job:
                 recollection.think(text)
@@ -1215,7 +1232,7 @@ def serve(a):
                 show("said", heard)
                 return show("say", "Yes?")
         st["heard"] = time.monotonic()
-        if kind == "maybe" and (switch(text) or pace(text, cut) or wish(text) is not None or hushes(text) and idle()):
+        if kind == "maybe" and (switch(text) or pace(text, cut) or theme(text) or wish(text) is not None or hushes(text) and idle()):
             return                          # nothing to plan
         if kind == "maybe":
             print(f"heard in {e['ms']} ms: {text}", flush=True)
@@ -1327,6 +1344,7 @@ def serve(a):
     bridge.ready.connect(splash.got)
     bridge.status.connect(splash.change)
     bridge.setting.connect(window.set_option)
+    bridge.setting.connect(dress.set_option)
     bridge.setting.connect(tray.set_option)
     bridge.lesson.connect(window.lesson)
     bridge.accounts.connect(window.account)

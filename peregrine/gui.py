@@ -148,6 +148,86 @@ class Pill(QtWidgets.QWidget):
         p.drawText(self.rect().adjusted(66, 0, -16, 0), T.AlignVCenter, self.text)
 
 
+def contrast(a, b):
+    """How well two opaque colours stand out from each other, from 1 to 21, as WCAG counts it."""
+    def light(c):
+        return sum(k * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
+                   for k, v in ((0.2126, c.redF()), (0.7152, c.greenF()), (0.0722, c.blueF())))
+    low, high = sorted((light(a), light(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def clear(color, on):
+    """The colour, made as much darker, or lighter on a dark background, as it takes for a dot in it to be seen there."""
+    color, light = QtGui.QColor(color), on.lightness() >= 128
+    for _ in range(30):
+        if contrast(color, on) >= 3.5:
+            break
+        color = color.darker(108) if light else color.lighter(108)
+    return color.name()
+
+
+def dark():
+    """Whether the window is dark now."""
+    return QtWidgets.QApplication.palette().window().color().lightness() < 128
+
+
+def faint():
+    """For words that matter less. The systems' own grey for hints is too faint to read: macOS gives it a contrast of 1.8."""
+    return "#b0b6c2" if dark() else "#585e6a"
+
+
+def look(widget, style):
+    """Give a widget a style sheet, in which FAINT is faint()."""
+    widget.look = style
+    widget.setStyleSheet(style.replace("FAINT", faint()))
+
+
+def restyle(*widgets):
+    """The theme has changed: style sheets keep the old one's colours until they are set again."""
+    for widget in widgets:
+        if style := getattr(widget, "look", ""):
+            widget.setStyleSheet("")
+            look(widget, style)
+
+
+class Theme(QtCore.QObject):
+    """How the window looks: light, dark, or as the system, also when that changes while Peregrine runs. The system draws it, except
+    where Qt cannot tell it to. The pill, the subtitles and what is drawn on the screen are always light on dark: they lie over anything."""
+    P = QtGui.QPalette
+    WHOLE = {"light": {P.Window: "#ececec", P.WindowText: "#1b1b1f", P.Base: "#ffffff", P.AlternateBase: "#f4f4f6", P.Text: "#1b1b1f", P.Button: "#f4f4f6",
+                       P.ButtonText: "#1b1b1f", P.ToolTipBase: "#ffffff", P.ToolTipText: "#1b1b1f", P.Highlight: "#2563eb",
+                       P.HighlightedText: "#ffffff", P.Link: "#094fd1"},
+             "dark": {P.Window: "#26272b", P.WindowText: "#eeeef2", P.Base: "#18191c", P.AlternateBase: "#202125", P.Text: "#eeeef2", P.Button: "#37383e",
+                      P.ButtonText: "#eeeef2", P.ToolTipBase: "#37383e", P.ToolTipText: "#eeeef2", P.Highlight: "#2563eb",
+                      P.HighlightedText: "#ffffff", P.Link: "#7ab0ff"}}
+
+    def __init__(self, app, name="system"):
+        super().__init__(app)
+        self.app = app
+        self.choose(name)
+
+    def set_option(self, name, value):
+        if name == "theme":
+            self.choose(value)
+
+    def choose(self, name):
+        hints, scheme = self.app.styleHints(), T.ColorScheme
+        want = {"light": scheme.Light, "dark": scheme.Dark}.get(name, scheme.Unknown)
+        if hasattr(hints, "setColorScheme"):            # from Qt 6.8 on
+            hints.setColorScheme(want)
+        # Where that works nothing may be set by hand: on macOS a palette that lacks a colour turns the buttons on show black.
+        if want != scheme.Unknown and hints.colorScheme() != want:
+            palette = self.P()
+            for role, color in self.WHOLE[name].items():
+                palette.setColor(role, QtGui.QColor(color))
+            for role in (self.P.WindowText, self.P.Text, self.P.ButtonText):
+                palette.setColor(self.P.Disabled, role, QtGui.QColor("#8a8f9a"))
+            self.app.setPalette(palette)
+        elif self.app.palette().resolveMask():          # one was set by hand before
+            self.app.setPalette(self.P())
+
+
 class Splash(QtWidgets.QWidget):
     """Shows that Peregrine is starting, from its first moment until it can hear and speak. It lies over the other windows; clicks and keys go
     through."""
@@ -924,10 +1004,10 @@ class Chat(QtWidgets.QScrollArea):
 
     def note(self, text):
         """A step or a result. It does not pull the view down while the user reads further up."""
-        self._add(text, "peregrine", "color: palette(placeholder-text); padding: 0 12px")
+        self._add(text, "peregrine", "color: FAINT; padding: 0 12px")
 
     def divide(self, text):
-        self._add(text, None, "color: palette(placeholder-text); padding: 12px 4px 4px 4px")
+        self._add(text, None, "color: FAINT; padding: 12px 4px 4px 4px")
 
     def clear(self):
         while self.items:
@@ -939,7 +1019,7 @@ class Chat(QtWidgets.QScrollArea):
     def _add(self, text, speaker, style):
         label = QtWidgets.QLabel(text, textFormat=T.PlainText, wordWrap=True,
                                  textInteractionFlags=T.TextSelectableByMouse)
-        label.setStyleSheet(f"QLabel {{ {style} }}")
+        look(label, f"QLabel {{ {style} }}")
         label.natural = label.limit = None  # its width on one line, and the widest it could be when it was last measured
         self.speaker = speaker
         self.items.append(label)
@@ -1004,10 +1084,7 @@ class Chat(QtWidgets.QScrollArea):
                 label.natural = label.limit = None
             self.late.start(0)
         if event.type() == QtCore.QEvent.PaletteChange:     # style sheets keep the old theme's colours
-            for label in self.items:
-                style = label.styleSheet()
-                label.setStyleSheet("")
-                label.setStyleSheet(style)
+            restyle(*self.items)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1143,10 +1220,10 @@ class TaskList(QtWidgets.QFrame):
 
     def __init__(self, act, open_=lambda n: None):
         super().__init__(objectName="tasks")
-        self.act, self.open = act, open_
+        self.act, self.open, self.dots = act, open_, []
         self.setStyleSheet("#tasks { background: rgba(127, 127, 127, 30); border-radius: 12px } #tasks QScrollArea, #tasks #rows { background: transparent }")
         self.why = QtWidgets.QLabel(textFormat=T.PlainText, wordWrap=True)
-        self.why.setStyleSheet("color: palette(placeholder-text)")
+        look(self.why, "color: FAINT")
         self.go = QtWidgets.QPushButton("Go on")
         self.go.clicked.connect(lambda: self.act("go", 0))
         self.tidy = QtWidgets.QPushButton("Clear done")
@@ -1169,7 +1246,7 @@ class TaskList(QtWidgets.QFrame):
         self.show_tasks([], "")
 
     def show_tasks(self, rows, held):
-        at = self.scroll.verticalScrollBar().value()
+        at, self.dots = self.scroll.verticalScrollBar().value(), []
         while self.column.count():
             old = self.column.takeAt(0).widget()
             old.hide()
@@ -1194,16 +1271,18 @@ class TaskList(QtWidgets.QFrame):
         line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(4)
         dot = QtWidgets.QLabel("✓" if r["state"] == "done" else "●", alignment=T.AlignHCenter | T.AlignTop)
-        dot.setStyleSheet(f"color: {self.COLORS[r['state']]}")
+        dot.color = self.COLORS[r["state"]]
+        self.dots.append(dot)
+        dot.setStyleSheet(f"color: {self._dot(dot.color)}")
         dot.setFixedWidth(18)
         name = QtWidgets.QLabel(f"{r['n']}. {r['name']}", textFormat=T.PlainText, wordWrap=True)
         says = QtWidgets.QLabel(r["says"], textFormat=T.PlainText, wordWrap=True)
-        says.setStyleSheet("color: palette(placeholder-text)")
+        look(says, "color: FAINT")
         font = says.font()
         font.setPointSizeF(font.pointSizeF() * 0.9)
         says.setFont(font)
         if r["state"] == "done":
-            name.setStyleSheet("color: palette(placeholder-text)")
+            look(name, "color: FAINT")
         words.setSpacing(0)
         words.addWidget(name)
         if r["state"] != "done":            # the tick says it
@@ -1217,6 +1296,19 @@ class TaskList(QtWidgets.QFrame):
             button.clicked.connect(lambda _=False, what=what: self.act(what, r["n"]))
             line.addWidget(button, 0, T.AlignTop)
         return row
+
+    def recolor(self):
+        """The theme has changed. The words in here have their colours through the style sheet of the whole list."""
+        style = self.styleSheet()
+        self.setStyleSheet("")
+        self.setStyleSheet(style)
+        restyle(*self.findChildren(QtWidgets.QLabel))
+        for dot in self.dots:
+            dot.setStyleSheet(f"color: {self._dot(dot.color)}")
+
+    @staticmethod
+    def _dot(color):
+        return clear(color, QtWidgets.QApplication.palette().window().color())
 
     def fit(self):
         """As high as its tasks, up to a point."""
@@ -1294,6 +1386,9 @@ class Window(QtWidgets.QWidget):
         self.models = models                # fetches the live model list: see Models
         self.accounts = accounts            # "in", "out" (of ChatGPT) or "key" and an OpenAI API key; account() is told how that went
         self.stop_watching, self.unschedule = forget, unschedule
+        self.recoloring = QtCore.QTimer(self, singleShot=True, interval=0)
+        self.recoloring.timeout.connect(self._recolor)
+        self.told = None                    # what the status line says: (state, text)
         self.colors, self.ask, self.deaf = colors, ask, None        # deaf: what the status says while it is paused or off
         self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
         self.resize(460, 560)
@@ -1306,6 +1401,7 @@ class Window(QtWidgets.QWidget):
         body.addWidget(self.recognition)
         self.pages.addWidget(self._conversation(listen, setting, conf["task_list"], tasks))
         self.pages.addWidget(self._settings(conf, use, setting, clear, preview))
+        self._recolor()
         self.box.setFocus()
 
     def _conversation(self, listen, setting, listed, tasks):
@@ -1330,7 +1426,7 @@ class Window(QtWidgets.QWidget):
         switch.setSpacing(4)
         for how, label, back, ink, tip in EARS:
             b = self.ears[how] = QtWidgets.QPushButton(label, checkable=True, toolTip=tip)
-            b.setStyleSheet(f"QPushButton {{ padding: 6px; border: 1px solid rgba(127, 127, 127, 120); border-radius: 6px }}"
+            look(b, f"QPushButton {{ padding: 6px; border: 1px solid rgba(127, 127, 127, 120); border-radius: 6px }}"
                             f"QPushButton:hover {{ border-color: {back} }} QPushButton:focus {{ border: 2px solid palette(highlight); padding: 5px }}"
                             f"QPushButton:checked {{ background: {back}; color: {ink}; font-weight: bold }}")
             b.clicked.connect(lambda _=False, how=how: (self._ears(self.mode), listen(how)))    # it is on once the app says so
@@ -1426,6 +1522,12 @@ class Window(QtWidgets.QWidget):
                 self.where.addItem(f"A desktop of its own, on {spoken(s.name(), named)}{make}", s.name())
         self._place(conf["desktop"])
         self.where.activated.connect(lambda i: setting(f"desktop={self.where.itemData(i)}"))
+        self.theme = QtWidgets.QComboBox(accessibleName="Theme")
+        self.theme.setToolTip("How this window looks. You can also say “switch your theme to dark”")
+        for name, label in zip(actions.THEMES, ("Follow the system (default)", "Light", "Dark")):
+            self.theme.addItem(label, name)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(conf["theme"])))
+        self.theme.activated.connect(lambda i: setting(f"theme={self.theme.itemData(i)}"))
         self.forget = QtWidgets.QPushButton("Clear history…")
         self.forget.clicked.connect(lambda: self.sure() and clear())
         self.watches, self.schedules = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
@@ -1450,6 +1552,7 @@ class Window(QtWidgets.QWidget):
                     only_me, line(self.teach, QtWidgets.QLabel("Match:"), self.match), self.sentence]),
                 ("Model", [model, self.plan, line(self.sign, self.key)]),
                 ("Where Peregrine works", [self.where]),
+                ("Appearance", [line(QtWidgets.QLabel("Theme:"), self.theme)]),
                 ("Privacy and screen", [
                     line(check("history", "Save history", "Conversations are kept on this computer. What Peregrine recalls goes to the "
                                "model you chose"), self.forget),
@@ -1522,15 +1625,35 @@ class Window(QtWidgets.QWidget):
             self.ears["listen"].setText("End silent mode" if state == "silent" else "Listen")
             text = text or {"off": "Not listening. Click Listen to start", "resting": "Paused. Say “Hey Peregrine” to start"}.get(state, "")
             self.deaf = (state, text) if state in ("resting", "stopped") else None
-        self.status.setText(f"<span style='color:{self.colors[state]}'>●</span> " +
-                            (text or state.capitalize())
-                            .replace("&", "&amp;").replace("<", "&lt;"))
+        self.told = state, text or state.capitalize()
+        self._tell()
         if text and state in ("say", "confirm", "error"):
             self.chat.message("peregrine", text, alert=state != "say")
         elif text and state in ("acting", "recording", "held", "idle"):
             if self.last and text.startswith(self.last + "  ·  "):
                 text = "Done" + text[len(self.last):]       # do not repeat the user's words as Peregrine's
             self.chat.note("→ " + text if state == "acting" else text)
+
+    def _tell(self):
+        state, text = self.told
+        dot = clear(self.colors[state], QtWidgets.QApplication.palette().window().color())
+        self.status.setText(f"<span style='color:{dot}'>●</span> " + text.replace("&", "&amp;").replace("<", "&lt;"))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QtCore.QEvent.PaletteChange:
+            self.recoloring.start()         # as soon as Qt has given every widget its new colours
+
+    def _recolor(self):
+        """What does not take the colours of another theme by itself."""
+        restyle(*self.ears.values())
+        self.tasks.recolor()
+        hint = self.box.palette()
+        hint.setColor(QtGui.QPalette.PlaceholderText, QtGui.QColor(faint()))
+        self.box.setPalette(hint)
+        self._plan()
+        if self.told:
+            self._tell()
 
     def watching(self, labels):
         """What it keeps an eye on, each with a way to end that."""
@@ -1591,6 +1714,8 @@ class Window(QtWidgets.QWidget):
             self._plan()
         if name == "desktop":
             self._place(value)
+        if name == "theme":
+            self.theme.setCurrentIndex(self.theme.findData(value))
         if name == "voice_name":
             self.voices.show_chosen(value)
         if name == "voice_speed" and not self.pacing.isActive():     # else the user is changing it right now
@@ -1622,7 +1747,7 @@ class Window(QtWidgets.QWidget):
             box.open()
 
     def _plan(self):
-        manage = f"<a href='{chatgpt.USAGE}'>Manage usage</a>"
+        manage = f"<a href='{chatgpt.USAGE}' style='color: {'#7ab0ff' if dark() else '#094fd1'}'>Manage usage</a>"
         if self.signed and self.using.startswith("chatgpt:"):
             text = f"Using ChatGPT plan ({self.signed.replace('&', '&amp;').replace('<', '&lt;')}). {manage}"
         elif self.signed:
