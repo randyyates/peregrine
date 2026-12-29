@@ -226,7 +226,8 @@ most 300 characters.
 A rule on how many things to tell you at a time also sets a number (`1 at a time` at the end of its line), and Peregrine's own reports
 keep to it whatever the model does:
 
-- Each report holds that many things, what needs your answer first, and says how many more are waiting.
+- Each report covers that many things, starting with what needs your answer. You also hear a brief preview of each remaining
+  notification, including the project, outcome, problem and any decision needed when those details are available. Each is previewed once.
 - The next one waits until you have replied and 30 seconds have passed without talk, or until you ask for it ("next"). After "stop" or
   "shh" it waits until you ask, or talk about something else. If you say nothing, nothing more is said; the window shows how many wait.
 - What is no longer true when its turn comes, such as a pull request merged meanwhile, is left out. Newer news of the same session or
@@ -268,6 +269,13 @@ Ask for something to be done later and Peregrine schedules it, says when, and li
   they come as a notification. If something is waiting for your approval, the microphone opens for your answer. What a task says
   on the way is shown in the window but not spoken. A background run may take up to 30 minutes, a script 10.
 - Tasks are kept in `~/.local/state/peregrine/schedule.json`. "Clear history…" leaves them in place.
+
+## Speech recognition on CPU or GPU
+
+Once speech recognition starts, the bottom of the window shows **CPU** or **GPU**. Hover over it for the model and precision.
+If recognition falls back to the CPU, choose **Switch to GPU** to try again immediately. You can keep speaking while the model
+loads. The window confirms the switch or explains why it failed. On NVIDIA systems Peregrine also retries automatically
+during quiet periods. The button stays hidden on systems configured only for CPU recognition.
 
 ## Acting only on your voice
 Peregrine can ignore everyone but you: other people, videos and its own voice from the loudspeakers. On the settings page press

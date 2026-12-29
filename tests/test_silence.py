@@ -279,6 +279,28 @@ class CallTest(unittest.TestCase):
         self.assertIn("DP-3", out["note"])
         self.assertNotIn("desktop of your own", out["after"])
 
+    def test_recognition_button_reaches_the_worker_and_shows_its_reply(self):
+        play = r"""
+def play():
+    until(lambda: "hear" in box and "window" in box and "on" in box)
+    commands = []
+    Speech.tell = lambda self, word: commands.append(word) or True
+    panel = box["window"].recognition
+    cpu = dict(ev="recognition", device="cpu", model="small.en", precision="int8", can_retry=True)
+    box["hear"](dict(cpu, state="ready"))
+    until(lambda: panel.badge.text() == "CPU")
+    gui.QtCore.QMetaObject.invokeMethod(panel.retry, "click", gui.QtCore.Qt.QueuedConnection)
+    until(lambda: "gpu" in commands)
+    box["hear"](dict(cpu, state="failed", reason="Not enough free memory."))
+    until(lambda: "Not enough free memory" in panel.description.text() and panel.retry.isEnabled())
+    os._exit(0)
+"""
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
+            env.pop("PEREGRINE_VAULT", None)
+            run = subprocess.run([sys.executable, "-c", SETUP + play + RUN], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+        self.assertEqual(run.returncode, 0, run.stdout[-2000:] + run.stderr[-2000:])
+
     def test_the_effort_changes_at_once_and_stays(self):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}

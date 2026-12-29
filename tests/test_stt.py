@@ -1,5 +1,5 @@
 """The speech recognition worker, with stand-ins for the model and the sound. It needs numpy, which the workers' Python has."""
-import contextlib, io, json, os, sys, tempfile, time, unittest
+import contextlib, io, json, os, sys, tempfile, threading, time, unittest
 from unittest import mock
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -273,12 +273,63 @@ class RecoveryTest(unittest.TestCase):
         worker = stt_worker.Recognizer(mock.Mock(choice=self.choices[2]))
         for room in [False, True]:
             worker.next_try = 0
-            self.backend.gpu_room.return_value = room
+            self.backend.gpu_problem.return_value = "" if room else "Low memory."
             worker.idle()
             worker.retry.result(timeout=2)
-            self.assertEqual(worker.model.choice, self.choices[2])
             worker.idle()
             self.assertEqual(worker.model.choice, self.choices[0 if room else 2])
+
+    def test_manual_attempt_while_paused_shares_a_pending_retry(self):
+        probing, proceed = threading.Event(), threading.Event()
+        def probe():
+            probing.set()
+            proceed.wait(3)
+            return ""
+        self.backend.gpu_problem.side_effect = probe
+        with mock.patch.object(stt_worker, "emit") as report:
+            worker = stt_worker.Recognizer(stt_worker.load_model(self.choices[-1:]))
+            self.assertFalse(stt_worker.listening.is_set())
+            stt_worker.command("gpu", worker)
+            self.assertTrue(probing.wait(2))
+            try:
+                stt_worker.command("gpu", worker)
+                self.assertEqual(worker(np.zeros(16000)), "hello")
+                self.assertEqual(worker.model.choice[1], "cpu")
+            finally:
+                proceed.set()
+            worker.retry.result(timeout=2)
+            self.assertFalse(stt_worker.listening.is_set())
+            self.assertEqual([c.kwargs["state"] for c in report.call_args_list], ["ready", "trying", "restored"])
+            self.assertEqual(report.call_args.kwargs["device"], "cuda")
+            self.backend.gpu_problem.assert_called_once()
+
+    def test_failure_keeps_cpu_and_gives_reason_then_manual_retry_can_succeed(self):
+        self.backend.gpu_problem.side_effect = ["Only 300 MiB free.", "", ""]
+        with mock.patch.object(stt_worker, "emit") as report:
+            worker = stt_worker.Recognizer(stt_worker.load_model(self.choices[-1:]))
+            self.backend.stt_load.side_effect = [RuntimeError("out of memory"), RuntimeError("out of memory"), lambda x: []]
+            for reason in ("300 MiB", "out of memory"):
+                worker.try_gpu()
+                worker.retry.result(timeout=2)
+                self.assertEqual(report.call_args.kwargs["state"], "failed")
+                self.assertIn(reason, report.call_args.kwargs["reason"])
+                self.assertEqual(worker(np.zeros(16000)), "hello")
+            worker.try_gpu()
+            worker.retry.result(timeout=2)
+            self.assertEqual(worker.model.choice, self.choices[0])
+
+    def test_cpu_only_and_metal(self):
+        cpu = self.choices[-1]
+        with mock.patch.object(stt_worker, "emit") as report:
+            self.backend.stt_models.return_value = [cpu]
+            worker = stt_worker.Recognizer(mock.Mock(choice=cpu))
+            self.assertFalse(report.call_args.kwargs["can_retry"])
+            self.backend.stt_models.return_value = [("large", "metal", "float16"), cpu]
+            worker = stt_worker.Recognizer(mock.Mock(choice=cpu))
+            worker.try_gpu()
+            worker.retry.result(timeout=2)
+            self.assertEqual(worker.model.choice[1], "metal")
+            self.backend.gpu_problem.assert_not_called()
 
     def test_reversible_navigation_only(self):
         self.assertEqual(stt_worker.endpoint("Page down.", 0.9), 0.5)

@@ -584,6 +584,33 @@ class SettingsPageTest(unittest.TestCase):
     def seen(self, kind):
         return [x for x in self.w.findChildren(kind) if x.isVisible()]
 
+    def test_recognition_survives_chat_and_settings(self):
+        panel = self.w.recognition
+        self.assertFalse(panel.isVisible())
+        cpu = dict(device="cpu", model="small.en", precision="int8", can_retry=True)
+        panel.update_device(dict(cpu, state="ready"))
+        self.w.change("thinking", "A new task")
+        self.assertTrue(panel.retry.isVisible())
+        self.assertEqual(panel.badge.text(), "CPU")
+        self.assertIn("small.en", panel.toolTip())
+        panel.retry.click()
+        self.assertFalse(panel.retry.isEnabled())
+        self.w.gear.click()
+        panel.update_device(dict(cpu, state="failed", reason="Only 300 MiB free."))
+        self.assertTrue(panel.isVisible() and panel.retry.isEnabled())
+        self.assertIn("300 MiB", panel.description.text())
+        panel.update_device(dict(cpu, state="trying"))
+        self.assertFalse(panel.retry.isEnabled())
+        panel.update_device(dict(cpu, device="cuda", can_retry=False, state="restored"))
+        self.assertEqual(panel.badge.text(), "GPU")
+        self.assertIn("switched to GPU", panel.description.text())
+        self.assertFalse(panel.retry.isVisible())
+        panel.update_device(dict(cpu, state="ready", can_retry=False))
+        self.assertFalse(panel.retry.isVisible())
+        panel.update_device(dict(state="unavailable"))
+        self.assertTrue(panel.badge.isHidden())
+        self.assertIn("unavailable", panel.description.text())
+
     def test_the_main_window_has_only_the_conversation(self):
         self.assertEqual({b.accessibleName() or b.text() for b in self.seen(QtWidgets.QAbstractButton)}, {"Listen", "Pause", "Off", "Settings", "Task list"})
         self.assertEqual((self.seen(QtWidgets.QComboBox), self.seen(QtWidgets.QSpinBox)), ([], []))

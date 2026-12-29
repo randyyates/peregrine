@@ -1,7 +1,7 @@
 import json, os, platform, re, stat, subprocess, sys, tempfile, time, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions, backends, keys
-from peregrine.watcher import EVERY, LIFE, MOST, NOVA_EVERY, PROMPT, Build, Claude, Nova, Reporter, Watcher, event
+from peregrine.watcher import EVERY, LIFE, MOST, NOVA_EVERY, PROMPT, Build, Claude, Nova, Reporter, Watcher, event, preview
 from tests import test_agent
 from tests.test_agent import until
 
@@ -127,6 +127,13 @@ class NovaTest(Base):
     def put(self, page, part, **item):
         self.pages[page].setdefault(part, []).append({"projectSlug": "pond", "projectName": "Pond", "issueNumber": 7, **item})
 
+    def test_approval_names_the_project_and_purpose_without_reading_the_command(self):
+        self.w.add("nova", "")
+        self.pages["approvals"]["approvals"].append(dict(id="a", project=dict(name="Old Empires", slug="old-empires"),
+            issueNumber=18, toolName="Bash", input=dict(description="Run the map tests", command="make check")))
+        self.look(self.w, 5, NOVA_EVERY)
+        self.assertEqual(preview(self.events[0]), "In Old Empires, an agent needs your approval to run a command for issue 18. Run the map tests.")
+
     def test_everything_new_that_needs_the_user(self):
         self.put("for-you", "merge", number=1, status="ready-to-merge")
         self.w.add("nova", "")
@@ -142,8 +149,12 @@ class NovaTest(Base):
         self.assertEqual(self.look(self.w, 4, NOVA_EVERY), [
             ("In Pond, pull request 2 is ready to merge.", False), ("In Pond, issue 7 is blocked.", False),
             ("In Pond, the checks on the main branch are failing.", False),
-            ("In Pond, an agent has a question about issue 7.", True), ("In Pond, an agent is waiting for your approval.", True)])
+            ("In Pond, an agent has a question about issue 7.", True), ("In Pond, an agent needs your approval for issue 7.", True)])
         self.assertIn("Red or blue?", self.events[3]["detail"])
+        self.assertEqual(preview(self.events[0]), "In Pond, pull request 2 about “Feed the fish” is ready to merge.")
+        self.assertIn("No net", preview(self.events[1]))
+        self.assertIn("Red or blue?", preview(self.events[3]))
+        self.assertEqual(preview(self.events[4]), "In Pond, an agent needs your approval for issue 7.")
         self.assertEqual(self.w.labels(), ["Nova Control"])
         merge = self.pages["for-you"]["merge"].pop(1)                   # comes and goes: told once
         self.look(self.w, 2, NOVA_EVERY)

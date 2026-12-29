@@ -150,7 +150,7 @@ class RequestTest(Base):
         self.assertTrue(r.open)
         self.ask(a, "what else is there", lambda: r.wanted)
         r.step()
-        self.assertEqual([s[0] for s in self.said], ["One. 2 more are waiting.", "Two. One more is waiting.", "Three."])
+        self.assertEqual([s[0] for s in self.said], ["One. I have two more notifications. Two. Three.", "Two. One that I mentioned is still waiting.", "Three."])
         a.final("stop")
         self.assertTrue(r.open)
 
@@ -231,12 +231,12 @@ class TurnTest(Base):
         """As on 2026-12-25 at 00:48 and 00:51."""
         self.r.put([self.item(1), self.item(2), self.item(3, ask=True)])
         self.r.put([self.item(4)])
-        self.assertEqual(self.steps(3600), ["Thing 3. 3 more are waiting."])       # what needs an answer first; then it waits for the user
+        self.assertEqual(self.steps(3600), ["Thing 3. I have three more notifications. Thing 1. Thing 2. Thing 4."])       # what needs an answer first; then it waits for the user
         self.r.served()
         self.assertEqual(len(self.steps(self.r.CALM - 2)), 1)                       # still in conversation
-        self.assertEqual(self.steps(600)[1:], ["Thing 1. 2 more are waiting."])
+        self.assertEqual(self.steps(600)[1:], ["Thing 1. 2 that I mentioned are still waiting."])
         self.r.next()                                                               # asked for: at once
-        self.assertEqual(self.steps(1)[2:], ["Thing 2. One more is waiting."])
+        self.assertEqual(self.steps(1)[2:], ["Thing 2. One that I mentioned is still waiting."])
         self.r.next()
         self.assertEqual(self.steps(600)[3:], ["Thing 4."])
         with self.assertRaisesRegex(ValueError, "nothing more"):
@@ -418,6 +418,20 @@ class TurnTest(Base):
         ends[1]({"text": "Watered."})
         self.assertEqual(len(self.r.queue), 1)
 
+    def test_preview_names_each_project_and_keeps_its_decision_for_next(self):
+        self.r.put([self.item(1, ask=True),
+                    event("In Pond, issue 7 is blocked.", "Login. The test server failed. Should we retry?",
+                          True, of={"kind": "nova", "id": "handoff pond 7", "title": "Login"}),
+                    event("Claude in Garden has finished.", "All tests passed.", of={"kind": "claude", "id": "abc"})])
+        self.assertEqual(self.steps(), ["Thing 1. I have two more notifications. In Pond, issue 7 about “Login” is blocked. "
+                                        "The test server failed. Should we retry? "
+                                        "Claude in Garden has finished. All tests passed."])
+        self.assertEqual(len(self.r.queue), 2)
+        self.assertFalse(self.asked)
+        self.r.next()
+        self.assertTrue(self.steps()[-1].endswith("One that I mentioned is still waiting."))      # not previewed again
+        self.assertIn("Should we retry?", self.asked[0][1])
+
     def test_the_words_keep_to_the_rules(self):
         self.r.put([self.item(1, detail="a long story"), self.item(2, detail="another")])
         self.steps()
@@ -444,7 +458,7 @@ class TurnTest(Base):
     def test_another_number_and_none(self):
         self.r.put([self.item(n) for n in range(5)])
         self.rules.change("1", "Two at a time.", 2)
-        self.assertEqual(self.steps(), ["Thing 0. Thing 1. 3 more are waiting."])
+        self.assertEqual(self.steps(), ["Thing 0. Thing 1. I have three more notifications. Thing 2. Thing 3. Thing 4."])
         self.rules.drop("1")
         self.assertEqual(self.steps()[1:], ["Thing 2. Thing 3. Thing 4."])       # as without any rule
         self.assertEqual(self.r.note(), "")
@@ -455,7 +469,7 @@ class TurnTest(Base):
         self.r.step()
         self.assertEqual(self.said, [])
         self.r.ask_model = lambda *a: ["New news."]
-        self.assertEqual(self.steps(), ["New news. One more is waiting."])
+        self.assertEqual(self.steps(), ["New news. I have one more notification. Thing 1."])
 
 
 class SourcesTest(Base):
