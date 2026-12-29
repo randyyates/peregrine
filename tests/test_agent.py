@@ -719,6 +719,20 @@ class StayTest(unittest.TestCase):
             actions.parse("stay maybe")
 
 
+class PaceTest(unittest.TestCase):
+    def test_the_model_can_change_how_fast_it_speaks(self):
+        made, changed = AgentTest(), []
+        a, d, p = made.make(['pace "a bit slower"', 'say "Better?"'])
+        a.setting = changed.append
+        a.final("I can hardly follow you when you rattle on like that")
+        until(lambda: ("say", "Better?") in made.shown)
+        self.assertEqual(changed, ["voice_speed=a bit slower"])
+        self.assertEqual([actions.parse(f"pace {x}") for x in ('"Faster"', "1.5", "2")], [("pace", ["faster"]), ("pace", ["1.5"]), ("pace", ["2"])])
+        for bad in ("pace", 'pace "3"', "pace 0.4", 'pace "quick"'):
+            with self.assertRaises(ValueError):
+                actions.parse(bad)
+
+
 class ActionsTest(unittest.TestCase):
     def test_stroke_coordinates(self):
         verb, args = actions.parse("drag 50 100 200 300 400 500")

@@ -130,6 +130,8 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 - **Stop it** by saying "stop", pressing Meta+Space or moving your mouse.
 - **Have it shut up** in any words, such as "be quiet", "stop talking", "stop listening" or "silent mode": it says "Shutting up, sir",
   nothing else, and is quiet. A click or a key silences it without a word.
+- **Have it speak faster or slower:** "speak faster", "talk a bit slower", "you're speaking too fast", "speak at your normal speed". While it
+  talks, "faster" or "slow down" is enough: it goes on from where you cut in, at the new speed. This lasts until you change it again.
 - **When it asks for approval,** answer in your own words: "just do it" and "leave it" count as much as yes and no. If it
   cannot tell, it asks once more. It says in plain words what will happen; the window also shows the command itself. A yes to something
   risky counts only once the question has begun. You have 30 seconds from when it has finished speaking. A yes to what it has just
@@ -190,7 +192,7 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
 | `effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" next to the model in the window): how much the model thinks before it acts. Higher is slower and uses more of your plan. It is for what you ask; side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
-| `voice_speed` | 0.5 to 2 | 1.25 |
+| `voice_speed` | 0.5 to 2 ("Speaking speed" in the window), or `faster`, `slower`, `a bit faster`, `much slower`, `fastest`, `slowest`, `normal`: how fast Peregrine speaks. The voice keeps its pitch. See below for changing it by voice | 1.25 |
 | `task_list` | `on`, `off` (the ☰ button in the window): show the task list above the conversation | `on` |
 | `only_me` | `on`, `off` ("Act only on my voice" in the window): ignore other voices. It works once Peregrine knows yours: see below | `off` |
 | `voice_match` | `relaxed`, `normal`, `strict` ("Match" in the window): how sure Peregrine must be that it is your voice | `normal` |

@@ -217,7 +217,7 @@ class Subtitles(QtWidgets.QWidget):
         self.timer.timeout.connect(self.hide)
 
     def change(self, text, spoken):
-        """spoken: stay until the voice ends. Otherwise stay long enough to read."""
+        """spoken: the seconds that the voice takes for it; stay until it ends. 0: stay long enough to read."""
         if not text:
             return self.timer.start(900)
         self.text = " ".join(text.split())
@@ -226,7 +226,7 @@ class Subtitles(QtWidgets.QWidget):
             0, 0, round(area.width() * 0.6), 2000, T.AlignCenter | T.TextWordWrap, self.text)
         w, h = box.width() + 56, box.height() + 28
         self.setGeometry(area.x() + (area.width() - w) // 2, area.y() + area.height() - h - 110, w, h)
-        self.timer.start(30000 if spoken else 2000 + 350 * len(self.text.split()))
+        self.timer.start(max(30000, round(spoken * 1000) + 5000) if spoken else 2000 + 350 * len(self.text.split()))
         self.show()
         self.update()
 
@@ -1371,6 +1371,13 @@ class Window(QtWidgets.QWidget):
         self.back = QtWidgets.QPushButton("‹ Back")
         self.back.clicked.connect(self.show_conversation)
         self.voices = Voices(conf["voice_name"], lambda voice: setting(f"voice_name={voice}"), preview)
+        self.speed = QtWidgets.QDoubleSpinBox(minimum=actions.SLOWEST, maximum=actions.FASTEST, singleStep=0.05, decimals=2, suffix=" ×",
+                                              value=conf["voice_speed"], keyboardTracking=False, accessibleName="Speaking speed")
+        self.speed.setToolTip(f"How fast Peregrine speaks; {keys.DEFAULTS['voice_speed']} is normal. You can also say “speak faster”, "
+                              "“speak a bit slower” or “speak at your normal speed”")
+        self.pacing = QtCore.QTimer(self, singleShot=True, interval=300)       # several clicks on its arrows are one change
+        self.pacing.timeout.connect(lambda: setting(f"voice_speed={round(self.speed.value(), 2)}"))
+        self.speed.valueChanged.connect(lambda _: self.pacing.start())
         self.wait = QtWidgets.QSpinBox(minimum=300, maximum=3000, singleStep=100, suffix=" ms", value=conf["wait"],
                                        keyboardTracking=False)
         self.wait.setToolTip("How long a silence ends what you say. After half a sentence it waits 0.6 s longer, after "
@@ -1429,7 +1436,8 @@ class Window(QtWidgets.QWidget):
         inside = QtWidgets.QWidget()
         column = QtWidgets.QVBoxLayout(inside)
         for title, parts in (
-                ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")), self.voices]),
+                ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")),
+                           line(QtWidgets.QLabel("Speaking speed:"), self.speed), self.voices]),
                 ("Listening", [
                     check("listen_at_start", "Start listening when Peregrine opens", "Off: Peregrine opens without listening, until you "
                           "press Listen or the shortcut"),
@@ -1585,6 +1593,10 @@ class Window(QtWidgets.QWidget):
             self._place(value)
         if name == "voice_name":
             self.voices.show_chosen(value)
+        if name == "voice_speed" and not self.pacing.isActive():     # else the user is changing it right now
+            self.speed.blockSignals(True)
+            self.speed.setValue(value)
+            self.speed.blockSignals(False)
         if name == "wait" and self.wait.value() != value:
             self.wait.blockSignals(True)    # set elsewhere: do not save it again
             self.wait.setValue(value)

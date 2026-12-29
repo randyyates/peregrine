@@ -1,10 +1,10 @@
 import math, os, random, threading, time, unittest
 from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import gui, keys, paths
-from peregrine.gui import BACK, EDGE, NEAR, Overlay, Pill, dodge, Window, on_desktop, region_name, scale_for
+from peregrine.gui import BACK, EDGE, NEAR, Overlay, Pill, Subtitles, dodge, Window, on_desktop, region_name, scale_for
 from tests.test_agent import AgentTest, until
 
 app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -349,6 +349,32 @@ class WaitSettingTest(unittest.TestCase):
         w.set_option("wait", 900)                   # changed with peregrine --set: shown, not saved again
         self.assertEqual((w.wait.value(), changed), (900, ["wait=700"]))
         self.assertEqual((w.wait.minimum(), w.wait.maximum()), (300, 3000))
+
+
+class SpeedSettingTest(unittest.TestCase):
+    def test_the_speed_can_be_changed_in_the_window(self):
+        nothing, changed = (lambda *_: None), []
+        w = Window(COLORS, nothing, nothing, nothing, changed.append, dict(keys.DEFAULTS, voice_speed=1.4), nothing)
+        self.assertEqual((w.speed.value(), w.speed.minimum(), w.speed.maximum()), (1.4, 0.5, 2))
+        w.speed.stepUp()
+        w.speed.stepUp()
+        w.set_option("voice_speed", 1.4)            # news of an earlier change does not undo the clicks
+        self.assertEqual((w.speed.value(), changed), (1.5, []))
+        QtTest.QTest.qWait(500)
+        self.assertEqual(changed, ["voice_speed=1.5"])      # one change, not two
+        w.set_option("voice_speed", 0.9)            # by voice: shown, not saved again
+        QtTest.QTest.qWait(500)
+        self.assertEqual((w.speed.value(), changed), (0.9, ["voice_speed=1.5"]))
+
+    def test_subtitles_stay_as_long_as_the_voice(self):
+        s = Subtitles(app)
+        self.addCleanup(s.hide)
+        s.change("A long sentence, spoken slowly.", 48.0)
+        self.assertGreater(s.timer.interval(), 48000)
+        s.change("A short one.", 1.5)
+        self.assertEqual(s.timer.interval(), 30000)
+        s.change("Only to be read.", 0)
+        self.assertEqual(s.timer.interval(), 2000 + 350 * 4)
 
 
 class OwnVoiceTest(unittest.TestCase):

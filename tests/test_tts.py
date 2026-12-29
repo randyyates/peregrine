@@ -18,9 +18,10 @@ class Kokoro:
     def __init__(self):
         self.made = []
 
-    def create_timed(self, text, voice, **_):
+    def create_timed(self, text, voice, speed=1, **_):
         self.made.append((text, voice))
-        return np.full(2400 * len(text), 0.5), 24000, [types.SimpleNamespace(phoneme=c, start=i / 10) for i, c in enumerate(text)]
+        return np.full(round(2400 / speed) * len(text), 0.5), 24000, \
+            [types.SimpleNamespace(phoneme=c, start=i / 10 / speed) for i, c in enumerate(text)]
 
 
 @unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
@@ -28,11 +29,21 @@ class PickUpTest(unittest.TestCase):
     def test_the_rest_of_a_sentence_in_another_voice_is_made_anew(self):
         k = Kokoro()
         self.addCleanup(w.SPOKEN.clear)
-        w.SPOKEN.append(("one two three", "bm_george", *w.make(k, "one two three", "bm_george", 1)))
+        w.SPOKEN.append(("one two three", "bm_george", 1, *w.make(k, "one two three", "bm_george", 1)))
         w.make(k, "two three", "bm_george", 1)
         self.assertEqual(k.made, [("one two three", "bm_george")])              # the same sound goes on
         w.make(k, "two three", "bf_emma", 1)
         self.assertEqual(k.made[1:], [("two three", "bf_emma")])
+
+    def test_the_rest_of_a_sentence_at_another_speed_is_made_anew(self):
+        k = Kokoro()
+        self.addCleanup(w.SPOKEN.clear)
+        w.SPOKEN.append(("one two three", "bm_george", 1, *w.make(k, "one two three", "bm_george", 1)))
+        slow, _ = w.make(k, "two three", "bm_george", 1)
+        fast, marks = w.make(k, "two three", "bm_george", 2)
+        self.assertEqual(k.made[1:], [("two three", "bm_george")])
+        self.assertAlmostEqual(len(slow) / len(fast), 2, 1)
+        self.assertEqual(marks, [[0, 0], [0.2, 4]])                             # when its words are heard, at that speed
 
 
 @unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
@@ -82,6 +93,13 @@ class SpeakTest(unittest.TestCase):
             w.speak(self.kokoro, w.turn, {"say": text})
         self.assertEqual((self.said, len(threads)), (["One.", "Two.", "Three."], 1))
         self.assertNotIn(threading.current_thread(), threads)        # the next sentence is made while one plays
+
+    def test_it_tells_how_long_a_sentence_takes_at_its_speed(self):
+        told = []
+        w.emit = lambda ev, **kw: told.append((kw["secs"], kw["marks"]))
+        for speed in (0.5, 1, 2):
+            w.speak(self.kokoro, w.turn, {"say": "One two.", "speed": speed})
+        self.assertEqual(told, [(1.6, [[0, 0], [0.8, 4]]), (0.8, [[0, 0], [0.4, 4]]), (0.4, [[0, 0], [0.2, 4]])])
 
     def test_a_voice_that_fails_is_told(self):
         def create_timed(*a, **kw):

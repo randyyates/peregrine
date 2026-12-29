@@ -24,7 +24,7 @@ subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonne
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
                                       effort=low (or medium, high, xhigh, max: how much the model thinks before it acts),
                                       task_list=on|off (show the task list in the window),
-                                      voice_name=bm_george, voice_speed=1.25
+                                      voice_name=bm_george, voice_speed=1.25 (0.5 to 2, or faster, slower, normal)
 
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
 task is scheduled, the computer does not sleep and the screen does not lock.
@@ -40,7 +40,7 @@ from .rules import Rules
 from .silence import Silence, wish
 from .tasks import Tasks
 from .watcher import Reporter, Watcher
-from .voice import HUSH, NAME, QUIET, SAMPLE, Interruption, Voice, events, hushes, murmur, phantom, stops, switch, without_echo, woken
+from .voice import HUSH, NAME, QUIET, SAMPLE, Interruption, Voice, events, hushes, murmur, pace, phantom, stops, switch, without_echo, woken
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -118,10 +118,16 @@ def parse_setting(text):
         if not value.isdigit() or not 300 <= int(value) <= 3000:
             raise ValueError(f"{name} is in milliseconds, from 300 to 3000")
         return name, int(value)
-    if kind is float:
-        if not 0.5 <= float(value) <= 2:
-            raise ValueError(f"{name} is between 0.5 and 2")
-        return name, float(value)
+    if name == "voice_speed":
+        if value in actions.PACES:
+            return name, actions.paced(value, keys.settings()[name], keys.DEFAULTS[name])
+        try:
+            speed = float(value)
+        except ValueError:
+            speed = 0
+        if not actions.SLOWEST <= speed <= actions.FASTEST:
+            raise ValueError(f"{name} is between {actions.SLOWEST} and {actions.FASTEST}, or one of: {', '.join(actions.PACES)}")
+        return name, speed
     return name, value
 
 
@@ -388,7 +394,7 @@ def serve(a):
         said = QtCore.Signal(str)
         window = QtCore.Signal()
         ready = QtCore.Signal(str)          # "ears" or "voice": see Splash
-        subtitle = QtCore.Signal(str, bool)
+        subtitle = QtCore.Signal(str, float)     # and the seconds that saying it takes; 0: it is not said
         quiet = QtCore.Signal(str, str)
         watches = QtCore.Signal(list)
         schedules = QtCore.Signal(list)
@@ -473,7 +479,7 @@ def serve(a):
                 voice.say(text, conf["voice_name"], conf["voice_speed"], quick=state == "say")
                 speech.tell("partials")     # so that the user can cut in
             elif conf["subtitles"] and not (silence.on and st["typed"]):
-                bridge.subtitle.emit(text, False)
+                bridge.subtitle.emit(text, 0)
         elif state == "thinking":
             if aloud():
                 voice.wake()
@@ -489,11 +495,11 @@ def serve(a):
         if e["ev"] == "start" and st.get("voiced"):
             print(f"voice began {(time.monotonic() - st.pop('voiced')) * 1000:.0f} ms after you stopped talking", flush=True)
         if e["ev"] == "start" and conf["subtitles"]:
-            bridge.subtitle.emit(e["text"], True)
+            bridge.subtitle.emit(e["text"], e["secs"])
         elif e["ev"] == "done":
             ear.forget()                    # what it made of this reply says nothing about the next
             speech.tell("whole")
-            bridge.subtitle.emit("", False)
+            bridge.subtitle.emit("", 0)
         elif e["ev"] == "error":
             show("error", e["text"])
 
@@ -521,10 +527,27 @@ def serve(a):
         rest, answer = voice.rest(), voice.text.removeprefix(SAMPLE).strip()
         return min(rest, answer, key=len)
 
-    def sample():
-        """Another voice was chosen: let it be heard. What Peregrine is saying goes on in it; otherwise it says a few words."""
-        if aloud() and not voice.hold:
-            voice.say(unsaid() or SAMPLE, conf["voice_name"], conf["voice_speed"])
+    def sample(alone=True):
+        """Another voice or speed was chosen: let it be heard. What Peregrine is saying goes on in it; otherwise it says a few
+        words, if alone: nothing else will be said."""
+        if aloud() and not voice.hold and (text := unsaid() or alone and SAMPLE):
+            voice.say(text, conf["voice_name"], conf["voice_speed"])
+            speech.tell("partials")
+
+    def change_pace(text, how, cut):
+        """The user said to speak faster or slower. cut: they cut in with it. What was left unsaid goes on at the new speed, from
+        the word where it stopped; if there is nothing, or no difference to hear, a few words tell them."""
+        show("said", text)
+        agent.missed.append(f"The user said: {text} (done already)")
+        before, rest = conf["voice_speed"], voice.rest() if cut else unsaid()
+        setting(f"voice_speed={how}", False)
+        same = conf["voice_speed"] == before
+        if same or not rest:
+            show("say", {"normal": "This is my normal speed.", True: "This is as fast as I can speak.", False: "This is as slowly as I can speak."}
+                 ["normal" if how == "normal" else "fast" in how] if same or how == "normal" else
+                 "I'll speak faster from now on." if "fast" in how else "I'll speak more slowly from now on.")
+        if rest and aloud():
+            voice.say(rest, conf["voice_name"], conf["voice_speed"])
             speech.tell("partials")
 
     def preview(name):
@@ -566,7 +589,8 @@ def serve(a):
                 "words have settled. If they were not talking to you, write continue: then it is said as it was" if lost() else ""
         return ""
 
-    def setting(text):
+    def setting(text, alone=True):
+        """alone: nothing else will be said about it."""
         if text in ("silent=on", "silent=off"):         # for now only: never saved
             return silent(text == "silent=on")
         if text in ("enrol=on", "enrol=off"):
@@ -586,8 +610,8 @@ def serve(a):
             tasks.save()
         if name == "voice" and st["speech"]:
             voice.warm() if value else voice.stop()
-        if name == "voice_name":
-            sample()
+        if name in ("voice_name", "voice_speed"):
+            sample(alone)
         if name == "wake" and not st["on"] and st["speech"]:
             with changing:
                 if not st["on"]:            # still
@@ -853,9 +877,11 @@ def serve(a):
             show("said", text)
             show("say", "I'm listening.")
 
-    def request(text, early=False):
-        """Something the user said to it, or typed."""
+    def request(text, early=False, cut=False):
+        """Something the user said to it, or typed. cut: they cut in on it with that."""
         what = switch(text)
+        if how := pace(text, cut or voice.speaking):
+            return change_pace(text, how, cut)
         if wish(text) is not None:
             show("said", text)
             return silent(wish(text), True)
@@ -1095,7 +1121,7 @@ def serve(a):
             if (not st["on"] or st["paused"] or silence.on or lesson.on or st.get("locked")
                     or own or voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
                     or not text or phantom(text) or not gate.mine(e, conf) or switch(text)
-                    or wish(text) is not None or hushes(text) or agent.question):
+                    or wish(text) is not None or hushes(text) or pace(text) or agent.question):
                 return
             if not agent.job:
                 recollection.think(text)
@@ -1168,6 +1194,7 @@ def serve(a):
                 return
             if text and voice.speaking and (st["on"] or quiet):
                 cut_in(text) if st["on"] else voice.stop()
+            cut = voice.hold
             if kind == "final" and voice.hold:
                 if not text:                # a noise, or its own voice after all
                     return carry_on()
@@ -1188,7 +1215,7 @@ def serve(a):
                 show("said", heard)
                 return show("say", "Yes?")
         st["heard"] = time.monotonic()
-        if kind == "maybe" and (switch(text) or wish(text) is not None or hushes(text) and idle()):
+        if kind == "maybe" and (switch(text) or pace(text, cut) or wish(text) is not None or hushes(text) and idle()):
             return                          # nothing to plan
         if kind == "maybe":
             print(f"heard in {e['ms']} ms: {text}", flush=True)
@@ -1203,7 +1230,7 @@ def serve(a):
             agent.resume()
         elif kind == "final":
             only_talk = quiet and stop and idle() and not (asking or "").rstrip().endswith("?")
-            request(text, early=early)
+            request(text, early=early, cut=cut)
             if only_talk:                   # "stop", and there was nothing to stop but its talking
                 shut_up()
 
@@ -1236,7 +1263,7 @@ def serve(a):
         st["problem"] = f"{e}. Using claude:sonnet"
     agent = Agent(desktop, first, show, lambda q: carry.recall(q, history, apps, facts, tasks), Phrases(history),
                   saying, apps.about, apps.learn, aside=aside, draw=bridge.draw.emit,
-                  screens=lambda: desktop.monitors() or overlay.named, lessons=lessons, setting=setting)
+                  screens=lambda: desktop.monitors() or overlay.named, lessons=lessons, setting=lambda text: setting(text, False))
     agent.lost = lost
     agent.sequences = lambda: kept("sequences.json")
     reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,

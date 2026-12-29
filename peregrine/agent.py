@@ -363,6 +363,11 @@ class Agent:
         self.show("acting", "I'll keep listening until you say I can stop by myself" if on else
                   "I'll stop listening by myself after two quiet minutes again")
 
+    def pace(self, how):
+        """Speak faster or slower from now on: one of actions.PACES, or a number. A setting: it lasts."""
+        self.setting(f"voice_speed={how}")
+        self.show("acting", f"My speaking speed: {how}")
+
     def open_board(self, where, glass):
         """Put up the board, or close it, put it aside or bring it back. Returns what the model should know, or None."""
         if where in ("off", "aside", "back"):
@@ -836,6 +841,8 @@ class Agent:
                         return self.mark(verb, args, job)
                     if verb == "stay":
                         return self.stay(*args)
+                    if verb == "pace":
+                        return self.pace(*args)
                     if verb == "board" and args[0] in ("off", "aside", "back"):
                         self.open_board(*args)
                         state["did"] += args[0] != "off"     # the screen changes: look again

@@ -48,6 +48,30 @@ def switch(text):
         return "resume"
 
 
+ASKED = r"(?:(?:can|could|would|will) you |i want you to |i'd like you to |please |just |try to )*"
+HOW = r"(?:(?P<bit>(?:just )?a (?:little )?bit|a little|slightly|somewhat|a tad) |(?:(?P<lot>much|a lot|way|far)|even) )?"
+SPEEDS = [re.compile(p) for p in (
+    rf"(?:speak|talk) {HOW}(?:(?P<up>faster|quicker|more quickly|fast|quickly)|(?P<down>slower|more slowly|slow|slowly))",
+    rf"you(?:'re| are)? (?:speak|talk|speaking|talking) {HOW}too (?:(?P<down>fast|quickly)|(?P<up>slow|slowly))",
+    r"(?:(?P<up>speed up)|(?P<down>slow down)) (?:your (?:speech|voice|talking)|when you(?:'re| are)? (?:speak|talk|speaking|talking))",
+    r"(?:speak|talk) (?:as (?:(?P<most>fast|quickly)|(?P<least>slow|slowly)) as (?:you can|possible))",
+    r"(?:speak|talk) at (?:your |the |a )?(?P<normal>normal|usual|default|regular) (?:speed|pace|rate)")]
+SHORT = re.compile(rf"(?:go )?{HOW}(?:(?P<up>faster|quicker|speed up)|(?P<down>slower|slow down))")      # of its speech only if it is speaking
+
+
+def pace(text, speaking=False):
+    """One of actions.PACES when all the user said is to speak faster or slower, else None. Decided here, never by a model.
+    speaking: they cut in on it, so that "faster" alone is about its speech too."""
+    said = re.match(rf"{NAMED}{ASKED}(.*?){AFTER}(?: from now on)?{AFTER}$", actions.plain(text), re.S)[1]
+    m = next(filter(None, (p.fullmatch(said) for p in [*SPEEDS, *[SHORT] * speaking])), None)
+    if not m:
+        return None
+    is_ = {name for name, words in m.groupdict().items() if words}
+    if is_ & {"most", "least", "normal"}:
+        return "normal" if "normal" in is_ else "fastest" if "most" in is_ else "slowest"
+    return ("a bit " if "bit" in is_ else "much " if "lot" in is_ else "") + ("faster" if "up" in is_ else "slower")
+
+
 def woken(text, resting=False):
     """What follows its name, if that wakes it, else None. Resting, it must be greeted: the user asked it not to listen, so a
     mention of the name is not a call."""

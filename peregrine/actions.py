@@ -142,6 +142,11 @@ def parse(line):
         if word not in ("on", "off"):
             raise ValueError(f'{verb} needs "on" or "off": {line}')
         return verb, [word == "on"]
+    if verb == "pace":
+        word = rest.strip().strip('"').strip().lower()
+        if word not in PACES and not (re.fullmatch(r"\d(?:\.\d+)?", word) and SLOWEST <= float(word) <= FASTEST):
+            raise ValueError(f'pace needs one of {", ".join(PACES)}, or a number from {SLOWEST} to {FASTEST}: {line}')
+        return verb, [word]
     if verb == "teach":
         subject = rest.strip().strip('"').strip()
         if not subject:
@@ -314,6 +319,16 @@ def told(question, heard):
     risky = [m.end() for m in GRAVE.finditer(question)]
     pause = risky and re.search(r"[.,;!?](?!\w)|\s(?:saying|telling|asking)\b", question[risky[-1]:])
     return question[:risky[-1] + pause.start() if pause else len(question)] in heard
+
+
+SLOWEST, FASTEST = 0.5, 2                   # how fast it can speak: what the voice model takes
+PACES = {"a bit faster": 0.1, "faster": 0.25, "much faster": 0.5, "fastest": FASTEST,
+         "a bit slower": -0.1, "slower": -0.25, "much slower": -0.5, "slowest": -FASTEST, "normal": None}
+
+
+def paced(name, now, normal):
+    """The speed of speech that one of PACES means when it is now that."""
+    return normal if PACES[name] is None else round(max(SLOWEST, min(FASTEST, now + PACES[name])), 2)
 
 
 def plain(text):
