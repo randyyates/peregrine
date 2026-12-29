@@ -167,6 +167,10 @@ class Link:
             followers.remove(q)
 
 
+def background(command, log):
+    return command, {}
+
+
 def start():
     pass
 

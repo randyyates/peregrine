@@ -10,6 +10,25 @@ SHORTCUTS = {"new_tab": "cmd+t", "next_tab": "ctrl+tab", "previous_tab": "ctrl+s
              "paste": "cmd+v", "save": "cmd+s", "select_all": "cmd+a", "restore_tab": "cmd+shift+t"}
 
 
+APP = os.path.expanduser("~/Applications/Peregrine.app")        # made by install-mac.sh
+
+
+def app_checkout():
+    """The folder whose code Peregrine.app runs, or None if there is no such app."""
+    try:
+        with open(os.path.join(APP, "Contents", "Resources", "checkout")) as f:
+            return f.read().rstrip("\n")
+    except OSError:
+        return None
+
+
+def how_to_allow(pane):
+    """What the user has to do for a permission. It belongs to Peregrine.app, or else to the terminal it was started in."""
+    who = "switch on Peregrine" if os.environ.get("PEREGRINE_APP") else "allow the app you start Peregrine from, such as Terminal"
+    again = "quit Peregrine and open it again" if os.environ.get("PEREGRINE_APP") else "quit that app and start Peregrine again"
+    return f"In System Settings, Privacy & Security, {pane}, {who}. Then {again}"
+
+
 def key_codes(names):
     return keys.codes(names)
 

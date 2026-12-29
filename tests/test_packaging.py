@@ -1,4 +1,4 @@
-import contextlib, hashlib, io, os, stat, subprocess, tempfile, unittest
+import contextlib, hashlib, io, os, plistlib, shutil, stat, subprocess, sys, sysconfig, tempfile, unittest
 from unittest import mock
 from peregrine import backends, paths, prepare
 
@@ -32,6 +32,74 @@ class StartScriptTest(unittest.TestCase):
         out = self.start("Darwin", PEREGRINE_PYTHON="")
         self.assertEqual((out.returncode, out.stdout), (1, ""))
         self.assertIn("./install-mac.sh", out.stderr)
+
+
+class MacAppTest(unittest.TestCase):
+    """Peregrine.app: permissions must go to it, and not to Python or to a terminal."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = os.path.realpath(tmp.name)
+        self.app = f"{self.home}/Applications/Peregrine.app"
+        os.makedirs(f"{self.app}/Contents/Resources")
+        os.makedirs(f"{self.app}/Contents/MacOS")
+
+    def belongs_to(self, folder):
+        with open(f"{self.app}/Contents/Resources/checkout", "w") as f:
+            f.write(folder + "\n")
+
+    def test_starting_goes_through_the_app_of_the_same_checkout(self):
+        desktop, system = backends.load("desktop", "mac"), backends.load("system", "mac")
+        env = {k: v for k, v in os.environ.items() if k != "PEREGRINE_PYTHON"}
+        command = ["/code/run-peregrine", "--serve", "--window"]
+        with mock.patch.object(system, "APP", self.app), mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(desktop.background(command, "/log"), (command, {}))        # no app
+            self.belongs_to("/other")
+            self.assertEqual(desktop.background(command, "/log"), (command, {}))
+            self.belongs_to("/code")
+            self.assertEqual(desktop.background(command, "/log"), (["/usr/bin/open", "-n", "-W", self.app, "--args", "--serve", "--window"],
+                                                                   {"PEREGRINE_LOG": "/log"}))
+            self.assertIn("-g", desktop.background(command[:2], "/log")[0])             # without a window, nothing comes to the front
+            with mock.patch.dict(os.environ, PEREGRINE_PYTHON="/python"):
+                self.assertEqual(desktop.background(command, "/log"), (command, {}))
+
+    def test_whom_to_allow(self):
+        system = backends.load("system", "mac")
+        with mock.patch.dict(os.environ, PEREGRINE_APP="1"):
+            self.assertIn("switch on Peregrine.", system.how_to_allow("Microphone"))
+        with mock.patch.dict(os.environ, PEREGRINE_APP=""):
+            self.assertIn("such as Terminal", system.how_to_allow("Microphone"))
+
+    def test_what_the_app_says_of_itself(self):
+        with open(f"{HERE}/packaging/mac/Info.plist", "rb") as f:
+            info = plistlib.load(f)
+        self.assertEqual(info["CFBundleIdentifier"], "io.github.randyyates.peregrine")
+        self.assertTrue(info["NSMicrophoneUsageDescription"])
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("clang")
+                         and os.path.exists(f"{sysconfig.get_config_var('INCLUDEPY')}/Python.h")
+                         and os.path.exists(f"{sys.base_prefix}/lib/{sysconfig.get_config_var('LDLIBRARY')}"), "needs a Mac, clang and a Python to embed")
+    def test_the_launcher_runs_python_within_itself(self):
+        code, program = f"{self.home}/code", f"{self.app}/Contents/MacOS/Peregrine"
+        os.makedirs(f"{code}/peregrine")
+        with open(f"{code}/peregrine/app.py", "w") as f:
+            f.write("import os, sys, subprocess\ndef main():\n    print(sys.argv[1:], sys.executable, os.getcwd(), os.environ.get('PEREGRINE_LOG'), flush=True)\n"
+                    "    print(subprocess.check_output(['/bin/ps', '-o', 'comm=', '-p', str(os.getpid())], text=True).strip(), flush=True)\n"
+                    "    subprocess.run([sys.executable, '-c', 'import sys; print(sys.prefix)'])\n    sys.exit(3)\n")
+        self.belongs_to(code)
+        venv = f"{self.home}/.local/share/peregrine/app"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True)
+        subprocess.run(["clang", "-Wall", "-Werror", f"-I{sysconfig.get_config_var('INCLUDEPY')}", f"{HERE}/packaging/mac/launcher.c", "-o", program], check=True)
+        log = f"{self.home}/log"
+        out = subprocess.run([program, "--serve", "a b"], env={"HOME": self.home, "PATH": "/usr/bin:/bin", "PEREGRINE_LOG": log}, capture_output=True, text=True)
+        with open(log) as f:
+            said = f.read()
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (3, "", ""), said)
+        self.assertEqual(said.splitlines(), [f"['--serve', 'a b'] {venv}/bin/python {code} None", program, venv])
+        os.rename(code, code + "2")
+        out = subprocess.run([program], env={"HOME": self.home}, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("its folder has moved", out.stderr)
 
 
 class PathsTest(unittest.TestCase):

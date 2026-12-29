@@ -144,8 +144,8 @@ def start_in_background(link, *flags):
     if os.path.exists(LOG):
         os.unlink(LOG)                      # apps it launched earlier may still write to the old one
     with os.fdopen(os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "w") as log:
-        p = subprocess.Popen([f"{ROOT}/run-peregrine", "--serve", *flags], stdout=log, stderr=log,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
+        argv, env = backends.load("desktop").background([f"{ROOT}/run-peregrine", "--serve", *flags], LOG)
+        p = subprocess.Popen(argv, env={**os.environ, **env}, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
     end = time.monotonic() + START
     while READY not in (log := read_log()):         # its link opens earlier, and it may still fail then
         if p.poll() is not None:

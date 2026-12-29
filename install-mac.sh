@@ -9,9 +9,10 @@ link=$HOME/.local/bin/peregrine
 bundle=$HOME/Applications/Peregrine.app
 ours() { [ -L "$link" ] && [ "$(readlink "$link")" = "$here/run-peregrine" ]; }
 our_bundle() { grep -qs io.github.randyyates.peregrine "$bundle/Contents/Info.plist"; }
+forget() { for what in ScreenCapture Accessibility Microphone; do tccutil reset "$what" io.github.randyyates.peregrine >/dev/null 2>&1 || true; done; }
 if [ "${1:-}" = --remove ]; then
   if ours; then rm "$link"; fi
-  if our_bundle; then rm -rf "$bundle"; fi
+  if our_bundle; then forget; rm -rf "$bundle"; fi
   rm -rf "$app"
   echo "Removed the peregrine command and its Python. The project folder is untouched."
   exit
@@ -19,6 +20,7 @@ fi
 PATH=$PATH:$HOME/.local/bin:$HOME/.cargo/bin
 command -v uv >/dev/null || { echo "Missing: the uv command. Install it with: curl -LsSf https://astral.sh/uv/install.sh | sh" >&2; exit 1; }
 command -v claude >/dev/null || { echo "Missing: the claude command, signed in" >&2; exit 1; }
+xcode-select -p >/dev/null 2>&1 || { echo "Missing: Apple's command line tools. Install them with: xcode-select --install" >&2; exit 1; }
 if [ -e "$link" ] || [ -L "$link" ]; then
   ours || { echo "$link is something else already: move it away first" >&2; exit 1; }
 fi
@@ -30,37 +32,25 @@ uv pip install --python "$app/bin/python" PySide6==6.12.1 "pyobjc-framework-Coco
   "pyobjc-framework-ScreenCaptureKit==$v" "pyobjc-framework-CoreMedia==$v" "pyobjc-framework-ApplicationServices==$v"
 mkdir -p "$(dirname "$link")"
 ln -sf "$here/run-peregrine" "$link"
-# Peregrine.app in ~/Applications, so that it is in Launchpad and Spotlight. It starts this folder's code, whatever it is now.
+# Peregrine.app in ~/Applications, so that it is in Launchpad and Spotlight, and has permissions of its own. It runs this
+# folder's code, whatever it is now. macOS takes a changed app for another one and asks for its permissions again: so it is made
+# anew only if what goes into it has changed.
+parts=$here/packaging/mac
+arch=$("$app/bin/python" -c 'import platform; print(platform.machine())')
+stamp=$( { echo "$here $arch"; cat "$parts/launcher.c" "$parts/Info.plist" "$here/assets/peregrine.svg"; } | shasum -a 256 | cut -d' ' -f1)
 if [ -e "$bundle" ] && ! our_bundle; then
   echo "$bundle is something else already: left alone" >&2
-else
-  rm -rf "$bundle"
-  mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-  cat > "$bundle/Contents/MacOS/Peregrine" <<END
-#!/bin/sh
-# Started from Finder, the PATH has none of the user's own commands, such as claude and uv.
-PATH=\$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:\$PATH
-export PATH
-exec "$here/run-peregrine" "\$@"
-END
-  chmod +x "$bundle/Contents/MacOS/Peregrine"
-  cat > "$bundle/Contents/Info.plist" <<END
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleName</key><string>Peregrine</string>
-  <key>CFBundleDisplayName</key><string>Peregrine</string>
-  <key>CFBundleIdentifier</key><string>io.github.randyyates.peregrine</string>
-  <key>CFBundleExecutable</key><string>Peregrine</string>
-  <key>CFBundleIconFile</key><string>Peregrine</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$(cat "$here/VERSION")</string>
-  <key>LSMinimumSystemVersion</key><string>12.0</string>
-  <key>NSMicrophoneUsageDescription</key><string>Peregrine listens for what you ask it.</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict></plist>
-END
-  icons=$(mktemp -d)/Peregrine.iconset
+elif [ "$(cat "$bundle/Contents/Resources/stamp" 2>/dev/null)" != "$stamp" ] || ! codesign --verify --strict "$bundle" 2>/dev/null; then
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  new=$work/Peregrine.app
+  mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
+  cp "$parts/Info.plist" "$new/Contents/Info.plist"
+  echo "$here" > "$new/Contents/Resources/checkout"
+  echo "$stamp" > "$new/Contents/Resources/stamp"
+  headers=$("$app/bin/python" -c 'import sysconfig; print(sysconfig.get_config_var("INCLUDEPY"))')
+  clang -O2 -Wall -arch "$arch" -mmacosx-version-min=14.0 -I"$headers" "$parts/launcher.c" -o "$new/Contents/MacOS/Peregrine"
+  icons=$work/Peregrine.iconset
   mkdir -p "$icons"
   if "$app/bin/python" - "$here/assets/peregrine.svg" "$icons" <<'END'
 import sys
@@ -80,9 +70,15 @@ for size in (16, 32, 128, 256, 512):
         painter.end()
         image.save(f"{sys.argv[2]}/icon_{size}x{size}{suffix}.png")
 END
-  then iconutil -c icns "$icons" -o "$bundle/Contents/Resources/Peregrine.icns"
+  then iconutil -c icns "$icons" -o "$new/Contents/Resources/Peregrine.icns"
   fi
-  rm -rf "$(dirname "$icons")"
+  codesign --force --sign - "$new"
+  # What was allowed to the app before no longer counts, but would still be shown as switched on.
+  if [ -e "$bundle" ]; then forget; fi
+  rm -rf "$bundle"
+  mkdir -p "$(dirname "$bundle")"
+  mv "$new" "$bundle"
   touch "$bundle"
+  echo "Peregrine.app is new: when you open it, macOS asks for Screen Recording, Accessibility and the Microphone. Switch on Peregrine in each."
 fi
 echo "Installed. Open Peregrine from Launchpad or Spotlight, or run: peregrine --help"

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Peregrine's own version is not here: with every change of this file, macOS asks for all permissions again. -->
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Peregrine</string>
+  <key>CFBundleDisplayName</key><string>Peregrine</string>
+  <key>CFBundleIdentifier</key><string>io.github.randyyates.peregrine</string>
+  <key>CFBundleExecutable</key><string>Peregrine</string>
+  <key>CFBundleIconFile</key><string>Peregrine</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Peregrine listens for what you ask it.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Peregrine works in other apps when you ask it to.</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>

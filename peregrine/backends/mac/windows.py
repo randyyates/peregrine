@@ -1,7 +1,7 @@
 """Peregrine's own windows on a Mac, and the shortcut that works everywhere."""
 import ctypes, ctypes.util
 import AppKit, objc
-from Foundation import NSProcessInfo
+from Foundation import NSAppleEventManager, NSObject, NSProcessInfo
 from PySide6 import QtCore, QtGui, QtWidgets
 
 EVERYWHERE = AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces | AppKit.NSWindowCollectionBehaviorFullScreenAuxiliary | \
@@ -44,6 +44,22 @@ class Prepare(QtCore.QObject):
             if y != widget.y():
                 widget.move(widget.x(), round(y))
         return False
+
+
+class Reopen(NSObject):
+    def opened_reply_(self, event, reply):
+        self.show()
+
+
+def on_reopen(show):
+    """Call show() when the user opens Peregrine.app while it runs: macOS then starts nothing, and tells the one there is."""
+    it = Reopen.alloc().init()
+    it.show = show
+    KEPT.append(it)
+    # Once Qt's loop runs: before that, AppKit would put its own handler in place of ours.
+    QtCore.QTimer.singleShot(0, lambda: NSAppleEventManager.sharedAppleEventManager()
+                             .setEventHandler_andSelector_forEventClass_andEventID_(
+                                 it, "opened:reply:", int.from_bytes(b"aevt"), int.from_bytes(b"rapp")))
 
 
 class Kind(ctypes.Structure):

@@ -208,6 +208,15 @@ class Link:
         self.client.follow(on_status, on_gone, begin)
 
 
+def background(command, log):
+    """Through Peregrine.app, if it is there for this same checkout: started by macOS itself, it has its own permissions,
+    also when the peregrine command is used in a terminal."""
+    if os.environ.get("PEREGRINE_PYTHON") or system.app_checkout() != os.path.dirname(command[0]):
+        return command, {}
+    return ["/usr/bin/open", "-n", "-W", *([] if "--window" in command else ["-g"]), system.APP, "--args", *command[1:]], \
+        {"PEREGRINE_LOG": log}
+
+
 def start():
     pass                                    # Qt runs the main loop, and that is all macOS needs
 
@@ -224,5 +233,6 @@ def prepare_window(widget, kind):
 
 def register_shortcut(desktop, label, on_press):
     from . import windows
+    windows.on_reopen(desktop.handlers["Window"])
     if not windows.register_shortcut(on_press):
         print(f"{system.FACTS['shortcut']} is taken by another app: use the window or the menu bar", flush=True)

@@ -964,6 +964,13 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.shown, ["screen", "input"])   # the settings open once each
         self.assertEqual(Eye.made, [])
 
+    def test_all_permissions_that_are_missing_are_asked_for_at_once(self):
+        self.allowed.update(screen=False, input=False)
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "Screen & System Audio Recording"):
+                self.screen.open()
+        self.assertEqual(self.shown, ["screen", "input"])
+
     def test_no_picture(self):
         Eye.first, screen.FIRST = None, 0.1
         self.addCleanup(setattr, screen, "FIRST", 5)

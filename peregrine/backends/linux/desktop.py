@@ -982,6 +982,10 @@ class Link:
         loop.run()
 
 
+def background(command, log):
+    return command, {}
+
+
 def start():
     """GLib's loop, which D-Bus and GStreamer need, in a thread of its own beside Qt's."""
     threading.Thread(target=GLib.MainLoop().run, daemon=True).start()

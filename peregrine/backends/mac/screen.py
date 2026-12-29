@@ -5,6 +5,7 @@ import ApplicationServices
 import ScreenCaptureKit as SC
 from Foundation import NSObject
 from ... import sight
+from . import system
 
 EDGE = 1536                                 # longest side of the frames Claude sees
 CLIP, CLIP_EDGE = 12, 768                   # pictures in a recording, and their longest side: about 5000 tokens in all
@@ -26,6 +27,8 @@ def allowed(what):
 def show_settings(what):
     if what == "screen":
         Quartz.CGRequestScreenCaptureAccess()       # puts the app in that list, for the user to turn on
+    else:                                           # the same
+        ApplicationServices.AXIsProcessTrustedWithOptions({ApplicationServices.kAXTrustedCheckOptionPrompt: True})
     subprocess.run(["/usr/bin/open", f"x-apple.systempreferences:com.apple.preference.security?{PANES[what][1]}"])
 
 
@@ -150,12 +153,12 @@ class Screen:
     def need(self, what):
         if allowed(what):
             return
-        if what not in self.asked:
-            self.asked.add(what)
-            show_settings(what)
+        for each in PANES:                  # all that is missing at once: the user goes there only once
+            if each not in self.asked and not allowed(each):
+                self.asked.add(each)
+                show_settings(each)
         pane, _, purpose = PANES[what]
-        raise RuntimeError(f"Peregrine may not {purpose} yet. In System Settings, Privacy & Security, {pane}, allow the app you "
-                           "start Peregrine from, such as Terminal. Then quit that app and start Peregrine again")
+        raise RuntimeError(f"Peregrine may not {purpose} yet. {system.how_to_allow(pane)}")
 
     def open(self):
         with self.opening:

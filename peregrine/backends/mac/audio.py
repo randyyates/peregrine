@@ -3,7 +3,7 @@ Mac's own graphics processor, or on the main one of an Intel Mac. Only the speec
 are imported where they are used."""
 import importlib, os, platform, sys, threading, time
 from .. import whisper
-from . import coreaudio
+from . import coreaudio, system
 
 LOOK = 1                                    # seconds between looks at which microphone is the default
 AHEAD = 0.1                                 # seconds of sound that a program may write ahead of what is heard
@@ -191,8 +191,7 @@ class Nothing:
 def record(name, channels, rate):
     allowed = coreaudio.permission()
     if allowed not in (coreaudio.ALLOWED, coreaudio.NOT_ASKED):      # macOS would only give silence
-        raise RuntimeError("Peregrine may not use the microphone yet. In System Settings, Privacy & Security, Microphone, allow the "
-                           "app you start Peregrine from, such as Terminal. Then quit that app and start Peregrine again")
+        raise RuntimeError("Peregrine may not use the microphone yet. " + system.how_to_allow("Microphone"))
 
     def find(sd):
         return {"device": next(i for i, d in enumerate(sd.query_devices()) if d["name"] == name and d["max_input_channels"])}

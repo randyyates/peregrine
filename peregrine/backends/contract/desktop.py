@@ -131,6 +131,11 @@ class Link:
         it returns true. on_gone() is called if Peregrine quits meanwhile (or is not running), and ends it too."""
 
 
+def background(command, log):
+    """How to run a command that starts Peregrine in the background: (the command to run instead, what to add to its
+    environment). It must go on until Peregrine quits, and what Peregrine prints must end up in the file log."""
+
+
 def start():
     """Start what this system needs running beside Qt, before the window opens."""
 
