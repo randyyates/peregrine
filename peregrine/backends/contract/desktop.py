@@ -149,6 +149,11 @@ def prepare_window(widget, kind):
     Qt's own flags do not. Called at the end of its constructor."""
 
 
+def to_front(widget):
+    """The user asked for this window, which Qt has just shown and raised: put it before other apps' windows, with the
+    keyboard, as far as Qt does not."""
+
+
 def register_shortcut(desktop, label, on_press):
     """Call on_press when the user presses the global shortcut (FACTS["shortcut"] by default). Call it from Qt's
     thread, once the QApplication exists."""

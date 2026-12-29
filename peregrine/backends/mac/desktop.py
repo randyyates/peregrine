@@ -231,6 +231,11 @@ def prepare_window(widget, kind):
     windows.Prepare(widget, kind)
 
 
+def to_front(widget):
+    from . import windows
+    windows.to_front()
+
+
 def register_shortcut(desktop, label, on_press):
     from . import windows
     windows.on_reopen(desktop.handlers["Window"])

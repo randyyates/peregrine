@@ -1,5 +1,5 @@
 """Peregrine's own windows on a Mac, and the shortcut that works everywhere."""
-import ctypes, ctypes.util
+import ctypes, ctypes.util, os
 import AppKit, objc
 from Foundation import NSAppleEventManager, NSObject, NSProcessInfo
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -10,12 +10,25 @@ SPACE, OPTION = 49, 0x0800                  # Carbon's numbers
 KEPT = []                                   # what must live as long as Peregrine
 
 
+def stay_out_of_the_dock():
+    """In the menu bar only, however it was started: Info.plist says so too, but only for Peregrine.app."""
+    if AppKit.NSApp.activationPolicy() != AppKit.NSApplicationActivationPolicyAccessory:
+        AppKit.NSApp.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)
+
+
 def application():
-    app = QtWidgets.QApplication(["peregrine"])
+    # Qt makes every program an app with an icon in the Dock, for a moment also one whose Info.plist says otherwise.
+    quiet = "QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"
+    had = os.environ.get(quiet)
+    os.environ[quiet] = "1"
+    try:
+        app = QtWidgets.QApplication(["peregrine"])
+    finally:                                # not for the programs that Peregrine starts
+        os.environ.pop(quiet) if had is None else os.environ.update({quiet: had})
     QtGui.QFont.insertSubstitution("Noto Sans", app.font().family())
     app.setApplicationName("peregrine")
     app.setApplicationDisplayName("Peregrine")
-    AppKit.NSApp.setActivationPolicy_(AppKit.NSApplicationActivationPolicyAccessory)     # in the menu bar, not in the Dock
+    stay_out_of_the_dock()
     # macOS slows down programs that show no window; ours listens and keeps time.
     KEPT.append(NSProcessInfo.processInfo().beginActivityWithOptions_reason_(
         AppKit.NSActivityUserInitiatedAllowingIdleSystemSleep, "Peregrine waits for you"))
@@ -25,6 +38,13 @@ def application():
 def pill_top(y, menu, camera):
     """Where the pill goes: below the menu bar, and below the camera even if the menu bar hides itself."""
     return max(y, max(menu, camera) + 10)
+
+
+def to_front():
+    """macOS does not make an app without a Dock icon the active one just because a window of it is raised: a window that was
+    already open stayed behind the others, without the keyboard."""
+    stay_out_of_the_dock()
+    AppKit.NSApp.activateIgnoringOtherApps_(True)
 
 
 class Prepare(QtCore.QObject):

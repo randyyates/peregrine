@@ -1772,6 +1772,7 @@ class Window(QtWidgets.QWidget):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        backends.load("desktop").to_front(self)
         self.box.setFocus()
 
     def closeEvent(self, event):            # its close button: keep running in the tray

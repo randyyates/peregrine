@@ -1005,3 +1005,7 @@ def application():
 
 def prepare_window(widget, kind):
     pass                                    # Qt's flags are enough on X11
+
+
+def to_front(widget):
+    pass

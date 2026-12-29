@@ -184,5 +184,9 @@ def prepare_window(widget, kind):
     pass
 
 
+def to_front(widget):
+    pass
+
+
 def register_shortcut(desktop, label, on_press):
     desktop.shortcut = on_press
