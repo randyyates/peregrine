@@ -27,6 +27,8 @@ subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonne
                                       theme=system (or light, dark: how the window looks),
                                       voice_name=bm_george, voice_speed=1.25 (0.5 to 2, or faster, slower, normal)
 
+  peregrine --phone pair              reach this Peregrine from the iPhone app (--phone alone: what else it can do)
+
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
@@ -233,6 +235,7 @@ def main():
     ap.add_argument("--set-key", metavar="VENDOR")
     ap.add_argument("--sign-in", action="store_true")
     ap.add_argument("--sign-out", action="store_true")
+    ap.add_argument("--phone", nargs="*", metavar="WHAT")
     a = ap.parse_args()
     if a.setup:
         try:
@@ -255,6 +258,9 @@ def main():
         if a.sign_out:
             done = chatgpt.sign_out()
             return print("Signed out" if done else "Signed out here. OpenAI could not be told: you can end the access in ChatGPT's settings")
+        if a.phone is not None:
+            from . import phone
+            return sys.exit(phone.command(a.phone, link, up)) if a.phone else print(phone.HELP)
         if a.set_key:
             if not (planner.VENDORS.get(a.set_key) or (0, 0))[1]:
                 sys.exit(f"{a.set_key} does not use a key")

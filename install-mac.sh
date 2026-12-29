@@ -29,7 +29,8 @@ v=13.1
 # On an Intel Mac, CoreMedia 13 does not load ("Library not loaded: libswiftCoreMedia.dylib"), and the others go with it.
 [ "$("$app/bin/python" -c 'import platform; print(platform.machine())')" != x86_64 ] || v=12.2.1
 uv pip install --python "$app/bin/python" PySide6==6.12.1 "pyobjc-framework-Cocoa==$v" "pyobjc-framework-Quartz==$v" \
-  "pyobjc-framework-ScreenCaptureKit==$v" "pyobjc-framework-CoreMedia==$v" "pyobjc-framework-ApplicationServices==$v"
+  "pyobjc-framework-ScreenCaptureKit==$v" "pyobjc-framework-CoreMedia==$v" "pyobjc-framework-ApplicationServices==$v" \
+  websockets==17.4 cryptography==51.0.1 segno==1.6.6          # for the iPhone app: see peregrine/phone.py
 mkdir -p "$(dirname "$link")"
 ln -sf "$here/run-peregrine" "$link"
 # Peregrine.app in ~/Applications, so that it is in Launchpad and Spotlight, and has permissions of its own. It runs this
