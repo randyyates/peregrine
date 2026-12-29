@@ -95,6 +95,8 @@ class Agent:
         self.told, self.missed = "", []     # the last such note given; what was said on both sides without the model
         self.phrases = {} if phrases is None else phrases   # replies to questions, and whether they meant yes
         self.job, self.question, self.lock = None, None, threading.RLock()
+        self.waits = lambda: (SILENCE, QUESTION_MOST)   # how long a question waits: longer while the user is away, at the phone
+        self.unasked = lambda: None         # told when a question no longer waits
         self.jobs = queue.Queue()
         self.dropped = ""                   # what the model must be told about its last reply
         self.acting = False
@@ -1419,10 +1421,14 @@ class Agent:
         self.told_user(what)
         self.show("confirm", what)
         start = quiet = time.monotonic()
-        while not q[0].wait(0.1) and time.monotonic() - quiet < SILENCE and time.monotonic() - start < QUESTION_MOST:
+        while not q[0].wait(0.1):
+            silence, most = self.waits()    # asked each time round: the phone may come or go meanwhile
+            if time.monotonic() - quiet >= silence or time.monotonic() - start >= most:
+                break
             if self.talking():
                 quiet = time.monotonic()    # it counts from when the question has been read out, and nobody is talking
         self.question = None
+        self.unasked()
         return q[1], q[2]
 
     def _meaning(self, what, answer, cancelled, grave=False):

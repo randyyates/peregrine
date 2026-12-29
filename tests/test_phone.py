@@ -208,14 +208,18 @@ class Host:
                  "choices": [[e, e.title()] for e in ("low", "medium", "high", "xhigh", "max")]}]
 
     def __init__(self):
-        self.asked, self.answered, self.set_to, self.on = [], [], [], []
+        self.asked, self.answered, self.set_to, self.on, self.notes = [], [], [], [], []
         self.settings_list = json.loads(json.dumps(self.SETTINGS))
 
-    def ask(self, text):
+    def ask(self, text, rid=None, others=()):
         self.asked.append(text)
+        self.others = list(others)
 
-    def answer(self, qid, text):
+    def answer(self, qid, text, rid=None):
         self.answered.append((qid, text))
+
+    def note(self, who, to, text):
+        self.notes.append((who, to, text))
 
     def set(self, name, value):
         self.set_to.append((name, value))
@@ -478,6 +482,25 @@ class PhoneTest(unittest.TestCase):
         a.say({"do": "answer", "id": "x2", "question": qid, "text": "yes"})
         self.assertIsNone(a.next(lambda m: m.get("id") == "x2")["error"])
         self.assertEqual(self.host.answered, [(qid, "yes")])
+
+    def test_a_group_conversation(self):
+        """Talking with several Peregrines at once: requests to both, notes of what the other heard and said."""
+        a, _ = self.paired()
+        all_ = a.hello(unb64(phone.load(phone.PAIRED)["key"]))
+        self.assertEqual(all_["features"], ["note"])
+        a.say({"do": "ask", "id": "g1", "text": "What is on your list?", "with": ["Emma"]})
+        a.next(lambda m: m.get("id") == "g1")
+        self.assertEqual(self.host.others, ["Emma"])
+        self.p.message("said", "What is on your list?", request="g1")
+        self.assertEqual(a.next(lambda m: "message" in m)["message"]["request"], "g1")
+        a.say({"do": "note", "id": "n1", "from": "Emma", "to": [], "text": "Mine has two tasks."})
+        a.say({"do": "note", "id": "n1", "from": "Emma", "to": [], "text": "Mine has two tasks."})    # again: once only
+        a.say({"do": "note", "id": "n2", "from": "Randy", "to": ["Emma"], "text": "Emma, book the train."})
+        a.say({"do": "note", "id": "n3", "from": 3, "text": "x"})
+        self.assertIsNone(a.next(lambda m: m.get("id") == "n2")["error"])
+        self.assertEqual(a.next(lambda m: m.get("id") == "n3")["error"], "That note is not complete.")
+        self.assertEqual(self.host.notes, [("Emma", [], "Mine has two tasks."), ("Randy", ["Emma"], "Emma, book the train.")])
+        self.assertEqual(self.host.asked, ["What is on your list?"])            # a note is never carried out
 
     def test_unpairing_cuts_the_phone_off(self):
         a, code = self.paired()

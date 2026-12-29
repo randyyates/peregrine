@@ -11,6 +11,7 @@ import base64, collections, hashlib, json, os, platform, queue, random, re, sock
 from . import keys, paths
 
 PROTOCOL = 1
+FEATURES = ["note"]     # additions to protocol 1 that this side has: see "Several Peregrines" in docs/protocol.md
 TOPIC = "io.github.randyyates.peregrine.phone"      # the app's bundle identifier, for Apple's notifications
 STATUS = os.path.join(paths.DATA, "phone-status.json")
 
@@ -371,15 +372,17 @@ class Transcript:
             for kind, text, when in list(entries)[-KEEP:]:
                 self._add(kind, text, when)
 
-    def _add(self, kind, text, when=None):
+    def _add(self, kind, text, when=None, request=None):
         self.n += 1
         m = {"n": self.n, "kind": kind, "text": str(text)[:TEXT], "when": int(when or time.time())}
+        if request:
+            m["request"] = request              # Randy's words, from this request of the phone's
         self.messages.append(m)
         return m
 
-    def add(self, kind, text, when=None):
+    def add(self, kind, text, when=None, request=None):
         with self.lock:
-            return self._add(kind, text, when)
+            return self._add(kind, text, when, request)
 
     def clear(self):
         with self.lock:
@@ -421,7 +424,8 @@ def valid(setting, value):
 
 # ---- the phone, for the running Peregrine ----
 class Phone:
-    """host has: ask(text), answer(question_id, text), set(name, value), each returning None or a reason in words;
+    """host has: ask(text, request_id, others), answer(question_id, text, request_id), note(who, to, text) and set(name, value),
+    each returning None or a reason in words; others: the other Peregrines that got the same request at once;
     settings(), the list of SETTING (protocol 4.6); connected(on), told when the phone comes or goes. Called on a thread
     of this module's own, one request at a time: they must not wait long."""
 
@@ -493,9 +497,9 @@ class Phone:
             self._status()
         self._byes()
 
-    def message(self, kind, text, when=None):
-        """Something said: kind is said, say, confirm or error."""
-        m = self.transcript.add(kind, text, when)
+    def message(self, kind, text, when=None, request=None):
+        """Something said: kind is said, say, confirm or error. request: the phone's request that Randy's words came from."""
+        m = self.transcript.add(kind, text, when, request)
         self._post({"message": m})
         return m
 
@@ -544,12 +548,13 @@ class Phone:
     def _settings(self):
         try:
             return list(self.host.settings())
-        except Exception:
+        except Exception as e:              # nothing to change from the phone, then; the kind only, never the values
+            print(f"phone: no settings: {type(e).__name__}", flush=True)
             return []
 
     def _all(self):
         me = identity()
-        return self.transcript.all(protocol=PROTOCOL, id=me["id"], name=me["name"], question=self.question)
+        return self.transcript.all(protocol=PROTOCOL, features=FEATURES, id=me["id"], name=me["name"], question=self.question)
 
     def _status(self):
         r = self.rooms.get("paired")
@@ -688,7 +693,7 @@ class Phone:
         if do == "settings":
             self.convo["settings"] = True
             return self._seal(room, {"settings": self._settings()})
-        if do not in ("ask", "answer", "set", "push") or not isinstance(rid, str):
+        if do not in ("ask", "answer", "set", "push", "note") or not isinstance(rid, str):
             return
         if rid in self.done:
             if self.done[rid] is ...:
@@ -722,11 +727,17 @@ class Phone:
             if len(text) > ASK_MOST:
                 return "That is too long."
         if do == "ask":
-            return self.host.ask(text)
+            others = [str(n)[:40] for n in r.get("with", []) if isinstance(n, str)][:10] if isinstance(r.get("with"), list) else []
+            return self.host.ask(text, r["id"], others)
+        if do == "note":
+            who, to = r.get("from"), r.get("to", [])
+            if not isinstance(who, str) or not isinstance(text, str) or not isinstance(to, list) or not text.strip():
+                return "That note is not complete."
+            return self.host.note(who[:40], [str(t)[:40] for t in to if isinstance(t, str)][:10], text[:TEXT])
         if do == "answer":
             if not self.question or r.get("question") != self.question["id"]:
                 return "That question no longer waits."
-            return self.host.answer(r["question"], text)
+            return self.host.answer(r["question"], text, r["id"])
         if do == "set":
             setting = next((s for s in self._settings() if s["name"] == r.get("name")), None)
             if not setting:
