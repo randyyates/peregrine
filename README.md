@@ -93,6 +93,9 @@ as "Peregrine (development)", with the command `peregrine-dev` (`./install.sh --
     uv pip install --reinstall --python .venv/bin/python onnxruntime-gpu
     ./install.sh
 
+For the iPhone app it also needs the system's packages python3-websockets (13 or later), python3-cryptography and python3-segno, and
+`ffmpeg` for its voice there.
+
 The packaged and the development Peregrine share your settings, vault and tasks. Only one can run at a time: quit one
 (`peregrine --quit` or `peregrine-dev --quit`) before you start the other.
 
@@ -356,7 +359,7 @@ Each Peregrine has one phone: pairing again replaces it. A paired phone can do w
 `pair` yourself, in your own terminal, and `unpair` on each computer if the phone is lost. While a phone is paired the computer does
 not go to sleep, so that it can be reached. While you talk to it from the phone, Peregrine does not speak aloud at the computer,
 and a question waits up to 10 minutes for your answer. The app reads its messages to you in the voice that this Peregrine has here
-(from a Mac; otherwise in a voice of the iPhone). It also shows the task list of each computer, and marks what needs you. While it works through the task list for you from the phone, the screen does
+(on Linux this takes `ffmpeg`; without it, in a voice of the iPhone). It also shows the task list of each computer, and marks what needs you. While it works through the task list for you from the phone, the screen does
 not lock.
 
 ## Privacy

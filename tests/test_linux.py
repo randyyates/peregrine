@@ -1,5 +1,5 @@
 """The parts of the Linux backend that need no Linux: its key codes, its words, and the commands it would run for sound."""
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 from peregrine import actions, backends
 from peregrine.backends import contract
@@ -20,6 +20,15 @@ class KeysTest(unittest.TestCase):
     def test_keystrokes(self):
         self.assertEqual(keys.keystrokes("aA!"), [(30, False), (30, True), (2, True)])
         self.assertIsNone(keys.keystrokes("é"))
+
+
+class PhoneSoundTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "there is no ffmpeg here")
+    def test_the_sound_for_the_phone_is_an_aac_file(self):
+        self.assertTrue(audio.PACKS)
+        made = audio.packed(b"\0\1" * 24000)                      # a second
+        self.assertEqual((made[0], made[1] & 0xF6), (0xFF, 0xF0))   # ADTS
+        self.assertLess(len(made), 8000)
 
 
 class StartTest(unittest.TestCase):

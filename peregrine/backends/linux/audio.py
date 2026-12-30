@@ -108,11 +108,12 @@ def play(rate):
                              "--latency-msec=40", "--client-name=Peregrine"], stdin=subprocess.PIPE)
 
 
-PACKS = False                               # no AAC encoder that every distribution has: the iPhone app reads aloud with its own voice
+PACKS = bool(shutil.which("ffmpeg"))        # without it the iPhone app reads aloud with a voice of its own
 
 
 def packed(pcm):
-    raise NotImplementedError
+    return subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0", "-c:a", "aac",
+                           "-b:a", "24k", "-f", "adts", "pipe:1"], input=pcm, capture_output=True, check=True, timeout=20).stdout
 
 
 def speech_packages():
