@@ -175,7 +175,7 @@ def dark():
 
 def faint():
     """For words that matter less. The systems' own grey for hints is too faint to read: macOS gives it a contrast of 1.8."""
-    return "#b0b6c2" if dark() else "#585e6a"
+    return "#b0b6c2" if dark() else "#484e5a"
 
 
 def look(widget, style):

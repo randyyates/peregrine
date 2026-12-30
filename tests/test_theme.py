@@ -1,7 +1,8 @@
 """The window's light and dark theme: that all of it can be read in both, that it follows the system, and what changes it."""
 import json, os, subprocess, sys, tempfile, unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
+from tests.qt_wait import wait
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import app as program, gui, keys
 from peregrine.voice import theme
@@ -42,9 +43,6 @@ def seen(widget, within):
             colors[c] = colors.get(c, 0) + 1
     back = QtGui.QColor(max(colors, key=colors.get))
     return max(gui.contrast(QtGui.QColor(c), back) for c in colors)
-
-
-wait = QtTest.QTest.qWait
 
 
 def unreadable(theme):

@@ -1,7 +1,8 @@
 import math, os, random, threading, time, unittest
 from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
+from tests.qt_wait import wait
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import gui, keys, paths
 from peregrine.gui import BACK, EDGE, NEAR, Overlay, Pill, Subtitles, dodge, Window, on_desktop, region_name, scale_for
@@ -360,10 +361,10 @@ class SpeedSettingTest(unittest.TestCase):
         w.speed.stepUp()
         w.set_option("voice_speed", 1.4)            # news of an earlier change does not undo the clicks
         self.assertEqual((w.speed.value(), changed), (1.5, []))
-        QtTest.QTest.qWait(500)
+        wait(500)
         self.assertEqual(changed, ["voice_speed=1.5"])      # one change, not two
         w.set_option("voice_speed", 0.9)            # by voice: shown, not saved again
-        QtTest.QTest.qWait(500)
+        wait(500)
         self.assertEqual((w.speed.value(), changed), (0.9, ["voice_speed=1.5"]))
 
     def test_subtitles_stay_as_long_as_the_voice(self):
