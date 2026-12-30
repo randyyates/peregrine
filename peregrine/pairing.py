@@ -5,7 +5,7 @@ The relay's key and the code pass through here and nowhere else: not the log, th
 import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
-T = QtCore.Qt
+T, SIZE = QtCore.Qt, QtWidgets.QSizePolicy.Policy
 QUIET = 4                                   # white modules around a QR code: scanners need them
 
 
@@ -37,10 +37,13 @@ class Code(QtWidgets.QWidget):
 
 
 class Pairing(QtWidgets.QDialog):
-    """act(what, *values): "pair", "relay" (its address and key, and then a code), "change" (ask for them again) or "stop"."""
+    """act(what, *values): "pair", "relay" (its address, its key, and whether to go on to a code), "change" (ask for them again)
+    or "stop"."""
     def __init__(self, parent, act):
         super().__init__(parent)
         self.act, self.ends, self.name = act, 0, ""
+        self.kept = ""                      # the address that is saved
+        self.only = False                   # open for the relay's address and key alone, not to pair
         self.setWindowTitle("Pair iPhone")
         self.setMinimumWidth(420)
         text = lambda words="": QtWidgets.QLabel(words, textFormat=T.PlainText, wordWrap=True)
@@ -91,12 +94,23 @@ class Pairing(QtWidgets.QDialog):
 
     def start(self):
         """A new code; the one before it no longer works."""
+        self._begin(False, "pair")
+
+    def ask_relay(self):
+        """The relay's address and key alone."""
+        self._begin(True, "change")
+
+    def _begin(self, only, what):
+        self.only = only
+        self.setWindowTitle("iPhone relay" if only else "Pair iPhone")
+        self.next.setText("Check and save" if only else "Continue")
         self._forget()
         self._turn(self.wait)
-        self.act("pair")
+        self.act(what)
 
     def tell(self, now):
         """What app.pairing() and the connection report. Every key is there only if it matters: "ask" (the relay's address so far),
+        "saved" (the relay took them) with "again" (a phone that must be paired anew, as it knows the old address),
         "code" (the QR code's rows), "ends", "name" (this Peregrine's) and "old" (a phone that is paired already); "done" (the
         phone that has paired), "gone" (another code took this one's place), "problem" (in words; "" once it is over)."""
         if not self.isVisible():
@@ -104,8 +118,15 @@ class Pairing(QtWidgets.QDialog):
         if "ask" in now:
             self._forget()
             self.address.setText(now["ask"])
+            self.key.setPlaceholderText("Saved. Leave empty to keep it" if now["ask"] else "64 characters")
+            self.kept = now["ask"]
             self._turn(self.relay)
             (self.key if now["ask"] else self.address).setFocus()
+        elif "saved" in now:
+            self._forget()
+            self.done_text.setText("✓ The relay answered and accepted the key. Both are saved." + (
+                f"\n\n{now['again']} still uses the old address: pair it again to reach this Peregrine." if now.get("again") else ""))
+            self._turn(self.done_text)
         elif "code" in now:
             self.key.clear()                # it is saved
             self.ends = now["ends"]
@@ -126,6 +147,8 @@ class Pairing(QtWidgets.QDialog):
             self._problem(now["problem"])
 
     def _turn(self, page):
+        for other in (self.wait, self.relay, self.scan, self.done_text):        # as high as this page, not as the highest one
+            other.setSizePolicy(other.sizePolicy().horizontalPolicy(), SIZE.Preferred if other is page else SIZE.Ignored)
         self.pages.setCurrentWidget(page)
         self._problem("")
         self.change.setVisible(page is self.scan)
@@ -146,12 +169,14 @@ class Pairing(QtWidgets.QDialog):
             self.wait.setText("One moment…")
 
     def _send_relay(self):
+        if not self.next.isEnabled():
+            return                          # Return, while it is asking the relay
         address, key = self.address.text().strip(), self.key.text()
-        if not address or not key.strip():
+        if not address or not key.strip() and address != self.kept:
             return self._problem("Enter the address and the key.")
-        self._problem("")
+        self._problem("Asking the relay…")
         self.next.setEnabled(False)
-        self.act("relay", address, key)
+        self.act("relay", address, key, not self.only)
 
     def _tick(self):
         left = int(self.ends - time.time())

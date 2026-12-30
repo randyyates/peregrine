@@ -49,12 +49,43 @@ class WindowTest(unittest.TestCase):
         d.address.setText(" wss://x.example/v1 ")
         d.key.setText(KEY)
         d.next.click()
-        self.assertEqual(self.asked[-1], ("relay", "wss://x.example/v1", KEY))
+        self.assertEqual(self.asked[-1], ("relay", "wss://x.example/v1", KEY, True))        # and then on to the code
+        self.assertIn("Asking the relay", d.problem.text())
+        d.key.returnPressed.emit()                              # once is enough
+        self.assertEqual(len(self.asked), 2)
         self.assertFalse(d.next.isEnabled())
         self.w.phone({"problem": "That is not a relay key"})
         self.assertEqual((d.problem.text(), d.next.isEnabled(), self.page()), ("That is not a relay key", True, d.relay))
         self.code()
         self.assertEqual((d.key.text(), d.problem.text()), ("", ""))
+
+    def test_the_relay_alone(self):
+        w, d = self.w, self.d
+        w.phone({"paired": "", "connected": False, "why": "", "relay": False})
+        self.assertIn("not set yet", w.phones.text())
+        w.relay.click()
+        self.assertEqual(self.asked, [("change",)])
+        w.phone({"ask": "wss://x.example/v1"})                  # there is one already: its key is not shown, but may stay
+        self.assertEqual((d.address.text(), d.key.text(), d.next.text()), ("wss://x.example/v1", "", "Check and save"))
+        self.assertIn("Saved", d.key.placeholderText())
+        d.address.setText("wss://y.example/v1")
+        d.next.click()
+        self.assertIn("Enter the address and the key", d.problem.text())        # the saved key goes to no other address
+        d.key.setText(KEY)
+        d.next.click()
+        self.assertEqual(self.asked[-1], ("relay", "wss://y.example/v1", KEY, False))
+        w.phone({"saved": True, "again": "Apple5"})
+        self.assertIs(self.page(), d.done_text)
+        self.assertRegex(d.done_text.text(), r"accepted the key(.|\n)*Apple5 still uses the old address")
+        self.assertEqual(d.key.text(), "")
+        d.close_button.click()
+        self.assertEqual(self.asked[-1][0], "relay")            # nothing to stop
+        w.relay.click()
+        w.phone({"ask": "wss://y.example/v1"})
+        d.next.click()
+        self.assertEqual(self.asked[-1], ("relay", "wss://y.example/v1", "", False))        # the saved ones, asked again
+        w.pair.click()
+        self.assertEqual((d.next.text(), d.windowTitle()), ("Continue", "Pair iPhone"))
 
     def test_it_expires_and_there_is_a_new_one(self):
         self.w.pair.click()
@@ -104,7 +135,7 @@ class WindowTest(unittest.TestCase):
         self.assertTrue(w.unpair.isHidden())
         for now, words in (({"connected": True, "why": ""}, "connected now"), ({"connected": False, "why": ""}, "not open"),
                            ({"connected": False, "why": "the relay cannot be reached"}, "relay cannot be reached"),
-                           ({"connected": False, "why": "the relay refused this Peregrine: check its key with peregrine --phone relay"}, "Check the relay's key")):
+                           ({"connected": False, "why": "the relay refused this Peregrine: check its key with peregrine --phone relay"}, "Press Relay… and check the key")):
             w.phone({"paired": "Apple5", **now})
             self.assertIn(words, w.phones.text())
             self.assertNotIn("--phone", w.phones.text())
@@ -157,13 +188,14 @@ def play():
     ui(lambda: enter("short"))
     until(lambda: "64" in d.problem.text())
     ui(lambda: enter("cd" * 32))                                 # well formed, but not this relay's
-    here(d.scan)
     until(lambda: "refused" in d.problem.text())
-    out["refused"] = d.problem.text()
+    out["refused"], out["kept nothing"] = d.problem.text(), phone.load(phone.RELAY) is None and d.pages.currentWidget() is d.relay
+    ui(lambda: enter(test_phone.KEY))                            # taken: on to the code by itself
+    here(d.scan)
     ui(d.change.click)
     here(d.relay)
     out["asked again"] = [d.address.text() == relay.url, d.key.text()]
-    ui(lambda: enter(test_phone.KEY))
+    ui(d.next.click)                                             # the saved key
     here(d.scan)
     def scan():
         code = dict(parse_qsl(urlsplit(codes[-1]).query))
@@ -186,10 +218,34 @@ def play():
     phone.unpair(); box["on"]["Set"]("phone=changed")
     until(lambda: "No iPhone" in w.phones.text())
     out["rows"] = len(real(codes[0]))
+    rooms = set(relay.rooms)
+    saved = phone.load(phone.RELAY)                              # Relay… by itself, on a computer that is set up
+    ui(w.relay.click)
+    here(d.relay)
+    ui(lambda: enter("cd" * 32))
+    until(lambda: "refused" in d.problem.text())
+    out["wrong key keeps"] = phone.load(phone.RELAY) == saved
+    ui(lambda: (d.address.setText("ws://127.0.0.1:9"), d.key.setText(test_phone.KEY), d.next.click()))
+    until(lambda: "Nothing answered" in d.problem.text())
+    out["silence keeps"] = phone.load(phone.RELAY) == saved
+    ui(lambda: enter(test_phone.KEY))
+    here(d.done_text)
+    out["saved"] = d.done_text.text()
+    ui(d.close_button.click)
+    slow, real_try = threading.Event(), phone.try_relay
+    phone.try_relay = lambda *a: slow.wait(10) and "ok"
+    ui(w.relay.click)
+    here(d.relay)
+    ui(lambda: enter("ef" * 32))
+    time.sleep(0.3)
+    ui(d.close)                                                 # closed while it asks: nothing changes afterwards
+    time.sleep(0.3); slow.set(); time.sleep(0.5)
+    out["closed keeps"] = phone.load(phone.RELAY) == saved
+    out["rooms left"] = len(set(relay.rooms) - rooms)
     log = open(os.path.expanduser("~/.local/state/peregrine/peregrine.log")).read() if os.path.exists(os.path.expanduser("~/.local/state/peregrine/peregrine.log")) else ""
     told = log + repr(statuses)
     out["leaks"] = [x[:4] for c in codes for x in (c, *(dict(parse_qsl(urlsplit(c).query))[k] for k in ("token", "secret", "room"))) if x in told] + \
-        [k[:4] for k in (test_phone.KEY, "cd" * 32) if k in told]
+        [k[:4] for k in (test_phone.KEY, "cd" * 32, "ef" * 32) if k in told]
     sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
     os._exit(0)
 
@@ -207,6 +263,10 @@ class AppTest(unittest.TestCase):
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         out = json.loads(line.split("RESULT ", 1)[1])
         self.assertNotIn("--phone", out["refused"])
+        self.assertIn("answered, but refused this key", out["refused"])
+        self.assertEqual([out[k] for k in ("kept nothing", "wrong key keeps", "silence keeps", "closed keeps")], [True] * 4)
+        self.assertIn("answered and accepted the key", out["saved"])
+        self.assertEqual(out["rooms left"], 0)                  # the tries leave none behind
         self.assertEqual(out["asked again"], [True, ""])        # the key is never shown again
         self.assertEqual((out["pair"], out["name"]), ([{"ok": True}], "Ada"))
         self.assertIn("Paired with Phone", out["done"])

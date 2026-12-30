@@ -274,6 +274,34 @@ class VectorTest(unittest.TestCase):
 
 
 @unittest.skipIf(MISSING, MISSING)
+class TryTest(unittest.TestCase):
+    def test_what_the_relay_says_to_its_address_and_key(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from websockets.sync.server import serve
+        relay = Relay()
+        self.addCleanup(relay.stop)
+        self.assertEqual(phone.try_relay(relay.url, f" {KEY.upper()} "), "ok")
+        self.assertEqual(relay.rooms, {})                       # nothing is left behind
+        self.assertEqual(phone.try_relay(relay.url, "cd" * 32), "refused")
+        quiet = serve(lambda c: c.recv() and time.sleep(1), "127.0.0.1", 0)
+
+        class Page(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+        site = HTTPServer(("127.0.0.1", 0), Page)
+        for server in (quiet, site):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+        self.assertEqual(phone.try_relay(f"ws://127.0.0.1:{quiet.socket.getsockname()[1]}", KEY, wait=0.3), "strange")
+        self.assertEqual(phone.try_relay(f"ws://127.0.0.1:{site.server_port}", KEY), "strange")
+        self.assertEqual(phone.try_relay("ws://127.0.0.1:9", KEY), "silent")
+
+
+@unittest.skipIf(MISSING, MISSING)
 class PhoneTest(unittest.TestCase):
     def setUp(self):
         SECRETS.clear()
