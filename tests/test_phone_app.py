@@ -145,7 +145,7 @@ class PhoneAppTest(unittest.TestCase):
         self.assertTrue(line, run.stdout[-4000:] + run.stderr[-4000:])
         out = json.loads(line.split("RESULT ", 1)[1])
         self.assertEqual(out["holds"]["sleep"], "The iPhone app can reach Peregrine")
-        self.assertEqual(out["all"], {"name": "George", "features": ["note"]})
+        self.assertEqual(out["all"], {"name": "George", "features": ["note", "speech"]})
         self.assertEqual(out["r1"], {"id": "q1", "error": None})
         self.assertEqual([(m["kind"], m["text"], m.get("request")) for m in out["m1"]],
                          [("said", "Which date did they say?", "q1"), ("say", "The ninth.", None)])

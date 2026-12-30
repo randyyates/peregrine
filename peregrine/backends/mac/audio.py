@@ -1,7 +1,7 @@
 """macOS: microphones through PortAudio (the sounddevice package), sound through CoreAudio, speech on the
 Mac's own graphics processor, or on the main one of an Intel Mac. Only the speech workers have those packages: the rest of Peregrine loads this file too, so they
 are imported where they are used."""
-import importlib, os, platform, sys, threading, time
+import importlib, os, platform, subprocess, sys, tempfile, threading, time
 from .. import whisper
 from . import coreaudio, system
 
@@ -215,6 +215,24 @@ def play(rate):
 
 def intel():
     return platform.machine() == "x86_64"
+
+
+PACKS = True
+
+
+def packed(pcm):
+    """By macOS's own afconvert, which works on files: they are there for a moment, in a folder that only the user can read."""
+    import wave
+    with tempfile.TemporaryDirectory() as folder:
+        wav, aac = os.path.join(folder, "a.wav"), os.path.join(folder, "a.aac")
+        with wave.open(wav, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(pcm)
+        subprocess.run(["/usr/bin/afconvert", wav, aac, "-f", "adts", "-d", "aac", "-b", "24000"], check=True, capture_output=True, timeout=20)
+        with open(aac, "rb") as f:
+            return f.read()
 
 
 def speech_packages():

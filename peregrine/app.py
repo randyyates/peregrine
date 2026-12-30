@@ -639,6 +639,10 @@ def serve(a):
                 run(setting)(f"{name}={'on' if value is True else 'off' if value is False else value}")
 
         settings = staticmethod(lambda: phone_settings())
+        # Reading aloud on the phone, in this Peregrine's voice, whether or not it speaks here.
+        speaks = staticmethod(lambda: bool(st["speech"] and backends.load("audio").PACKS))
+        speak = staticmethod(lambda rid, text, out: voice.make(rid, text, conf["voice_name"], conf["voice_speed"], out))
+        hush = staticmethod(lambda rid: voice.drop(rid))
 
         @staticmethod
         def connected(on):

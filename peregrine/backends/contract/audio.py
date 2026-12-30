@@ -23,6 +23,13 @@ def play(rate):
     """Start playing: an object with stdin (raw 16-bit little-endian mono sound), kill() and wait()."""
 
 
+PACKS = False                               # whether packed() works here
+
+
+def packed(pcm):
+    """24000 samples a second of 16-bit mono sound as a small AAC file (ADTS), for the iPhone app. Only the voice worker calls it."""
+
+
 def speech_packages():
     """The uv pip commands that set up the speech libraries, in order: [([words after "uv pip"], text to show for
     the step, or None)], with "{python}" where the venv's Python goes."""

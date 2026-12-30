@@ -12,6 +12,7 @@ from . import keys, paths
 
 PROTOCOL = 1
 FEATURES = ["note"]     # additions to protocol 1 that this side has: see "Several Peregrines" in docs/protocol.md
+SOUND = 11000           # bytes of sound in one message: with its two layers of base64 it stays below MOST, and is never cut again
 TOPIC = "io.github.randyyates.peregrine.phone"      # the app's bundle identifier, for Apple's notifications
 STATUS = os.path.join(paths.DATA, "phone-status.json")
 
@@ -388,6 +389,11 @@ class Transcript:
         with self.lock:
             self.messages.clear()
 
+    def spoken(self, n):
+        """The text of that message, if Peregrine said it."""
+        with self.lock:
+            return next((m["text"] for m in self.messages if m["n"] == n and m["kind"] != "said"), "")
+
     @staticmethod
     def fit(page, rest=0):
         while page and len(json.dumps(page)) + rest > ALL_MOST - 500:
@@ -425,7 +431,9 @@ def valid(setting, value):
 # ---- the phone, for the running Peregrine ----
 class Phone:
     """host has: ask(text, request_id, others), answer(question_id, text, request_id), note(who, to, text) and set(name, value),
-    each returning None or a reason in words; others: the other Peregrines that got the same request at once;
+    each returning None or a reason in words; speaks(), whether it can make sound for the phone, then speak(request_id, text,
+    out), which calls out(sound in base64 or None, whether it is the last) as voice.Voice.make() does, and hush(request_id);
+    others: the other Peregrines that got the same request at once;
     settings(), the list of SETTING (protocol 4.6); connected(on), told when the phone comes or goes. Called on a thread
     of this module's own, one request at a time: they must not wait long."""
 
@@ -440,6 +448,7 @@ class Phone:
         self.done = collections.OrderedDict()   # request id: error, or ... while it runs
         self.repeats = collections.Counter()    # request id: how often it came again while it ran
         self.work = queue.Queue()
+        self.aloud = set()                      # the ids of what is being made for the phone to read aloud
         self.notify = notify
         self.paired = None
         self.relay = None
@@ -562,7 +571,7 @@ class Phone:
 
     def _all(self):
         me = identity()
-        return self.transcript.all(protocol=PROTOCOL, features=FEATURES, id=me["id"], name=me["name"], question=self.question)
+        return self.transcript.all(protocol=PROTOCOL, features=FEATURES + ["speech"] * bool(self.host.speaks()), id=me["id"], name=me["name"], question=self.question)
 
     def _status(self):
         write_status(paired=(self.paired or {}).get("name", ""), relay=bool(self.relay), connected=self.connected,
@@ -570,6 +579,8 @@ class Phone:
         self.changed()
 
     def _gone(self):
+        for rid in list(self.aloud):
+            self._hush(rid)
         if self.convo:
             self.convo = None
             self.picked = False
@@ -701,6 +712,10 @@ class Phone:
         if do == "settings":
             self.convo["settings"] = True
             return self._seal(room, {"settings": self._settings()})
+        if do == "speak" and isinstance(rid, str):
+            return self._speak(room, rid, r.get("n"))
+        if do == "hush" and isinstance(rid, str):
+            return self._hush(rid)
         if do not in ("ask", "answer", "set", "push", "note") or not isinstance(rid, str):
             return
         if rid in self.done:
@@ -713,6 +728,29 @@ class Phone:
         while len(self.done) > DONE:
             self.done.popitem(last=False)
         self.work.put((room, r))
+
+    def _speak(self, room, rid, n):
+        """The phone reads a message aloud with this Peregrine's voice: its sound, piece by piece, sealed like all else."""
+        text = self.transcript.spoken(n)
+        if not text or not self.host.speaks():
+            return self._seal(room, {"speech": {"id": rid, "data": None, "last": True}})
+        self.aloud.add(rid)
+
+        def pass_on(data, last):
+            if rid not in self.aloud:
+                return
+            if last:
+                self.aloud.discard(rid)
+            sound = base64.b64decode(data) if data else b""
+            for i in range(0, len(sound) or 1, SOUND):
+                more = i + SOUND < len(sound)
+                self._seal(room, {"speech": {"id": rid, "data": b64(sound[i:i + SOUND]) if data else None, "more": more, "last": last and not more}})
+        self.host.speak(rid, text, lambda data, last: room.post("call", lambda: pass_on(data, last)))
+
+    def _hush(self, rid):
+        if rid in self.aloud:
+            self.aloud.discard(rid)
+            self.host.hush(rid)
 
     def _worker(self):
         while True:

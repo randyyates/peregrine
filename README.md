@@ -355,11 +355,12 @@ there. The settings page also shows which iPhone is paired, and **Remove…** cu
 Each Peregrine has one phone: pairing again replaces it. A paired phone can do what you can do by talking to Peregrine, so run
 `pair` yourself, in your own terminal, and `unpair` on each computer if the phone is lost. While a phone is paired the computer does
 not go to sleep, so that it can be reached. While you talk to it from the phone, Peregrine does not speak aloud at the computer,
-and a question waits up to 10 minutes for your answer. While it works through the task list for you from the phone, the screen does
+and a question waits up to 10 minutes for your answer. The app reads its messages to you in the voice that this Peregrine has here
+(from a Mac; otherwise in a voice of the iPhone). While it works through the task list for you from the phone, the screen does
 not lock.
 
 ## Privacy
-- **Sound stays on your computer.** Speech is recognised and spoken there.
+- **Sound stays on your computer.** Speech is recognised and spoken there. The one exception is the iPhone app: see below.
 - **Your voice profile**, if you make one, is a list of 256 numbers in `~/.local/share/peregrine/voice-profile.json` that only you can
   read. It is compared on your computer and never sent; the sentences you read are not saved. Delete the file to remove it.
 - **Your words and your screen go to the model you chose** (Anthropic, unless you change it): each request sends its text and a
@@ -380,7 +381,8 @@ not lock.
 - **API keys** are kept in the desktop keyring, never in this folder.
 - **The iPhone app**: what you say there is turned into text on the phone, and the text goes through your relay on AWS to the
   Peregrine you talk to, encrypted from end to end: the relay sees only when the phone and a computer are connected and how much
-  they send, never what. In a conversation with several Peregrines, each one is also told, through the phone, what the others
+  they send, never what. When the app reads aloud, this computer makes the sound of Peregrine's voice and sends it the same way,
+  encrypted like the text; what its microphone hears is never sent. In a conversation with several Peregrines, each one is also told, through the phone, what the others
   were told and said. Notifications go from your computer to Apple, and say only which computer has a question or news, never its
   words. The pairing keys are in the keyring here and in the phone's keychain, on that phone only.
 - **Scheduled tasks** send their text and screenshots to your model like any request. Background tasks, and the writing of their

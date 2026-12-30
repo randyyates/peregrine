@@ -108,6 +108,13 @@ def play(rate):
                              "--latency-msec=40", "--client-name=Peregrine"], stdin=subprocess.PIPE)
 
 
+PACKS = False                               # no AAC encoder that every distribution has: the iPhone app reads aloud with its own voice
+
+
+def packed(pcm):
+    raise NotImplementedError
+
+
 def speech_packages():
     return [(["install", "--python", "{python}", *PACKAGES],
              "Setting up speech (2 of 4): downloading the libraries, about 4 GB. This takes a while"),

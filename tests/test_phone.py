@@ -230,6 +230,17 @@ class Host:
     def connected(self, on):
         self.on.append(on)
 
+    can_speak = True
+
+    def speaks(self):
+        return self.can_speak
+
+    def speak(self, rid, text, out):
+        self.aloud = (rid, text, out)
+
+    def hush(self, rid):
+        self.hushed = rid
+
 
 class VectorTest(unittest.TestCase):
     @unittest.skipIf(MISSING, MISSING)
@@ -487,7 +498,7 @@ class PhoneTest(unittest.TestCase):
         """Talking with several Peregrines at once: requests to both, notes of what the other heard and said."""
         a, _ = self.paired()
         all_ = a.hello(unb64(phone.load(phone.PAIRED)["key"]))
-        self.assertEqual(all_["features"], ["note"])
+        self.assertEqual(all_["features"], ["note", "speech"])
         a.say({"do": "ask", "id": "g1", "text": "What is on your list?", "with": ["Emma"]})
         a.next(lambda m: m.get("id") == "g1")
         self.assertEqual(self.host.others, ["Emma"])
@@ -501,6 +512,42 @@ class PhoneTest(unittest.TestCase):
         self.assertEqual(a.next(lambda m: m.get("id") == "n3")["error"], "That note is not complete.")
         self.assertEqual(self.host.notes, [("Emma", [], "Mine has two tasks."), ("Randy", ["Emma"], "Emma, book the train.")])
         self.assertEqual(self.host.asked, ["What is on your list?"])            # a note is never carried out
+
+    def test_a_message_is_read_aloud_in_its_own_voice(self):
+        import base64
+        a, code = self.paired()
+        m = self.p.message("say", "The door is locked.")
+        a.hello(unb64(phone.load(phone.PAIRED)["key"]))
+        sizes, send = [], phone.Room.send
+        sound = lambda: a.next(lambda x: "speech" in x)["speech"]
+        with mock.patch.object(phone.Room, "send", lambda r, obj: (sizes.append(len(json.dumps(obj))), send(r, obj))[1]):
+            a.say({"do": "speak", "id": "v1", "n": m["n"]})
+            until(lambda: getattr(self.host, "aloud", None))
+            rid, text, out = self.host.aloud
+            self.assertEqual((rid, text), ("v1", "The door is locked."))
+            first, second = os.urandom(25000), os.urandom(300)
+            out(base64.b64encode(first).decode(), False)
+            out(base64.b64encode(second).decode(), True)
+            got = [sound() for _ in range(4)]
+        self.assertEqual(b"".join(unb64(g["data"]) for g in got[:3]), first)
+        self.assertEqual(([(g["more"], g["last"]) for g in got], unb64(got[3]["data"])),
+                         ([(True, False), (True, False), (False, False), (False, True)], second))
+        self.assertLess(max(sizes), phone.MOST)
+        self.assertGreater(max(sizes), 15000)                                   # and none was cut once more
+        a.say({"do": "speak", "id": "v2", "n": m["n"]})                         # stopped on the phone
+        until(lambda: self.host.aloud[0] == "v2")
+        a.say({"do": "hush", "id": "v2"})
+        until(lambda: getattr(self.host, "hushed", "") == "v2")
+        self.host.aloud[2](base64.b64encode(b"late").decode(), True)
+        a.say({"do": "speak", "id": "v3", "n": 999})                            # there is no such message
+        self.assertEqual(sound(), {"id": "v3", "data": None, "last": True})     # and nothing of v2
+        said = self.p.message("said", "Lock the door.")
+        a.say({"do": "speak", "id": "v4", "n": said["n"]})                      # Randy's own words
+        self.assertIsNone(sound()["data"])
+        a.say({"do": "speak", "id": "v5", "n": m["n"]})
+        until(lambda: self.host.aloud[0] == "v5")
+        a.close()                                                               # the phone is gone: no more work for it
+        until(lambda: self.host.hushed == "v5")
 
     def test_unpairing_cuts_the_phone_off(self):
         a, code = self.paired()

@@ -1,5 +1,6 @@
 """The speech worker, with a stand-in for the voice model. It needs numpy, which the workers' Python has."""
-import os, sys, threading, types, unittest
+import base64, os, sys, threading, types, unittest
+from unittest import mock
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 try:
     import numpy as np
@@ -44,6 +45,28 @@ class PickUpTest(unittest.TestCase):
         self.assertEqual(k.made[1:], [("two three", "bm_george")])
         self.assertAlmostEqual(len(slow) / len(fast), 2, 1)
         self.assertEqual(marks, [[0, 0], [0.2, 4]])                             # when its words are heard, at that speed
+
+
+@unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
+class ForThePhoneTest(unittest.TestCase):
+    def make(self, text, i="a"):
+        got = []
+        with mock.patch.object(w, "emit", lambda ev, **kw: got.append((ev, kw))):
+            w.send_sounds(Kokoro(), {"make": text, "voice": "bf_emma", "speed": 1.25, "id": i})
+        return got
+
+    def test_each_sentence_comes_by_itself_and_nothing_is_played(self):
+        with mock.patch.object(w, "play", side_effect=AssertionError):
+            got = self.make("One is done. Two is not.")
+        self.assertEqual([(ev, kw["id"], kw["last"]) for ev, kw in got], [("sound", "a", False), ("sound", "a", True)])
+        self.assertTrue(base64.b64decode(got[0][1]["data"]).startswith(b"packed"))
+
+    def test_what_is_dropped_or_fails(self):
+        w.dropped.append("b")
+        self.assertEqual(self.make("One is done.", "b"), [])
+        self.assertEqual(self.make("…"), [("sound", {"id": "a", "data": None, "last": True})])
+        with mock.patch.object(w.audio, "packed", side_effect=OSError):
+            self.assertEqual(self.make("One."), [("sound", {"id": "a", "data": None, "last": True})])
 
 
 @unittest.skipUnless(np, "this Python has no numpy; the workers' own Python does")
