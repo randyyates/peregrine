@@ -3,7 +3,7 @@ import json, queue, re, sys, threading, time
 from . import actions, drawing, names, sight
 from .carry import Exchanges
 from .live import CHECKS, MOST, Live
-from .rules import WINS
+from .rules import usage, WINS
 from .silence import OVERHEARD
 from .watcher import squash
 
@@ -950,13 +950,17 @@ class Agent:
                         raise ValueError(f"a {'scheduled ' if auto else ''}task cannot change the user's rules, or speak for them")
                     if verb == "rule":
                         which, text, items = args
-                        text = self.rules.change(which, text, items, shown_rules) if which else self.rules.add(text, items)
+                        try:
+                            text = self.rules.change(which, text, items, shown_rules) if which else self.rules.add(text, items)
+                        except ValueError as e:
+                            self.show("acting", f"Rule {e}" if str(e).startswith("not saved") else str(e))
+                            raise
                         self.fit()
-                        return self.show("acting", f"Rule {'changed' if which else 'saved'}: {text}")
+                        return self.show("acting", f"Rule {'changed' if which else 'saved'}: {text} ({usage(self.rules.texts())})")
                     if verb == "unrule":
                         gone = self.rules.drop(*args, shown_rules)
                         self.fit()
-                        return self.show("acting", f"Rule dropped: {gone}")
+                        return self.show("acting", f"Rule dropped: {gone} ({usage(self.rules.texts())})")
                     if verb == "next":
                         return self.reports.next()
                     if verb == "unreport":
