@@ -231,6 +231,10 @@ class Host:
         self.on.append(on)
 
     can_speak = True
+    sheet = {"list": [], "held": "", "keep": True}
+
+    def tasks(self):
+        return self.sheet
 
     def speaks(self):
         return self.can_speak
@@ -498,7 +502,7 @@ class PhoneTest(unittest.TestCase):
         """Talking with several Peregrines at once: requests to both, notes of what the other heard and said."""
         a, _ = self.paired()
         all_ = a.hello(unb64(phone.load(phone.PAIRED)["key"]))
-        self.assertEqual(all_["features"], ["note", "speech"])
+        self.assertEqual(all_["features"], ["note", "tasks", "speech"])
         a.say({"do": "ask", "id": "g1", "text": "What is on your list?", "with": ["Emma"]})
         a.next(lambda m: m.get("id") == "g1")
         self.assertEqual(self.host.others, ["Emma"])
@@ -548,6 +552,22 @@ class PhoneTest(unittest.TestCase):
         until(lambda: self.host.aloud[0] == "v5")
         a.close()                                                               # the phone is gone: no more work for it
         until(lambda: self.host.hushed == "v5")
+
+    def test_the_task_list_comes_at_the_start_and_with_each_change(self):
+        a, code = self.paired()
+        k = unb64(phone.load(phone.PAIRED)["key"])
+        tasks = lambda within=5: a.next(lambda x: "tasks" in x, within)["tasks"]
+        a.hello(k)
+        self.assertEqual(tasks(), {"list": [], "held": "", "keep": True})
+        long = [{"n": n, "name": "n" * 89 + "é", "state": "waiting", "note": "ü" * 160} for n in range(1, 71)]
+        self.host.sheet = {"list": long, "held": "", "keep": True}
+        self.p.tasks_changed()
+        self.assertEqual(tasks()["list"], long)                                 # the longest there can be, in parts
+        self.p.tasks_changed()                                                  # nothing is new: nothing is sent
+        with self.assertRaises(AssertionError):
+            tasks(0.5)
+        a.hello(k)                                                              # a new conversation: again, though it is the same
+        self.assertEqual(tasks()["list"], long)
 
     def test_unpairing_cuts_the_phone_off(self):
         a, code = self.paired()

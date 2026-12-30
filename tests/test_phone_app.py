@@ -93,6 +93,7 @@ def play():
     a.hello(k)
     a.say({"do": "ask", "id": "b1", "text": "Book me the train to Utrecht."})
     until(lambda: app.box_tasks.next(), 15)
+    out["listed"] = a.next(lambda m: m.get("tasks", {}).get("list"), 10)["tasks"]
     until(lambda: holds["lock"] == "The task list goes on from the phone")
     a.close()                                   # he closes the app; the backlog goes on
     until(lambda: pushed, 30)
@@ -106,6 +107,7 @@ def play():
     until(lambda: not app.box_tasks.next(), 15)
     until(lambda: holds["lock"] != "The task list goes on from the phone")
     out["lock after"], out["sleep"] = holds["lock"], holds["sleep"]
+    out["listed again"] = [t["state"] for t in a.next(lambda m: [t["state"] for t in m.get("tasks", {}).get("list", [])] == ["done"], 10)["tasks"]["list"]]
     out["tasks"] = [r["name"] + " " + r["state"] for r in app.box_tasks.rows()]
     sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
     os._exit(0)
@@ -134,6 +136,9 @@ class PhoneAppTest(unittest.TestCase):
         self.assertEqual(out["lock after"], "")                           # the list is done: the screen may lock again
         self.assertEqual(out["sleep"], "The iPhone app can reach Peregrine")
         self.assertEqual(out["tasks"], ["Book the train done"])
+        self.assertEqual([(t["n"], t["name"]) for t in out["listed"]["list"]], [(1, "Book the train")])
+        self.assertTrue(out["listed"]["keep"])
+        self.assertEqual(out["listed again"], ["done"])
 
     def test_the_phone_with_the_whole_app(self):
         with tempfile.TemporaryDirectory() as home:
@@ -145,7 +150,7 @@ class PhoneAppTest(unittest.TestCase):
         self.assertTrue(line, run.stdout[-4000:] + run.stderr[-4000:])
         out = json.loads(line.split("RESULT ", 1)[1])
         self.assertEqual(out["holds"]["sleep"], "The iPhone app can reach Peregrine")
-        self.assertEqual(out["all"], {"name": "George", "features": ["note", "speech"]})
+        self.assertEqual(out["all"], {"name": "George", "features": ["note", "tasks", "speech"]})
         self.assertEqual(out["r1"], {"id": "q1", "error": None})
         self.assertEqual([(m["kind"], m["text"], m.get("request")) for m in out["m1"]],
                          [("said", "Which date did they say?", "q1"), ("say", "The ninth.", None)])

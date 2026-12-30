@@ -215,6 +215,12 @@ class Tasks:
                      ("With " if t["state"] == "handed" else "Needs you: ") + (t["note"] or "another agent" if t["state"] == "handed" else t["note"] or "your word")}
                     for t in [t for t in self.list if t["state"] != "done"] + done]
 
+    def sheet(self):
+        """For the iPhone app: the same rows in the same order, each with its note by itself, and why they wait."""
+        with self.lock:
+            notes = {t["n"]: t["note"] for t in self.list}
+            return {"list": [{"n": r["n"], "name": r["name"], "state": r["state"], "note": notes[r["n"]]} for r in self.rows()], "held": self.held()}
+
     # ---- keeping it ----
     def clear(self):
         with self.lock:

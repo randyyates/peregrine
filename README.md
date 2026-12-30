@@ -356,7 +356,7 @@ Each Peregrine has one phone: pairing again replaces it. A paired phone can do w
 `pair` yourself, in your own terminal, and `unpair` on each computer if the phone is lost. While a phone is paired the computer does
 not go to sleep, so that it can be reached. While you talk to it from the phone, Peregrine does not speak aloud at the computer,
 and a question waits up to 10 minutes for your answer. The app reads its messages to you in the voice that this Peregrine has here
-(from a Mac; otherwise in a voice of the iPhone). While it works through the task list for you from the phone, the screen does
+(from a Mac; otherwise in a voice of the iPhone). It also shows the task list of each computer, and marks what needs you. While it works through the task list for you from the phone, the screen does
 not lock.
 
 ## Privacy
@@ -382,7 +382,8 @@ not lock.
 - **The iPhone app**: what you say there is turned into text on the phone, and the text goes through your relay on AWS to the
   Peregrine you talk to, encrypted from end to end: the relay sees only when the phone and a computer are connected and how much
   they send, never what. When the app reads aloud, this computer makes the sound of Peregrine's voice and sends it the same way,
-  encrypted like the text; what its microphone hears is never sent. In a conversation with several Peregrines, each one is also told, through the phone, what the others
+  encrypted like the text; what its microphone hears is never sent. The task list goes the same way, and the phone keeps the last one,
+  to show it when this computer cannot be reached (not if `history` is off here). In a conversation with several Peregrines, each one is also told, through the phone, what the others
   were told and said. Notifications go from your computer to Apple, and say only which computer has a question or news, never its
   words. The pairing keys are in the keyring here and in the phone's keychain, on that phone only.
 - **Scheduled tasks** send their text and screenshots to your model like any request. Background tasks, and the writing of their

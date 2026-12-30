@@ -433,7 +433,7 @@ class Phone:
     """host has: ask(text, request_id, others), answer(question_id, text, request_id), note(who, to, text) and set(name, value),
     each returning None or a reason in words; speaks(), whether it can make sound for the phone, then speak(request_id, text,
     out), which calls out(sound in base64 or None, whether it is the last) as voice.Voice.make() does, and hush(request_id);
-    others: the other Peregrines that got the same request at once;
+    tasks(), the task list as Tasks.sheet() gives it, with "keep"; others: the other Peregrines that got the same request at once;
     settings(), the list of SETTING (protocol 4.6); connected(on), told when the phone comes or goes. Called on a thread
     of this module's own, one request at a time: they must not wait long."""
 
@@ -544,6 +544,21 @@ class Phone:
         if self.connected and self.convo.get("settings"):
             self._post({"settings": self._settings()})
 
+    def tasks_changed(self):
+        """The task list may be another one now. It is read when it is sent, so that what goes out last is the latest."""
+        room = self.rooms.get("paired")
+        if room and self.convo:
+            room.post("call", lambda: self._send_tasks(room))
+
+    def _send_tasks(self, room):
+        c = self.convo
+        if not c or not c["open"]:
+            return
+        tasks = self.host.tasks()
+        if tasks != c.get("tasks"):
+            c["tasks"] = tasks
+            self._seal(room, {"tasks": tasks})
+
     def cleared(self):
         """The history was cleared at the computer."""
         self.transcript.clear()
@@ -571,7 +586,7 @@ class Phone:
 
     def _all(self):
         me = identity()
-        return self.transcript.all(protocol=PROTOCOL, features=FEATURES + ["speech"] * bool(self.host.speaks()), id=me["id"], name=me["name"], question=self.question)
+        return self.transcript.all(protocol=PROTOCOL, features=FEATURES + ["tasks"] + ["speech"] * bool(self.host.speaks()), id=me["id"], name=me["name"], question=self.question)
 
     def _status(self):
         write_status(paired=(self.paired or {}).get("name", ""), relay=bool(self.relay), connected=self.connected,
@@ -682,6 +697,7 @@ class Phone:
                     self.picked = True
                     self._tell_host(True)
                     self._seal(room, {"all": self._all()})
+                    self._send_tasks(room)
                     self._status()
                 if isinstance(request, dict):
                     self._request(room, request)

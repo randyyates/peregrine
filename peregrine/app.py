@@ -541,6 +541,8 @@ def serve(a):
         if st["phone"] and needs - st.get("needs", set()):
             st["phone"].push("needs")
         st["needs"] = needs
+        if st["phone"]:
+            st["phone"].tasks_changed()
         run(awake)()                        # not here: the list is locked while it calls this
 
     models = []                             # planner.available(), once fetched for the phone
@@ -643,6 +645,8 @@ def serve(a):
         speaks = staticmethod(lambda: bool(st["speech"] and backends.load("audio").PACKS))
         speak = staticmethod(lambda rid, text, out: voice.make(rid, text, conf["voice_name"], conf["voice_speed"], out))
         hush = staticmethod(lambda rid: voice.drop(rid))
+        # keep: whether the phone may keep the list for when this computer cannot be reached. Not if nothing may be saved here.
+        tasks = staticmethod(lambda: {**tasks.sheet(), "keep": bool(history.on)})
 
         @staticmethod
         def connected(on):
@@ -849,6 +853,8 @@ def serve(a):
         if name == "history":
             history.on = value
             tasks.save()
+            if st["phone"]:
+                st["phone"].tasks_changed()     # whether it may keep the list
         if name == "voice" and st["speech"]:
             voice.warm() if value else voice.stop()
         if name in ("voice_name", "voice_speed"):
