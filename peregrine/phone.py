@@ -924,14 +924,46 @@ peregrine --phone push KEY_ID TEAM_ID FILE.p8    the key for notifications, from
 
 
 # ---- setting it up: for the command and for the window (peregrine/pairing.py) ----
-def set_relay(url, key):
-    """Keeps the relay's address and key. Returns why not, in words, or None."""
+def relay_problem(url, key):
+    """Why these cannot be a relay's address and key, in words, or None."""
     if not relay_url_ok(url):
         return "The relay's address begins with wss://"
-    key = key.strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", key):
+    if not re.fullmatch(r"[0-9a-f]{64}", key.strip().lower()):
         return "That is not a relay key: it has 64 hexadecimal digits"
-    save(RELAY, {"url": url, "key": key})
+
+
+def set_relay(url, key):
+    """Keeps the relay's address and key. Returns why not, in words, or None."""
+    if problem := relay_problem(url, key):
+        return problem
+    save(RELAY, {"url": url, "key": key.strip().lower()})
+
+
+def try_relay(url, key, wait=10):
+    """Asks the relay itself, in a room of its own that is deleted again: "ok", "refused", "strange" (something else answered) or
+    "silent" (nothing did)."""
+    try:
+        sock = connect(url, key.strip().lower(), b64(os.urandom(16)), b64(os.urandom(32)))
+    except ImportError:
+        raise
+    except Exception as e:
+        import ssl
+        from websockets.exceptions import InvalidHandshake
+        return "refused" if refused(e) else "strange" if isinstance(e, (InvalidHandshake, ssl.SSLError)) else "silent"
+    joined = False
+    try:
+        end = time.monotonic() + wait
+        while not joined and time.monotonic() < end:
+            m = json.loads(sock.recv(timeout=max(end - time.monotonic(), 0.01)))
+            joined = isinstance(m, dict) and "peer" in m
+        if joined:
+            sock.send(json.dumps({"relay": "bye"}))
+            sock.recv(timeout=3)            # the room is gone; if this fails, the relay forgets the empty room by itself
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return "ok" if joined else "strange"
 
 
 def new_code():

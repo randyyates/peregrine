@@ -106,6 +106,13 @@ class Speech:
         return False
 
 
+RELAY_SAID = {                              # what a try of the relay's address and key can end with, for the window
+    "refused": "The relay answered, but refused this key. Check the key, and that the address is complete, with its end (/v1). Nothing was saved.",
+    "strange": "Something answered at this address, but not as a relay does. Check the address. Nothing was saved.",
+    "silent": "Nothing answered at this address. Check it, and the internet connection. Nothing was saved.",
+    "missing": "The part for the iPhone app is missing. Run Peregrine's installer again."}
+
+
 def parse_setting(text):
     name, _, value = text.partition("=")
     kind = type(keys.DEFAULTS.get(name))
@@ -669,7 +676,7 @@ def serve(a):
         """For the window: which phone is paired, and how the code it shows is doing. No key, token or code."""
         from . import phone
         p, room = st["phone"], st.get("pairing")
-        now = {"paired": (p.paired or {}).get("name", ""), "connected": p.connected, "why": p.why}
+        now = {"paired": (p.paired or {}).get("name", ""), "connected": p.connected, "why": p.why, "relay": bool(p.relay)}
         if room and p.paired and p.paired["room"] == room:
             st.pop("pairing", None)
             now["done"] = now["paired"]
@@ -682,6 +689,27 @@ def serve(a):
             now["gone"] = True
         bridge.phone.emit(now)
 
+    def try_relay(p, url, key, then):
+        """Saves the relay's address and key once the relay itself has taken them: what is wrong never replaces what works. An empty
+        key is the saved one, but only for the address it was saved with: it is not sent anywhere else. then: go on to a code."""
+        from . import phone
+        kept = phone.load(phone.RELAY) or {}
+        if not key.strip() and url == kept.get("url"):
+            key = kept["key"]
+        if not key.strip():
+            return bridge.phone.emit({"problem": "Enter the key as well: this is another address than the saved one."})
+        if problem := phone.relay_problem(url, key):
+            return bridge.phone.emit({"problem": f"{problem}."})
+        asked = st["trying"] = object()
+
+        def ask():                          # on a thread of its own: it may take a while, and Cancel must still work
+            try:
+                said = phone.try_relay(url, key)
+            except Exception:
+                said = "missing"
+            in_turn(pairing)("tried", asked, url, key, then, said)
+        threading.Thread(target=ask, daemon=True, name="phone relay check").start()
+
     def pairing(what, *values):
         """What the window's iPhone buttons do, with the functions behind peregrine --phone. Whatever goes wrong is told in the window
         only, and without the system's own words for it: nothing about keys and codes may get into the log or the history."""
@@ -691,16 +719,31 @@ def serve(a):
             return bridge.phone.emit({"problem": "The part for the iPhone app is missing, or still starting. Try again in a moment, and "
                                                  "if that does not help, run Peregrine's installer again."})
         try:
+            if what != "tried":
+                st["trying"] = None         # whatever the relay still says to an earlier try no longer matters
             if what in ("stop", "change", "pair") and (room := st.pop("pairing", None)):
                 phone.drop_code(room)
-            if what == "relay" and (problem := phone.set_relay(*values)):
-                return bridge.phone.emit({"problem": problem})
+            if what == "relay":
+                return try_relay(p, *values)
+            if what == "tried":
+                asked, url, key, then, said = values
+                if st.get("trying") is not asked:
+                    return                  # the window was closed, or asked for something else
+                st["trying"] = None
+                if said != "ok":
+                    return bridge.phone.emit({"problem": RELAY_SAID[said]})
+                before = (phone.load(phone.RELAY) or {}).get("url")
+                phone.set_relay(url, key)
+                if not then:
+                    p.reload()
+                    bridge.phone.emit({"saved": True, "again": (p.paired or {}).get("name", "") if before and before != url else ""})
+                    return phone_state()
             if what == "unpair":
                 phone.unpair()
             relay = phone.load(phone.RELAY)
             if what == "change" or what == "pair" and not relay:
                 bridge.phone.emit({"ask": (relay or {}).get("url", "")})
-            elif what in ("pair", "relay"):
+            elif what in ("pair", "tried"):
                 if names.tidy(conf["name"]):            # as the user called it: they are not asked twice
                     phone.change_identity(name=names.tidy(conf["name"]))
                 code, room, ends = phone.new_code()

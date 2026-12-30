@@ -1487,6 +1487,9 @@ class Window(QtWidgets.QWidget):
         self.pair, self.unpair = QtWidgets.QPushButton("Pair iPhone…"), QtWidgets.QPushButton("Remove…", visible=False)
         self.pair.setToolTip("Talk to this Peregrine from the Peregrine app on your iPhone, wherever you are")
         self.pair.clicked.connect(self._pair)
+        self.relay = QtWidgets.QPushButton("Relay…")
+        self.relay.setToolTip("The address and the key of the relay through which your iPhone reaches this Peregrine")
+        self.relay.clicked.connect(lambda: (self.scanning.open(), self.scanning.ask_relay()))
         self.unpair.clicked.connect(lambda: self.sure_unpair() and self.pairing("unpair"))
         self.scanning = Pairing(self, self.pairing)
         self.back = QtWidgets.QPushButton("‹ Back")
@@ -1569,7 +1572,7 @@ class Window(QtWidgets.QWidget):
         column = QtWidgets.QVBoxLayout(inside)
         for title, parts in (
                 ("Name", [line(QtWidgets.QLabel("Name of this Peregrine:"), self.name), self.poor]),
-                ("iPhone", [self.phones, line(self.pair, self.unpair)]),
+                ("iPhone", [self.phones, line(self.pair, self.relay, self.unpair)]),
                 ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")),
                            line(QtWidgets.QLabel("Speaking speed:"), self.speed), self.voices]),
                 ("Listening", [
@@ -1807,9 +1810,9 @@ class Window(QtWidgets.QWidget):
             name = now["paired"]
             self.paired_phone = name
             self.unpair.setVisible(bool(name))
-            self.phones.setText("No iPhone is paired." if not name else f"Paired with {name}. " + (
+            self.phones.setText(("No iPhone is paired." + ("" if now.get("relay", True) else " The relay's address and key are not set yet.")) if not name else f"Paired with {name}. " + (
                 "It is connected now." if now["connected"] else "It cannot reach this Peregrine now: " + (
-                    "the relay refused it. Check the relay's key." if "refused" in now["why"] else f"{now['why']}.") if now["why"] else
+                    "the relay refused it. Press Relay… and check the key." if "refused" in now["why"] else f"{now['why']}.") if now["why"] else
                 "The app is not open on it now."))
         self.scanning.tell(now)
 
