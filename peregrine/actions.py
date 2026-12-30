@@ -1,8 +1,10 @@
 """Command lines: parsing, the local safety check, and requests that need no model."""
 import json, math, os, re, shlex, tempfile
 try:
+    from . import names
     from .backends import contract
 except ImportError:                         # the speech workers load this file by itself
+    import names
     from backends import contract
 
 TEXT = ("type", "brief", "open", "say", "confirm")
@@ -349,7 +351,7 @@ HANGING = re.compile(r"\b(?:a|an|the|and|or|but|so|because|if|of|to|i|my|your|ou
 def patience(text, normal=NORMAL):
     """How long to wait in silence before taking what was said as complete. normal: after a whole sentence, in seconds."""
     said = plain(text)
-    if STOP.fullmatch(said) or YES.fullmatch(said) or said in ("no", "nope", "nah") or instant(text, lambda name: False):
+    if names.fits(STOP, said) or names.fits(YES, said) or said in ("no", "nope", "nah") or instant(text, lambda name: False):
         return min(QUICK, normal)
     return normal + LONGER if not re.search(r"(?<!\.)[.?!][\"')]*$", text.strip()) or HANGING.search(said) else normal
 
@@ -433,7 +435,11 @@ def navigation(text, shortcuts):
 def instant(text, find_app, shortcuts=None):
     """Command lines for a request simple enough to skip the model, else None. shortcuts: the backend's keys for
     what a shortcut does (contract.MEANINGS); without them the keys are "?", for when only a yes or no is wanted."""
-    t = re.sub(r"^(please|hey peregrine|peregrine|ok|okay) ", "", plain(text))
+    return next(filter(None, (_instant(said, text, find_app, shortcuts) for said in names.readings(plain(text), True))), None)
+
+
+def _instant(said, text, find_app, shortcuts):
+    t = re.sub(r"^(please|hey peregrine|peregrine|ok|okay) ", "", said)
     # Only repeated navigation, never a free-form sequence with side effects.
     if t in SEQUENCES or " then " in t or " and " in t or t.endswith((" twice", " times")):
         steps = navigation(t, shortcuts)

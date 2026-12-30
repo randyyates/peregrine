@@ -1,6 +1,6 @@
 """Peregrine's spoken replies, and telling them apart from the user's own voice."""
 import difflib, json, os, re, subprocess, threading, time
-from . import actions, paths
+from . import actions, names, paths
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -40,7 +40,10 @@ RESUME = re.compile(rf"{NAMED}(?:(?:start|resume|begin) listening|listen again|(
 
 def switch(text):
     """"pause" or "resume" when that is all the user said, else None. Decided here, never by a model."""
-    said = actions.plain(text)
+    return next(filter(None, map(_switch, names.readings(actions.plain(text)))), None)
+
+
+def _switch(said):
     back = re.search(r"\bon\b", said)      # "turn listening off" and "turn listening on" differ in one word
     if PAUSE.fullmatch(said) and not back and (re.search(r"\boff\b", said) or not re.search(r"\b(turn|switch)\b", said)):
         return "pause"
@@ -59,11 +62,16 @@ SPEEDS = [re.compile(p) for p in (
 SHORT = re.compile(rf"(?:go )?{HOW}(?:(?P<up>faster|quicker|speed up)|(?P<down>slower|slow down))")      # of its speech only if it is speaking
 
 
+def _wanted(text, patterns):
+    """The match with one of them of what the user asks of it, its name and politeness aside."""
+    asked = [re.match(rf"{NAMED}{ASKED}(.*?){AFTER}(?: from now on)?{AFTER}$", said, re.S)[1] for said in names.readings(actions.plain(text))]
+    return next(filter(None, (p.fullmatch(said) for said in asked for p in patterns)), None)
+
+
 def pace(text, speaking=False):
     """One of actions.PACES when all the user said is to speak faster or slower, else None. Decided here, never by a model.
     speaking: they cut in on it, so that "faster" alone is about its speech too."""
-    said = re.match(rf"{NAMED}{ASKED}(.*?){AFTER}(?: from now on)?{AFTER}$", actions.plain(text), re.S)[1]
-    m = next(filter(None, (p.fullmatch(said) for p in [*SPEEDS, *[SHORT] * speaking])), None)
+    m = _wanted(text, [*SPEEDS, *[SHORT] * speaking])
     if not m:
         return None
     is_ = {name for name, words in m.groupdict().items() if words}
@@ -81,16 +89,27 @@ THEMES = [re.compile(p) for p in (          # always "your": "dark mode" alone m
 
 def theme(text):
     """One of actions.THEMES when all the user said is how Peregrine's own window should look, else None."""
-    said = re.match(rf"{NAMED}{ASKED}(.*?){AFTER}(?: from now on)?{AFTER}$", actions.plain(text), re.S)[1]
-    m = next(filter(None, (p.fullmatch(said) for p in THEMES)), None)
+    m = _wanted(text, THEMES)
     return m and m.groupdict().get("to", "system")
 
 
 def woken(text, resting=False):
     """What follows its name, if that wakes it, else None. Resting, it must be greeted: the user asked it not to listen, so a
-    mention of the name is not a call."""
+    mention of the name is not a call. With a name of its own (see names.py) only that wakes it, and is told from a mention either way."""
+    if names.own:
+        return names.called(text)
     m = GREETED.match(text) or (None if resting else WAKE.match(text))
     return m[m.lastindex].strip() if m else None
+
+
+def by_name(text):
+    """Its name is in it: the one it was given, or else Peregrine."""
+    return names.mentioned(text) if names.own else bool(NAME.search(text))
+
+
+def elsewhere(text):
+    """It has a name of its own, and this calls another by theirs, or by the one that all share: "Hey Peregrine, start listening"."""
+    return bool(names.own) and woken(text) is None and (names.another(text) or bool(NAME.search(text)))
 
 
 MURMUR = re.compile(r"(?:(?:m+(?: h\w{1,2})?|m*h+m+|m+h+m*|uh|uh ?huh|huh|hum|ah+|aha|oh+|ooh|um|er|ye(?:ah?|p|s)|yup|ok|okay|right|sure|cool|nice|great|"
@@ -168,7 +187,7 @@ TAIL = 0.3                                  # how long a room and its speakers c
 def short_answer(heard):
     """A yes, a no, or a few words such as "push it"."""
     said = actions.plain(heard)
-    return len(said.split()) <= 3 and bool(actions.POSITIVE.fullmatch(said) or actions.NEGATIVE.fullmatch(said) or actions.GRAVE.match(said))
+    return len(said.split()) <= 3 and bool(names.fits(actions.POSITIVE, said) or names.fits(actions.NEGATIVE, said) or actions.GRAVE.match(said))
 
 
 def without_echo(heard, spoken, since, stopped, hold=False, ended=None):
@@ -241,13 +260,13 @@ def is_echo(heard, spoken, sure=True):
 def stops(heard, spoken):
     """The user told it to stop talking, and nothing else."""
     said = actions.plain(strip_echo(heard, spoken))
-    return bool(actions.STOP.fullmatch(said) or HUSH.fullmatch(said))
+    return bool(names.fits(actions.STOP, said) or names.fits(HUSH, said))
 
 
 def hushes(text):
     """All the user said is to be quiet. "Enough" could be about anything when it is not talking: the model judges that."""
     said = actions.plain(text)
-    return bool(HUSH.fullmatch(said)) and "enough" not in said
+    return bool(names.fits(HUSH, said)) and "enough" not in said
 
 
 class Interruption:
