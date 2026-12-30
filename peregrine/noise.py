@@ -6,7 +6,7 @@ Measured on 2026-12-27 with household sounds and with short answers in eight voi
 import re
 from collections import deque
 import numpy as np
-import actions                          # beside this file
+import actions, names                   # beside this file
 
 TALK = 0.5                                  # how sure the voice detector must be that somebody talks
 FRAMES, SURE = 5, 0.75                      # real speech: so many of its frames (32 ms each), and one it is this sure of
@@ -50,6 +50,6 @@ class Evidence:
 def invented(text, sure, secs, like=None):
     """Whether recognition made this up. sure: its mean log probability, None if not known. secs: how long somebody talked. like: see speaker.py."""
     said = actions.plain(text)
-    if sure is None or secs > SHORT or (like or 0) >= KNOWN or actions.STOP.fullmatch(said):
+    if sure is None or secs > SHORT or (like or 0) >= KNOWN or names.fits(actions.STOP, said):
         return False
     return sure < (DOUBT if STOCK.fullmatch(said) else WILD)

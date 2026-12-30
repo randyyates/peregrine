@@ -24,6 +24,7 @@ subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonne
                                       wait=1100 (milliseconds of silence that end what you say, 300 to 3000),
                                       effort=low (or medium, high, xhigh, max: how much the model thinks before it acts),
                                       task_list=on|off (show the task list in the window),
+                                      name=NAME (what this Peregrine is called: it wakes to that instead; empty: Peregrine),
                                       theme=system (or light, dark: how the window looks),
                                       voice_name=bm_george, voice_speed=1.25 (0.5 to 2, or faster, slower, normal)
 

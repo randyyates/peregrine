@@ -1,7 +1,7 @@
 """The pill at the top of the screen, the marks Peregrine draws over it, the window and the tray icon."""
-import bisect, math, os, threading, time
+import bisect, html, math, os, threading, time
 from PySide6 import QtCore, QtGui, QtWidgets
-from . import actions, backends, chatgpt, keys, paths, whose
+from . import actions, backends, chatgpt, keys, names, paths, whose
 from .board import curve, samples, scale_for
 from .monitors import spoken
 from .voice import VOICES
@@ -1321,7 +1321,7 @@ class TaskList(QtWidgets.QFrame):
 
 
 EARS = (("listen", "Listen", "#3ddc84", "#14141a", "Listen to everything you say"),
-        ("pause", "Pause", "#f2c14e", "#14141a", "Stop listening until you say “Hey Peregrine” or “start listening”"),
+        ("pause", "Pause", "#f2c14e", "#14141a", "Stop listening until you say “{}” or “start listening”"),
         ("off", "Off", "#c4202a", "white", "Switch listening off. Nothing you say starts it again, only a click here. Typing still works"))
 MODES = {"listening": "listen", "resting": "pause", "stopped": "off", "off": None, "silent": None}      # by state: which of these is on
 
@@ -1390,7 +1390,6 @@ class Window(QtWidgets.QWidget):
         self.recoloring.timeout.connect(self._recolor)
         self.told = None                    # what the status line says: (state, text)
         self.colors, self.ask, self.deaf = colors, ask, None        # deaf: what the status says while it is paused or off
-        self.setWindowTitle(f"Peregrine {paths.version()}")      # in the title itself: every system shows that
         self.resize(460, 560)
         body = QtWidgets.QVBoxLayout(self)
         body.setContentsMargins(0, 0, 0, 0)
@@ -1401,11 +1400,28 @@ class Window(QtWidgets.QWidget):
         body.addWidget(self.recognition)
         self.pages.addWidget(self._conversation(listen, setting, conf["task_list"], tasks))
         self.pages.addWidget(self._settings(conf, use, setting, clear, preview))
+        self._named(names.tidy(conf["name"]))
         self._recolor()
         self.box.setFocus()
 
+    SILENT = "For calls: Peregrine hears, but says and does nothing until you say “{}”. What it heard in the last ten minutes goes to the " \
+             "model with what you then ask, and is not saved"
+
+    def _named(self, name):
+        """It has that name, or none (""): the user sees which one this is, and what wakes it."""
+        self.called, phrase, program = name, names.phrase(name), f"Peregrine {paths.version()}"
+        self.setWindowTitle(f"{name} · {program}" if name else program)     # in the title itself: every system shows that
+        self.title.setText(f"<b style='font-size:20pt'>{html.escape(name or 'Peregrine')}</b>" + ("&nbsp; Peregrine" if name else ""))
+        self.ears["pause"].setToolTip(next(tip for how, *_, tip in EARS if how == "pause").format(phrase))
+        self.options["wake"].setText(f"Wake on “{phrase}”")
+        self.options["silent"].setToolTip(self.SILENT.format(phrase))
+        if self.name.text() != name:
+            self.name.setText(name)
+        self.poor.setText(names.warning(name))
+        self.poor.setVisible(bool(self.poor.text()))
+
     def _conversation(self, listen, setting, listed, tasks):
-        logo, name = QtWidgets.QLabel(), QtWidgets.QLabel("<b style='font-size:20pt'>Peregrine</b>")
+        logo, self.title = QtWidgets.QLabel(), QtWidgets.QLabel()
         logo.setPixmap(icon().pixmap(72, 72))
         self.status = QtWidgets.QLabel(f"Press {backends.load('system').FACTS['shortcut']} and talk, or type below")
         self.status.setWordWrap(True)
@@ -1435,7 +1451,7 @@ class Window(QtWidgets.QWidget):
         page = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(page)
         top, words, bottom = QtWidgets.QHBoxLayout(), QtWidgets.QVBoxLayout(), QtWidgets.QHBoxLayout()
-        words.addWidget(name)
+        words.addWidget(self.title)
         words.addWidget(self.status)
         top.addWidget(logo)
         top.addLayout(words, 1)
@@ -1466,6 +1482,11 @@ class Window(QtWidgets.QWidget):
 
         self.back = QtWidgets.QPushButton("‹ Back")
         self.back.clicked.connect(self.show_conversation)
+        self.name = QtWidgets.QLineEdit(names.tidy(conf["name"]), placeholderText="Peregrine", maxLength=names.MOST, accessibleName="Name")
+        self.name.setToolTip("What this Peregrine is called, on this computer only. It wakes to “Hey” and this name, or the name alone, "
+                             "instead of “Hey Peregrine”. It does not change the voice. Empty: Peregrine")
+        self.name.editingFinished.connect(lambda: names.tidy(self.name.text()) != self.called and setting(f"name={names.tidy(self.name.text())}"))
+        self.poor = QtWidgets.QLabel(textFormat=T.PlainText, wordWrap=True, visible=False)      # why that name wakes it badly
         self.voices = Voices(conf["voice_name"], lambda voice: setting(f"voice_name={voice}"), preview)
         self.speed = QtWidgets.QDoubleSpinBox(minimum=actions.SLOWEST, maximum=actions.FASTEST, singleStep=0.05, decimals=2, suffix=" ×",
                                               value=conf["voice_speed"], keyboardTracking=False, accessibleName="Speaking speed")
@@ -1538,6 +1559,7 @@ class Window(QtWidgets.QWidget):
         inside = QtWidgets.QWidget()
         column = QtWidgets.QVBoxLayout(inside)
         for title, parts in (
+                ("Name", [line(QtWidgets.QLabel("Name of this Peregrine:"), self.name), self.poor]),
                 ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")),
                            line(QtWidgets.QLabel("Speaking speed:"), self.speed), self.voices]),
                 ("Listening", [
@@ -1546,8 +1568,7 @@ class Window(QtWidgets.QWidget):
                     check("wake", "Wake on “Hey Peregrine”", "Keeps the microphone open. Audio stays on this computer"),
                     check("sleep", "Stop listening after 2 quiet minutes", "Off: Peregrine keeps listening until you turn this on "
                           "again, or say “you can stop listening by yourself”. Speech is recognised on this computer either way"),
-                    check("silent", "Silent mode", "For calls: Peregrine hears, but says and does nothing until you say “Hey Peregrine”. "
-                          "What it heard in the last ten minutes goes to the model with what you then ask, and is not saved", False),
+                    check("silent", "Silent mode", on=False),
                     line(QtWidgets.QLabel("Wait after you stop talking:"), self.wait),
                     only_me, line(self.teach, QtWidgets.QLabel("Match:"), self.match), self.sentence]),
                 ("Model", [model, self.plan, line(self.sign, self.key)]),
@@ -1623,7 +1644,7 @@ class Window(QtWidgets.QWidget):
         if state in MODES:
             self._ears(MODES[state])
             self.ears["listen"].setText("End silent mode" if state == "silent" else "Listen")
-            text = text or {"off": "Not listening. Click Listen to start", "resting": "Paused. Say “Hey Peregrine” to start"}.get(state, "")
+            text = text or {"off": "Not listening. Click Listen to start", "resting": f"Paused. Say “{names.phrase(self.called)}” to start"}.get(state, "")
             self.deaf = (state, text) if state in ("resting", "stopped") else None
         self.told = state, text or state.capitalize()
         self._tell()
@@ -1651,6 +1672,7 @@ class Window(QtWidgets.QWidget):
         hint = self.box.palette()
         hint.setColor(QtGui.QPalette.PlaceholderText, QtGui.QColor(faint()))
         self.box.setPalette(hint)
+        self.name.setPalette(hint)
         self._plan()
         if self.told:
             self._tell()
@@ -1714,6 +1736,8 @@ class Window(QtWidgets.QWidget):
             self._plan()
         if name == "desktop":
             self._place(value)
+        if name == "name":
+            self._named(value)
         if name == "theme":
             self.theme.setCurrentIndex(self.theme.findData(value))
         if name == "voice_name":

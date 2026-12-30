@@ -1,8 +1,8 @@
 """Acting only on the user's own voice: the app's side. The speech worker compares each piece of speech with the user's voice profile (see
 speaker.py) and sends the likeness along; here it is decided what that means, and here the user teaches it their voice."""
 import difflib, os, time
-from . import paths
-from .voice import NAME, stops, words
+from . import names, paths
+from .voice import by_name, stops, words
 
 # The likeness needed, more or less than usual. Measured with 26 readers of LibriSpeech, Kokoro's voices and recordings of the user.
 LIMITS = {"relaxed": -0.07, "normal": 0.0, "strict": 0.08}
@@ -24,6 +24,10 @@ SENTENCES = ("Hey Peregrine, please open my calendar and tell me what is planned
 PATIENCE = 90                               # seconds for one sentence
 
 
+def sentence(n):
+    return SENTENCES[n].replace("Peregrine", names.own or "Peregrine")
+
+
 def enrolled():
     return os.path.exists(paths.PROFILE)
 
@@ -42,7 +46,7 @@ class Gate:
             self.passed = False
         if not conf["only_me"] or like is None or passed:       # like is None: not taught yet, or voices cannot be told here
             return True
-        called = NAME.search(text) and not NAME.search(own)
+        called = by_name(text) and not by_name(own)
         limit = needed(e.get("secs", 9)) + LIMITS.get(conf["voice_match"], 0) - (LEAN if called or stops(text, own) else OVER if own else 0)
         if like >= limit:
             self.passed = e["ev"] == "maybe"
@@ -65,7 +69,7 @@ class Lesson:
 
     def ask(self, before="Read this aloud"):
         self.asked = time.monotonic()
-        self.show(f"{before} ({self.n + 1} of {len(SENTENCES)}):\n“{SENTENCES[self.n]}”", True)
+        self.show(f"{before} ({self.n + 1} of {len(SENTENCES)}):\n“{sentence(self.n)}”", True)
 
     def stop(self, text="Stopped. Nothing was changed"):
         if self.on:
@@ -88,7 +92,7 @@ class Lesson:
         if not self.on or e["ev"] not in ("partial", "maybe", "final", "resume"):
             return False
         if e["ev"] == "final" and e.get("text"):
-            wanted = words(SENTENCES[self.n])
+            wanted = words(sentence(self.n))
             if difflib.SequenceMatcher(None, words(e["text"]), wanted, False).ratio() < 0.6:
                 self.ask("That was something else. Please read this aloud")
                 return True

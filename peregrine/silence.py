@@ -1,7 +1,7 @@
 """Silent mode, for calls: Peregrine hears what is said, and does nothing until it is called by name. All of this is decided
 on this computer. What was said is kept in memory only, and goes to the model with the request, once Peregrine is called."""
 import re, time
-from . import actions
+from . import actions, names
 from .voice import AFTER, HEY, NAMED
 
 KEEP = 600                                  # seconds that what was heard is kept
@@ -17,7 +17,7 @@ OFF = re.compile(rf"{NAMED}(?:silent mode off|(?:turn|switch) off silent mode|(?
 def wish(text):
     """True or False when all the user said is to switch silent mode on or off, else None."""
     said = actions.plain(text)
-    return False if OFF.fullmatch(said) else True if ON.fullmatch(said) else None
+    return False if names.fits(OFF, said) else True if names.fits(ON, said) else None
 OVERHEARD = "Heard while you were in silent mode"
 
 
@@ -35,9 +35,12 @@ class Silence:
         """The request in what was said, "" if there was only its name, or None: not for Peregrine. mine: it was the user's voice."""
         now, called = self.clock(), self.called if mine else None
         self.called = None if mine else self.called
-        m = mine and CALLED.search(text)
-        if m:
-            request = m[1].strip()
+        if names.own:
+            request = names.called(text, silent=True) if mine else None
+        else:
+            m = mine and CALLED.search(text)
+            request = m[1].strip() if m else None
+        if request is not None:
             self.called = None if request else now
             return request
         if called is not None and now - called <= WAIT:
