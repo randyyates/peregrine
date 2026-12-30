@@ -16,7 +16,7 @@ the user's, if that is compared, and "secs" how much speech there was to tell it
 import json, os, subprocess, sys, threading, time
 from concurrent import futures
 import numpy as np
-import actions, backends, noise, speaker        # beside this file
+import actions, backends, names, noise, speaker        # beside this file
 
 RATE, HOP = 16000, 1600                 # 100 ms steps
 MAYBE = 0.25                            # seconds of silence
@@ -49,6 +49,8 @@ def command(line, recognizer=None):
     if word == "wait":
         wait[0] = max(0.3, min(3.0, int(arg) / 1000))
         return emit("wait", ms=round(wait[0] * 1000))
+    if word == "name":                      # "stop" and "yes" may come with it
+        return names.call(arg)
     if word == "profile":
         return emit("profile", ok=judge.save())
     {"voice": judge.load, "novoice": judge.off, "enrol": judge.enrol, "keep": judge.keep, "leave": judge.leave,

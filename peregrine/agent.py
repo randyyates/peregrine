@@ -1,6 +1,6 @@
 """Turns speech into actions: instant commands, early planning, steering, stopping."""
 import json, queue, re, sys, threading, time
-from . import actions, drawing, sight
+from . import actions, drawing, names, sight
 from .carry import Exchanges
 from .rules import WINS
 from .silence import OVERHEARD
@@ -152,7 +152,7 @@ class Agent:
                 self._cancel(self._cut() if self.job.item else "The user began to talk.")
             if text and self.job and self.job.listing and self.job.go.is_set() and not self.acting:
                 self._yield()
-            if text and not self.acting and not self.question and not self._simple(text) and not (self.tasks and actions.LIST.fullmatch(actions.plain(text))):
+            if text and not self.acting and not self.question and not self._simple(text) and not (self.tasks and names.fits(actions.LIST, actions.plain(text))):
                 whole = self._whole(text)
                 self._start(whole, committed=False, raw=text)
 
@@ -169,12 +169,12 @@ class Agent:
                 return
             self.show("said", text)         # before anything it causes
             said = actions.plain(text)
-            if actions.STOP.fullmatch(said):
+            if names.fits(actions.STOP, said):
                 self.missed.append(f"The user said: {text}")
                 if self.reports:
                     self.reports.hush()
                 return self.stop("Stopped")
-            wish = self.tasks and actions.LIST.fullmatch(said)
+            wish = self.tasks and names.fits(actions.LIST, said)
             if wish and not self.question:  # whatever it is at goes on
                 if self.job and not self.job.go.is_set():
                     self._cancel("Disregard that partial request.")
@@ -532,7 +532,7 @@ class Agent:
 
     def _simple(self, text):
         said = actions.plain(text)
-        return (actions.STOP.fullmatch(said) or actions.SEQUENCE.fullmatch(said)
+        return (names.fits(actions.STOP, said) or actions.SEQUENCE.fullmatch(said)
                 or actions.instant(text, self.desktop.find_app, self.desktop.shortcuts))
 
     def _cancel(self, note):
@@ -1330,7 +1330,7 @@ class Agent:
         """Whether the words that began this request were already the user's yes to exactly this, such as "go ahead" after "say the word
         and I'll merge it". On 2026-12-25 only an answer to confirm counted, and they had to say it five times."""
         said, about = actions.plain(job.raw), f"{what} {line or ''}"
-        if job.auto or job.item or not actions.ASSENT.match(said) or actions.NO.search(said) or actions.DOUBT.search(said):
+        if job.auto or job.item or not any(map(actions.ASSENT.match, names.readings(said))) or actions.NO.search(said) or actions.DOUBT.search(said):
             return False
         if not actions.deeds(said) & actions.deeds(about) and (job.early or not job.offer):
             return False                    # a bare "yes" before they can have heard what it would be for
@@ -1437,9 +1437,9 @@ class Agent:
         said = actions.plain(answer)
         if not said or cancelled():
             return "no"
-        if actions.NEGATIVE.fullmatch(said):
+        if names.fits(actions.NEGATIVE, said):
             return "no"
-        if actions.POSITIVE.fullmatch(said):
+        if names.fits(actions.POSITIVE, said):
             return "yes"
         before = self.phrases.get(said)
         lines = []

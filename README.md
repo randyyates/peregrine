@@ -191,6 +191,7 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `sleep` | `on`, `off` ("Stop listening after 2 quiet minutes" in the window): stop listening after two minutes without speech, with a warning 10 seconds before. `off` keeps it listening until you turn this on again. Say "keep listening" or "you can stop listening by yourself" to switch it | `on` |
 | `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
 | `effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" next to the model in the window): how much the model thinks before it acts. Higher is slower and uses more of your plan. It is for what you ask; side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
+| `name` | any name, up to 30 characters ("Name" on the settings page), or nothing: what this Peregrine is called, and what wakes it. See [A name of its own](#a-name-of-its-own) | |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 ("Speaking speed" in the window), or `faster`, `slower`, `a bit faster`, `much slower`, `fastest`, `slowest`, `normal`: how fast Peregrine speaks. The voice keeps its pitch. See below for changing it by voice | 1.25 |
 | `theme` | `system`, `light`, `dark` ("Theme" in the window): how Peregrine's window looks. `system` is as the rest of your computer, and changes with it. Or say "switch your theme to dark", "make your window light" or "make your window follow the system" | `system` |
@@ -200,6 +201,17 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `desktop` | `shared`, or the name of a monitor such as `DP-3` ("Where Peregrine works" in the window): see below | `shared` |
 
 Change the shortcut in KDE's System Settings. Peregrine follows the default microphone.
+
+### A name of its own
+If you run Peregrine on several computers, give each a name on its settings page, or with `peregrine --set name=Ada`. It is saved on that
+computer only, takes effect at once, and has nothing to do with the voice. The window shows it, and Peregrine gives it when you ask who it is.
+
+- **The name takes the place of "Peregrine"** in all that wakes it: after a pause, asleep with `wake` on, and in silent mode. "Hey Ada" and
+  "Ada" alone work; "Hey Peregrine" and the names of the others no longer do. While it listens, it leaves alone what you ask another by name.
+- **"Hey Ada" is the surer way.** The name alone counts only by itself, or at the start of what you say, before a pause or a request: "Ada,
+  what's next?", "Ada open Slack". "I talked to Ada" and "Ada said no" do not wake it. "Ada, Dana is here", said to a person, does.
+- **After "Hey", names that sound the same or nearly so also count,** as speech recognition may write them. So pick names for your computers
+  that do not sound alike. Short names and everyday words work too, but the settings page warns that they are easily misheard or said by chance.
 
 **Models** are named `vendor:model`. Pick one on the settings page or with `peregrine --use claude:opus`. It must accept images.
 The settings page lists every model your accounts can use, fetched each time the list opens: your subscription's, as Claude
