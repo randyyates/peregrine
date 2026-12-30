@@ -20,6 +20,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")      # how much the model th
 DEFAULTS = {"model": "claude:opus", "voice": True, "subtitles": True, "wake": False, "history": True, "lock": True, "sleep": True, "wait": 1100,
             "effort": "low", "listen_at_start": True, "voice_name": "bm_george", "voice_speed": 1.25,
             "name": "",                    # what this one is called, and woken by; "": Peregrine. Nothing to do with voice_name. See names.py
+            "name_only": False,            # act on speech only if it calls this one by name: see address.py
             "theme": "system",             # of the window: one of actions.THEMES
             "task_list": True,             # shown in the window
             "only_me": False, "voice_match": "normal",      # act on the user's voice alone, and how sure to be: see whose.py

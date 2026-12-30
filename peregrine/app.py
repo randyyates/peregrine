@@ -25,6 +25,7 @@ subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonne
                                       effort=low (or medium, high, xhigh, max: how much the model thinks before it acts),
                                       task_list=on|off (show the task list in the window),
                                       name=NAME (what this Peregrine is called: it wakes to that instead; empty: Peregrine),
+                                      name_only=on|off (ignore all speech that does not call it by its name),
                                       theme=system (or light, dark: how the window looks),
                                       voice_name=bm_george, voice_speed=1.25 (0.5 to 2, or faster, slower, normal)
 
@@ -34,7 +35,7 @@ Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and 
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
 import argparse, getpass, json, os, queue, re, signal, subprocess, sys, threading, time, traceback
-from . import actions, backends, carry, chatgpt, keys, local, logs, names, paths, planner, prepare, schedule, whose
+from . import actions, address, backends, carry, chatgpt, keys, local, logs, names, paths, planner, prepare, schedule, whose
 from .backends import contract
 from .history import SHOWN, Apps, History, KeyFacts, Personality, Phrases
 from .lessons import Lessons
@@ -44,7 +45,7 @@ from .rules import Rules
 from .silence import Silence, wish
 from .tasks import Tasks
 from .watcher import Reporter, Watcher
-from .voice import HUSH, QUIET, SAMPLE, Interruption, Voice, by_name, elsewhere, events, hushes, murmur, pace, phantom, stops, switch, theme, without_echo, woken
+from .voice import HUSH, QUIET, SAMPLE, Interruption, Voice, by_name, elsewhere, events, hushes, murmur, pace, phantom, stops, strip_echo, switch, theme, without_echo, woken
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
@@ -61,6 +62,8 @@ COLORS = {"off": "#7d8597", "listening": "#3ddc84", "hearing": "#3ddc84", "think
 
 SILENT = "Silent. Say “{}” when you need me"
 RESTING = "Paused. Say “{}” or “start listening”"
+LISTENING, BY_NAME = "Listening", "Listening for “{}”"     # the second: only for its name
+PAUSED_BY_NAME = "Paused. Say “{}”"
 STOPPED = "Off. Nothing you say starts it. Click Listen in Peregrine's window"
 
 class Speech:
@@ -118,7 +121,7 @@ def parse_setting(text):
     kind = type(keys.DEFAULTS.get(name))
     if name == "model" or name not in keys.DEFAULTS:
         raise ValueError("Settings: voice, subtitles, listen_at_start, wake, history, lock, sleep, wait, effort, voice_name, "
-                         "voice_speed, only_me, voice_match, desktop, task_list, name, theme")
+                         "voice_speed, only_me, voice_match, desktop, task_list, name, name_only, theme")
     if name == "name":
         return name, names.tidy(value)
     if name == "effort" and value not in keys.EFFORTS:
@@ -438,6 +441,7 @@ def serve(a):
                                 "local": time.monotonic()}      # when somebody last spoke or typed at this computer
     conf, silence = keys.settings(), Silence()
     names.call(conf["name"])
+    names.only, called_for = conf["name_only"], address.Address()
     dress = Theme(app, conf["theme"])
     st["stopped"] = conf.get("stopped", False)      # switched off with a click, and only a click ends that. No setting: --set has no way to it
     changing = threading.RLock()            # whether it listens, and what is shown of that: both together, or they could differ
@@ -567,6 +571,7 @@ def serve(a):
                    for accent in "ba" for v in VOICES if v[0] == accent]),
                one("listen_at_start", "Listening", "Start listening when Peregrine opens", "switch"),
                one("wake", "Listening", f"Wake on “{names.phrase()}”", "switch"),
+               one("name_only", "Listening", "Answer only when called by name", "switch"),
                one("sleep", "Listening", "Stop listening after 2 quiet minutes", "switch"),
                one("silent", "Listening", "Silent mode", "switch", value=silence.on, note="For now only: it is not saved"),
                one("wait", "Listening", "Wait after you stop talking (ms)", "number", min=300, max=3000, step=100)]
@@ -908,15 +913,22 @@ def serve(a):
                     hear(value or st["paused"])
                     if not st["paused"] and not st["stopped"]:
                         show("resting" if value else "off", "")
+        if name == "name_only":
+            names.only = value
+            called_for.forget()
+            agent.discard_preview()
         if name == "name":
             names.call(value)
             speech.name = value
             speech.tell(f"name {value}")
+        if name in ("name", "name_only"):
             with changing:                  # what is on the screen says how to call it
                 if silence.on:
                     show("silent", SILENT.format(names.phrase()))
                 elif st["paused"]:
-                    show("resting", RESTING.format(names.phrase()))
+                    show("resting", resting())
+                elif st["on"] and st["open"] and idle() and not voice.speaking:
+                    show("listening", listening())
                 elif conf["wake"] and st["speech"] and not st["on"] and not st["stopped"]:
                     show("resting", "")
         if name == "lock":
@@ -997,6 +1009,7 @@ def serve(a):
 
     def clear_history():
         agent.stop("")
+        called_for.forget()
         watcher.forget()
         reporter.clear()
         tasks.clear()
@@ -1115,11 +1128,17 @@ def serve(a):
             shut_up()
         with changing:
             if st["paused"]:                # still
-                show("resting", RESTING.format(names.phrase()))
+                show("resting", resting())
         run(ask_back)()
 
+    def resting():
+        return (PAUSED_BY_NAME if names.only else RESTING).format(names.phrase())
+
+    def listening():
+        return BY_NAME.format(names.own or "Peregrine") if names.only else LISTENING
+
     def ask_back():
-        if local.warm():
+        if not names.only and local.warm():
             with changing:
                 if st["paused"]:
                     show("resting", f"{RESTING.format(names.phrase())}, or ask me back in other words")
@@ -1159,7 +1178,7 @@ def serve(a):
 
     def overhear(text, mine=True):
         """Silent, and something was said."""
-        if mine and wish(text) is False and not elsewhere(text):
+        if mine and wish(text) is False and not elsewhere(text) and (not names.only or address.addressed(text) is not None):
             return silent(False)
         asked = silence.hear(text, mine)
         if asked is None:
@@ -1359,7 +1378,7 @@ def serve(a):
         """So many reports wait for the user. The window says so: nothing is said aloud before its turn."""
         if n != st.get("reports", 0):
             st["reports"] = n
-            bridge.quiet.emit("idle", f"{n} report{'s' if n != 1 else ''} waiting. Say “next” to hear one" if n else "No reports waiting")
+            bridge.quiet.emit("idle", f"{n} report{'s' if n != 1 else ''} waiting. Say “{names.own or 'Peregrine'}, next” to hear one" if names.only and n else f"{n} report{'s' if n != 1 else ''} waiting. Say “next” to hear one" if n else "No reports waiting")
 
     def listen(on, brief=False, why=""):
         """brief: for an answer to a report. The screen is shared only if there is one. why: said on the pill when it stops."""
@@ -1373,7 +1392,7 @@ def serve(a):
             st.update(on=on, paused=False, brief=brief, reply=False, heard=time.monotonic())
             hear(on or conf["wake"])
             if on:
-                show("listening", "Listening" if st["ready"] else "Loading speech recognition…")
+                show("listening", listening() if st["ready"] else "Loading speech recognition…")
         voice.release()
         if not on:
             lesson.stop()
@@ -1400,6 +1419,13 @@ def serve(a):
             pass
         bridge.recognition.emit({"state": "unavailable"})
 
+    def for_me(text, e, final=False):
+        """What is asked of it in what was said, "" if there is only its name, None if it is for others. Everything is for it, unless
+        it answers only when called by name."""
+        if not names.only or not text:
+            return text
+        return called_for.hear(text, e.get("since"), final, bool(agent.question or (agent.offered() or "").rstrip().endswith("?")), st["on"])
+
     def on_speech(e):
         kind, text = e["ev"], e.get("text") or ""
         if kind == "recognition":
@@ -1407,14 +1433,14 @@ def serve(a):
         if kind in ("open", "died", "error", "final", "resume"):
             agent.discard_preview()
         elif kind == "maybe":
-            agent.discard_preview(unless=text)
+            agent.discard_preview(unless=for_me(text, e) or "")
         if kind == "ready":
             st["ready"] = True
             return
         if kind == "open":
             with changing:
                 if not st["open"] and st["on"]:
-                    show("silent", SILENT.format(names.phrase())) if silence.on else show("listening", "Listening")
+                    show("silent", SILENT.format(names.phrase())) if silence.on else show("listening", listening())
             st["open"], gate.passed = True, False
             return bridge.ready.emit("ears")
         if kind == "died":                  # for example, another program took the GPU's memory
@@ -1447,6 +1473,7 @@ def serve(a):
             return
         if kind == "prefix":
             own = voice.recent(e["since"])
+            text = "" if st["paused"] or silence.on else for_me(text, e) or ""
             agent.discard_preview(unless=text)
             if (not st["on"] or st["paused"] or silence.on or lesson.on or st.get("locked")
                     or own or voice.speaking or voice.hold or time.monotonic() - voice.ended < 0.8
@@ -1475,11 +1502,11 @@ def serve(a):
         if kind == "partial":               # only while Peregrine is talking
             if not voice.speaking:
                 ear.forget()
-            elif st["on"] and ear.check(text, own):
+            elif st["on"] and ear.check(text, own) and for_me(strip_echo(text, own), e) is not None:
                 cut_in(text)
                 gate.passed = True          # what follows in the same breath is the user's too
             elif not st["on"]:              # asleep or resting: the room may talk, but "stop" still works
-                st["stops"] = st.get("stops", 0) + 1 if stops(text, own) else 0
+                st["stops"] = st.get("stops", 0) + 1 if stops(text, own) and for_me(strip_echo(text, own), e) is not None else 0
                 if st["stops"] == 2 and QUIET[:11] not in own:
                     voice.stop()
                     st["hushed"] = time.monotonic()         # it says so once they have finished
@@ -1490,6 +1517,26 @@ def serve(a):
         if kind in ("maybe", "final") and asking and early is True:      # cutting in on the question itself is an answer to it
             early = not (voice.answering(e["since"] + 0.5, True) or
                          voice.answers(e.get("ended", time.monotonic()), asking))
+        by_name_only = names.only and kind in ("maybe", "final")
+        if by_name_only:                    # before anything else looks at it, or prints it: the rest of the room is nobody's business
+            text = without_echo(text, own, e.get("since", 0), voice.stopped(), voice.hold, e.get("ended"))
+            asked, own = for_me(text, e, kind == "final"), ""       # its own voice is out of it already
+            if not asked:
+                if kind == "final":
+                    agent.resume()          # what was planned on a part of it would wait for its end
+                    if asked is None or not text:
+                        return carry_on() if voice.hold else None
+                    if st["on"] or st["paused"] or conf["wake"]:
+                        voice.release()
+                        if not st["on"]:
+                            listen(True)
+                        st["heard"] = time.monotonic()
+                        show("said", names.own or "Peregrine")
+                        show("say", "Yes?")
+                return
+            text = asked
+            if kind == "final" and called_for.context:      # said to several: the model judges whether that means the assistants
+                agent.missed.append(called_for.context)
         if kind in ("maybe", "final"):
             quiet = stops(text, own) and (voice.speaking or voice.hold or time.monotonic() - st.get("hushed", -9) < 5)
             if quiet and QUIET[:11] in own and names.fits(HUSH, actions.plain(text)):
@@ -1537,9 +1584,11 @@ def serve(a):
                     agent.resume()
                 return
         if not st["on"]:                    # asleep or resting: its name wakes it, and nothing leaves this machine
-            if st["paused"] and kind == "final" and switch(text) == "resume" and not elsewhere(text):
+            if st["paused"] and kind == "final" and switch(text) == "resume" and (by_name_only or not elsewhere(text)):
                 return request(text)
             rest = woken(text, st["paused"]) if kind == "final" and (conf["wake"] or st["paused"]) else None
+            if by_name_only and kind == "final" and (conf["wake"] or st["paused"]):
+                rest = text                 # its name is off it already
             if rest is None:
                 if st["paused"] and kind == "final" and text:
                     run(called)(text)       # perhaps it was asked back in other words
@@ -1734,7 +1783,7 @@ def serve(a):
         due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting or agent.lives or agent.news or st.get("working")))
         if due == "warn":
             st["warned"] = st["heard"]
-            pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")
+            pill.change("idle", f"Going to sleep in {WARN} seconds. Say {names.phrase() if names.only else 'anything'} to keep me listening")
         if due == "sleep":
             wake = f"Say “{names.phrase()}” or press {shortcut}" if conf["wake"] else f"Press {shortcut}"
             run(listen)(False, False, "" if st["brief"] else f"Stopped listening after {SLEEP_AFTER // 60} quiet minutes. {wake}")

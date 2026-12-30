@@ -1379,6 +1379,11 @@ class Recognition(QtWidgets.QWidget):
         self.show()
 
 
+BY_NAME = "For several Peregrines in one room, each with a name of its own. It ignores all speech that does not call it: also “stop”, a " \
+    "yes or no to its question, and what you add after its reply. “All of you” calls them all. Say “{0}, open my mail” or “What time is it, {0}?”. What it ignores " \
+    "is not saved, and stays on this computer unless you then talk to several at once. Typing is not affected"
+
+
 class Window(QtWidgets.QWidget):
     """Two pages: the conversation, and the settings behind the gear."""
     def __init__(self, colors, ask, listen, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
@@ -1417,6 +1422,7 @@ class Window(QtWidgets.QWidget):
         self.title.setText(f"<b style='font-size:20pt'>{html.escape(name or 'Peregrine')}</b>" + ("&nbsp; Peregrine" if name else ""))
         self.ears["pause"].setToolTip(next(tip for how, *_, tip in EARS if how == "pause").format(phrase))
         self.options["wake"].setText(f"Wake on “{phrase}”")
+        self.options["name_only"].setToolTip(BY_NAME.format(name or "Peregrine"))
         self.options["silent"].setToolTip(self.SILENT.format(phrase))
         if self.name.text() != name:
             self.name.setText(name)
@@ -1579,6 +1585,7 @@ class Window(QtWidgets.QWidget):
                     check("listen_at_start", "Start listening when Peregrine opens", "Off: Peregrine opens without listening, until you "
                           "press Listen or the shortcut"),
                     check("wake", "Wake on “Hey Peregrine”", "Keeps the microphone open. Audio stays on this computer"),
+                    check("name_only", "Answer only when called by name", BY_NAME),
                     check("sleep", "Stop listening after 2 quiet minutes", "Off: Peregrine keeps listening until you turn this on "
                           "again, or say “you can stop listening by yourself”. Speech is recognised on this computer either way"),
                     check("silent", "Silent mode", on=False),
