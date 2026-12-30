@@ -1054,6 +1054,8 @@ class ScreenTest(unittest.TestCase):
         for area in ((1600, 0, 50, 50), (0, 0, 4, 4)):
             with self.assertRaisesRegex(ValueError, "not a part of the screen"):
                 self.screen.watch(1, area, lambda: False)
+            with self.assertRaises(ValueError):
+                self.screen.spot(area)
         self.assertEqual(self.screen.watch(1, None, lambda: True), [])
 
     def test_the_times_are_linux_s(self):

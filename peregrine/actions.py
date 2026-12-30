@@ -125,7 +125,7 @@ def parse(line):
         if not words or n is not None or len(words) > 40:
             raise ValueError(f'view needs "left", "right", "whole", "auto", a monitor\'s name, or X Y W H: {line}')
         return verb, [words.lower()]
-    if verb == "live":
+    if verb == "live":                      # in the background: see live.py
         m = re.fullmatch(r'(\d+(?:\.\d+)?)\s+"([^"]+)"((?:\s+-?\d+(?:\.\d+)?){4})?', rest)
         if not m or not m[2].strip():
             raise ValueError(f'live needs seconds, what to watch for in quotes, and maybe X Y W H: {line}')
@@ -288,6 +288,8 @@ INSTANT = [
 LIST = re.compile(r"(?:(?:please|hey peregrine|peregrine|ok|okay) )*(?:(show|open|bring up)|hide|close|put away)(?: me)? (?:the|your|my) "
                   r"(?:task list|list of tasks)(?: (?:again|please))*")      # needs no model, and interrupts nothing
 STOP = re.compile(r"(please )?(stop|cancel|never ?mind|stop it|halt|abort)( peregrine| that| now)?")
+UNWATCH = re.compile(r"(?:(?:please|ok|okay|peregrine) )*(?:you can )?(?:stop|cancel|end|quit) (?:the |your )?(?:live )?watch(?:ing)?"
+                     r"(?: (?:it|that|this|(?:the|my) screen))?(?: (?:now|please|peregrine))*")      # ends live watches: see Agent.end_live
 AGREE = r"(?:yes|yeah|yep|yup|sure|sure thing|ok|okay|confirm|confirmed|approved|affirmative|do it|do that|go ahead|go for it|" \
         r"please do|that'll work|that will work|that works|works for me|that'll do|sounds good|sounds great|" \
         r"absolutely|definitely|of course|by all means|that's fine)"

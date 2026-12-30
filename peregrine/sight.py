@@ -11,6 +11,10 @@ FPS, MOST = 10, 30                          # a recording's pictures a second, a
 LARGER = 2                                  # a small area is shown up to this many times its real size
 
 
+class Spot(tuple):
+    """A place (x, y, w, h) on the desktop, in the units of Desktop.place(), where an area of the view would otherwise be given."""
+
+
 def limits(model):
     """(longest side, visual tokens or None) of the pictures the model takes, from its name in Peregrine's settings."""
     vendor, _, name = (model or "").partition(":")

@@ -2,16 +2,16 @@
 import json, queue, re, sys, threading, time
 from . import actions, drawing, names, sight
 from .carry import Exchanges
+from .live import CHECKS, MOST, Live
 from .rules import WINS
 from .silence import OVERHEARD
+from .watcher import squash
 
 MAX_TURNS = 25
 RESTARTS = 2                                # early screenshots in one request that may come too soon, and one more for each that was in time:
                                             # after that it waits until the window is at rest
-LIVE_CHECKS = 30                            # times a live watch may show the model a change, in one request
 OFFER = 120                                 # seconds in which "go ahead" can be the yes to what was said last
 SILENCE, QUESTION_MOST = 30, 180            # how long a question waits once all is quiet, and at most
-LIVE_EVERY = 0.25                           # seconds between looks during a live watch
 MEMORY = re.compile(r"\b(?:memory|context|tokens?|remember(?:ing)?|conversation|carry(?:ing)?)\b", re.I)      # then it is told how much it carries
 COURTESY = re.compile(r"\b(?:any|some)thing else\b|\bwhat(?:'s| is)? (?:else|next)\b", re.I)       # a question that no task waits for
 
@@ -42,6 +42,7 @@ class Job:
         self.did = []                       # the lines it wrote, and what the user answered: see carry.py
         self.before = ""                    # what the user had said just before, joined to this
         self.item = None                    # the number of the task on the user's list that this request is for: see Agent.go_on
+        self.live = None                    # the live watch whose outcome this request brings: see Agent.tell
         self.task = None                    # the number of the task that it is at
         self.listing = self.yields = False  # it has done nothing yet but write tasks down; nor will it, the user has gone on talking
         self.told_list = True               # the model knows the numbers of the tasks it has written down
@@ -53,6 +54,11 @@ class Job:
         self.failed = self.last = ""        # why it failed; the last thing it said
         if committed:
             self.go.set()
+
+    @property
+    def own(self):
+        """Peregrine began it by itself, with the user there: they come first, and its words are not theirs."""
+        return bool(self.item or self.live)
 
     def cancel(self, why=""):
         self.why = self.why or why
@@ -95,6 +101,9 @@ class Agent:
         self.told, self.missed = "", []     # the last such note given; what was said on both sides without the model
         self.phrases = {} if phrases is None else phrases   # replies to questions, and whether they meant yes
         self.job, self.question, self.lock = None, None, threading.RLock()
+        self.running = None                 # the request that is being worked on. While the user talks, self.job may be the next one already
+        self.lives, self.news = [], []      # live watches that go on; those that are over, whose outcome waits for its turn: see live.py
+        self.watching = lambda: None        # called when self.lives has changed
         self.jobs = queue.Queue()
         self.dropped = ""                   # what the model must be told about its last reply
         self.acting = False
@@ -146,8 +155,8 @@ class Agent:
             if self.job and self.job.preview:
                 self.job.preview = False
                 return
-            if self.job and (self.job.auto or self.job.item and not (self.acting or self.question)):      # the user comes first
-                self._cancel(self._cut() if self.job.item else "The user began to talk.")
+            if self.job and (self.job.auto or self.job.own and not (self.acting or self.question)):      # the user comes first
+                self._cancel(self._cut() if self.job.own else "The user began to talk.")
             if text and self.job and self.job.listing and self.job.go.is_set() and not self.acting:
                 self._yield()
             if text and not self.acting and not self.question and not self._simple(text) and not (self.tasks and names.fits(actions.LIST, actions.plain(text))):
@@ -171,7 +180,14 @@ class Agent:
                 self.missed.append(f"The user said: {text}")
                 if self.reports:
                     self.reports.hush()
-                return self.stop("Stopped")
+                return self.stop("Stopped", talking=bool(early))
+            if names.fits(actions.UNWATCH, said) and not self.question and (self.lives or self.news):       # whatever else it is at goes on
+                if self.job and not self.job.go.is_set():
+                    self._cancel("Disregard that partial request.")
+                self.missed.append(f"The user said: {text} (done already)")
+                self.end_live()
+                self.told_user("I've stopped watching.")
+                return self.show("say", "I've stopped watching.")
             wish = self.tasks and names.fits(actions.LIST, said)
             if wish and not self.question:  # whatever it is at goes on
                 if self.job and not self.job.go.is_set():
@@ -187,13 +203,18 @@ class Agent:
                 return self.question[0].set()
             if self.job and self.job.raw == text and not self.job.go.is_set():
                 self.job.early, self.job.offer = early, self.offered()
+                before = self._overtaken()
+                if before:                  # it must not go on unseen, out of reach of all that is said from now on
+                    note = self._cut(before)
+                    before.cancel(note)
+                    self.dropped = note
                 return self.job.go.set()    # planned already: act now
+            if self.job and not self.job.go.is_set():
+                self._cancel("Disregard that partial request.")
             if self.job and self.job.listing and not self.acting:
                 self._yield()
-            elif self.tasks and self.job and (self.job.item or self.job.task) and (self.acting or self.job.begun or self.job.item):
+            elif self.acting or self.job and (self.job.begun or self.job.auto or self.job.own):
                 self._cancel(self._cut())
-            elif self.acting or self.job and (self.job.begun or self.job.auto):
-                self._cancel("The user spoke while you were working. If it was not for you, carry on with the task.")
             self._start(self._whole(text), committed=True, raw=text, early=early)
 
     def offered(self):
@@ -211,13 +232,21 @@ class Agent:
         job, (owed, at), self.owed = self.job, self.owed, ("", 0.0)
         if owed and time.monotonic() - at < OFFER:
             text = f"{owed} {text}"
-        if not job or job.begun or job.item or self.acting or self.question:
+        if not job or job.begun or job.own or self.acting or self.question:
             return text
         self._cancel("The user went on speaking. Disregard that partial request.")
         return f"{job.text} {text}"
 
-    def _cut(self):
-        return f"The user spoke while you were at task {self.job.task or self.job.item}. If it is about that task, act on it and go on with the " \
+    def _overtaken(self):
+        """The request that is still being worked on when maybe() has put the next one in its place. Not one that only writes tasks down."""
+        job = self.running
+        return job if job and job is not self.job and job.begun and not job.cancelled.is_set() and not job.yields else None
+
+    def _cut(self, job=None):
+        job = job or self.job
+        if not (self.tasks and job and (job.task or job.item)):
+            return "The user spoke while you were working. If it was not for you, carry on with the task."
+        return f"The user spoke while you were at task {job.task or job.item}. If it is about that task, act on it and go on with the " \
                "task. Otherwise see to what they say now: the task then goes on by itself."
 
     def _yield(self):
@@ -245,6 +274,8 @@ class Agent:
         """The user took a task off the list in the window."""
         with self.lock:
             self.tasks.remove(n)
+            for task in [w.task for w in [*self.lives, *self.news] if w.task and n in ("all", w.task)]:
+                self.end_live(task=task)
             if self.job and n in ("all", self.job.item, self.job.task):
                 if self.question:
                     self.question[0].set()
@@ -261,7 +292,7 @@ class Agent:
             return self.show("task-list", "on" if args[0] == "show" else "off")
         n, state, texts = args
         if not n and not state:
-            if job.item and not job.answered:
+            if job.own and not job.answered:
                 raise ValueError("only the user's own words make a task. Go on with the one at hand, and tell them what else you found")
             others = self.tasks.next()
             t, new = self.tasks.add(*texts, *[""] * (2 - len(texts)), job.raw or "")
@@ -279,7 +310,10 @@ class Agent:
         if not state:
             return self.tasks.reword(n, *texts)
         if state == "gone":
-            return self.tasks.remove(n)
+            self.tasks.remove(n)
+            for task in [w.task for w in [*self.lives, *self.news] if w.task and n in ("all", w.task)]:
+                self.end_live(task=task)
+            return None
         if state == "first":
             return self.tasks.move(n)
         self.tasks.set(n, state, *texts)
@@ -314,18 +348,117 @@ class Agent:
                 self.tasks.set(n, "handed" if job.briefed else "done", "another agent" if job.briefed else "")
             elif job.item or job.nudged:
                 self.tasks.set(n, "needs", "I could not finish it")
-        if not job.item and not job.quiet:
+        if not job.own and not job.quiet:
             self.tasks.spoken()
 
-    def stop(self, why):
+    def stop(self, why, talking=False):
+        """End what is going on. A live watch goes on if there was something else to stop, such as Peregrine's talking. Without a why Peregrine
+        is switched off, or to something else: then it ends too."""
         with self.lock:
+            if not why or not (self.job or self.acting or self.question or talking):
+                gone = self.end_live()
+                if gone:
+                    self.missed.append(f"Your live watch for {' and '.join(w.what for w in gone)} was ended")
+                    why = why and "Stopped watching"
             if self.question:
                 self.question[0].set()
+            if self.job and not self.job.go.is_set():
+                self._cancel("Disregard that partial request.")
             self._cancel("The user stopped you. Do not continue unless asked.")
             self.owed = ("", 0.0)
             if self.tasks:
                 self.tasks.pause("you took over the mouse" if why.startswith("You took") else "you said stop") if why else self.tasks.rest()
             self.show("idle", why)
+
+    # ---- live watches, in the background: see live.py ----
+    def watch_live(self, args, job):
+        """The live command. The request goes on, and so does the talking. Raises ValueError, in words for the model."""
+        seconds, what, *area = args
+        checks = job.live.checks + 1 if job.live else 0
+        if checks >= CHECKS:
+            raise ValueError(f"you have looked often enough: tell the user that you stopped watching for {what}")
+        w = Live(self.desktop, seconds, what, area, job.live.request if job.live else job.text, checks=checks)
+        if w.before is None:
+            raise ValueError("the screen cannot be seen now, so nothing is watched")
+        with self.lock:
+            if job.cancelled.is_set():
+                return
+            old = [o for o in [*self.lives, *self.news] if squash(o.what) == squash(what)]      # the same again takes its place
+            if sum(o not in old for o in self.lives) >= MOST:
+                raise ValueError(f"already watching for {MOST} things: end one first with forget")
+            w.task = job.task if self._at(job) else next((o.task for o in old if self._waits(o)), None)
+            for o in old:
+                o.over.set()
+            self.lives, self.news = [*(o for o in self.lives if o not in old), w], [o for o in self.news if o not in old]
+            if w.task:                      # it is not done with this request, and is not begun anew meanwhile
+                self.tasks.follow(w.task, w.label, ("live", w.id))
+        w.begin(lambda: self.acting, self._seen)
+        self.watching()
+        self.show("acting", f"Watching for {what}")
+
+    def _waits(self, w):
+        """Whether the user's task that this watch is for still waits for it."""
+        t = self.tasks.get(w.task) if self.tasks and w.task else None
+        return bool(t and t["state"] == "handed" and t["watch"] == ["live", w.id])
+
+    def _seen(self, w):
+        """A watch is over, and not because anyone ended it."""
+        with self.lock:
+            if w.over.is_set() or w not in self.lives:
+                return
+            self.lives.remove(w)
+            self.news.append(w)
+        print(f"live: {w.outcome} after {time.monotonic() - w.start:.0f} s: {w.what}", flush=True)
+        self.watching()
+
+    def end_live(self, name="", task=None):
+        """End the live watches that fit the name, or are for that task; all of them without either. Returns them."""
+        want = squash(name)
+        with self.lock:
+            now = self.running.live if self.running else None       # its outcome is just being told: at least it does not come back
+            gone = [w for w in [*self.lives, *self.news, *([now] if now else [])]
+                    if (w.task == task if task else not want or want in squash(w.label) or squash(w.what) in want)]
+            for w in gone:
+                w.over.set()
+                if self._waits(w):
+                    self.tasks.set(w.task, "needs", f"I stopped watching for {w.what}. Shall I go on?")
+            self.lives, self.news = [w for w in self.lives if w not in gone], [w for w in self.news if w not in gone]
+        if gone:
+            self.watching()
+        return gone
+
+    def tell(self):
+        """What came of a live watch, as a request of its own, if nothing else is going on. Returns whether there was one."""
+        with self.lock:
+            if not self.news or self.job or self.acting or self.question:
+                return False
+            w = self.news.pop(0)
+            job = Job(w.request, True)
+            job.raw, job.live = "", w       # nothing that the user says now: it approves nothing
+            if self._waits(w):
+                job.task = w.task
+                self.tasks.set(w.task, "now")
+            self.job = job
+            self.jobs.put(job)
+            return True
+
+    def _put_back(self, job):
+        """The user began to talk before anything had come of telling this: it is told later."""
+        w = job.live
+        if not w or job.begun or not job.cancelled.is_set() or w.over.is_set() or job.why.startswith("The user stopped"):
+            return
+        with self.lock:
+            self.news.insert(0, w)
+            if self._at(job):
+                self.tasks.follow(job.task, w.label, ("live", w.id))
+
+    def _watched(self):
+        """For the model: what it is watching, with each request."""
+        with self.lock:
+            lines = [f'"{w.what}", for up to {w.left():.0f} s more' for w in self.lives] + \
+                [f'"{w.what}": that is over, and what came of it reaches you next, by itself' for w in self.news]
+        return "[You are watching the screen live, in the background, for:\n" + "\n".join(lines) + \
+            '\nYou are told when it changes: never wait for it. forget "what" ends one.]\n' if lines else ""
 
     def takeover(self):
         with self.lock:
@@ -487,29 +620,18 @@ class Agent:
                 raise ValueError(f"there is no monitor “{word}”: there are {', '.join(s[0] for s in screens) or 'none to choose'}")
             self.chosen = ("monitor", tuple(monitor[1:]))
 
-    def _live(self, seconds, what, area, cancelled):
-        """Watch the view, or an area of it, until it changes, for at most seconds. Peregrine looks itself, at no cost;
-        the model sees only a change. Returns (seconds it took, the pictures for the model), or None if nothing changed."""
+    def _live(self, seconds, what, area, job, checks, cancelled):
+        """A live watch for a scheduled task, which waits for it: nobody is there, and as soon as the user speaks the task gives way, to be
+        tried again later. Returns the watch, or None if the task was cancelled."""
+        w = Live(self.desktop, seconds, what, area, job.text, checks=checks)
         self.acting = True                  # speech, "stop" and Meta+Space end it
         self.desktop.watch_pointer(False)
         self.show("acting", f"Watching for {what}")
-        start = time.monotonic()
         try:
-            before = self.desktop.glimpse(area or None)
-            while time.monotonic() - start < seconds:
-                if cancelled():
-                    return None
-                time.sleep(LIVE_EVERY)
-                now = self.desktop.glimpse(area or None)
-                if sight.changed(before, now):
-                    took = time.monotonic() - start
-                    frames = self.desktop.watch(1.0, area or None, cancelled)    # the change as it goes on
-                    if cancelled():
-                        return None
-                    return took, self._pictures(frames)
-            return None
+            w.run(cancelled)
         finally:
             self.acting = False
+        return None if cancelled() else w
 
     def _pictures(self, frames):
         now, self.seen = self.desktop.picture()
@@ -531,16 +653,20 @@ class Agent:
     def _simple(self, text):
         said = actions.plain(text)
         return (names.fits(actions.STOP, said) or actions.SEQUENCE.fullmatch(said)
+                or names.fits(actions.UNWATCH, said) and (self.lives or self.news)
                 or actions.instant(text, self.desktop.find_app, self.desktop.shortcuts))
 
     def _cancel(self, note):
         if self.job:
-            if self.job.before and not self.job.go.is_set():
+            planned = not self.job.go.is_set()
+            if self.job.before and planned:
                 self.owed = self.job.before, time.monotonic()       # said and complete: only what followed it was not
             self.job.cancel(note)
             if self.job.begun or self.question:     # else nothing came of it, and the next conversation never sees it
                 self.dropped = note
             self.job = None
+            if planned:                     # what was going on before it still is
+                self.job = self._overtaken()
 
     def _start(self, text, committed, raw=None, early=False, preview=False):
         self.job = Job(text, committed, raw)
@@ -553,7 +679,10 @@ class Agent:
     def _loop(self):
         while True:
             job = self.jobs.get()
-            if job.cancelled.is_set():
+            with self.lock:
+                self.running = None if job.cancelled.is_set() else job
+            if not self.running:
+                self._put_back(job)
                 continue
             try:
                 self._work(job)
@@ -567,16 +696,17 @@ class Agent:
                     job.auto["failed"] = str(e)
             finally:
                 with self.lock:
+                    self._put_back(job)
                     self._settle(job)
                     self._keep(job)
-                    self.acting = False
+                    self.acting, self.running = False, None
                     if self.job is job:
                         self.job = None
                 self.desktop.watch_pointer(False)
                 self.show("finished", "")
                 if job.auto:
                     self._report(job)
-                elif self.reports and not job.cancelled.is_set() and not job.quiet and not job.item:
+                elif self.reports and not job.cancelled.is_set() and not job.quiet and not job.own:
                     self.reports.served(job.asks)
             if self.jobs.empty():
                 if self.renew:
@@ -591,7 +721,7 @@ class Agent:
             return
         ended = job.failed if not job.cancelled.is_set() else "the user stopped it there" if job.why.startswith("The user stopped") else \
             "cut off there by what the user said next"
-        who = "A scheduled task" if job.auto else f"Task {job.item} on the list, by itself" if job.item else "The user"
+        who = "What came of your live watch, for this request" if job.live else "A scheduled task" if job.auto else f"Task {job.item} on the list, by itself" if job.item else "The user"
         self.recent.add(job.text, job.did, ended, job.at, who)
 
     def _report(self, job):
@@ -678,7 +808,7 @@ class Agent:
             job.go.wait()
             if cancelled():
                 return
-        sequence = not (job.item or job.auto) and actions.SEQUENCE.fullmatch(actions.plain(job.text))
+        sequence = not (job.own or job.auto) and actions.SEQUENCE.fullmatch(actions.plain(job.text))
         if sequence:
             job.go.wait()
             if cancelled():
@@ -691,7 +821,7 @@ class Agent:
                 return self.show("say", answer)
         self.desktop.connect()
         if not sequence:
-            lines = None if job.item else actions.instant(job.text, self.desktop.find_app, self.desktop.shortcuts)
+            lines = None if job.own else actions.instant(job.text, self.desktop.find_app, self.desktop.shortcuts)
         if lines:
             job.go.wait()
             if cancelled():
@@ -726,13 +856,20 @@ class Agent:
         auto = job.auto
         approved = bool(auto and auto["task"]["approved"])
         shown_rules = self.rules.all() if self.rules else []        # as numbered in this request, whatever changes meanwhile
-        reports = self.reports.note() if self.reports and not (auto or job.item) else ""
+        reports = self.reports.note() if self.reports and not (auto or job.own) else ""
         listed = self.tasks.note() if self.tasks and not auto else ""
-        going = self.tasks.next() if listed and not job.item else None
+        going = self.tasks.next() if listed and not job.own else None
         if going and going["state"] == "now":
             listed += f"[Task {going['n']} comes back to you by itself after this request, so see to this one and write done. If this is about task " \
                 f"{going['n']}, write task {going['n']} now, and go on with it.]\n"
+        if not auto:
+            listed += self._watched()
         prompt, allowed = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{reports}{listed}{self.hints(job.text)}The user said: {job.text}", False
+        if job.live:
+            prompt = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{listed}{self.hints(job.text)}[This comes from your live watch, by itself. The user " \
+                f"says nothing now, and may have moved on since.]\n{job.live.told()}" + \
+                (f" It is for task {job.task} on their list: write done once that is finished." if job.task else "") + \
+                f"\nThe request it was for: {job.text}"
         if job.item:
             prompt = f"[Now: {time.strftime('%A %Y-%m-%d %H:%M')}]\n{listed}{self.hints(job.text)}[It is the turn of task {job.item} on the user's list. " + \
                 ("You were at it before: look how far it is, and go on from there. " if job.again else "") + \
@@ -807,7 +944,7 @@ class Agent:
                         return self.show("acting", "This task will not run again")
                     if verb == "schedule" and auto:
                         raise ValueError("a scheduled task cannot change the schedule")
-                    if verb in ("rule", "unrule", "next", "unreport") and (auto or job.item and not job.answered):
+                    if verb in ("rule", "unrule", "next", "unreport") and (auto or job.own and not job.answered):
                         raise ValueError(f"a {'scheduled ' if auto else ''}task cannot change the user's rules, or speak for them")
                     if verb == "rule":
                         which, text, items = args
@@ -833,9 +970,13 @@ class Agent:
                     if verb == "unschedule":
                         n = self.scheduler.remove(*args)
                         return self.show("acting", f"Cancelled {n} scheduled task{'s' if n != 1 else ''}" if n else "Nothing of that is scheduled any more")
-                    if verb in ("done", "ignore", "confirm", "recall", "watch", "lookouts", "schedules", "view", "live"):
+                    if verb in ("done", "ignore", "confirm", "recall", "watch", "lookouts", "schedules", "view") or verb == "live" and auto:
                         state["end"] = (verb, args)
                         return False
+                    if verb == "live":
+                        self.watch_live(args, job)
+                        state["live"] = args[1]
+                        return None
                     if verb == "remember" and self.rules and not auto and actions.HABIT.search(args[1]):
                         raise ValueError("not saved: a note on an app is only a hint. What the user wants of you is a rule: write rule, unless "
                                          "one of the rules says it already")
@@ -864,7 +1005,12 @@ class Agent:
                             self.tasks.follow(self._at(job) and job.task, label, tied)
                         return self.show("acting", f"Keeping an eye on {label}")
                     if verb == "forget":
-                        self.watcher.forget(*args)
+                        ended = self.end_live(*args)
+                        try:
+                            self.watcher.forget(*args)
+                        except ValueError:
+                            if not ended:   # nor any lookout of that name
+                                raise
                         return self.show("acting", "No longer keeping an eye on " + (args[0] or "anything"))
                     if verb == "afresh":
                         self.renew = True
@@ -958,7 +1104,10 @@ class Agent:
             if seen:
                 prompt = f"{seen}\n{prompt}"
             shot = clip
-            if not clip:
+            if job.live and job.live.frames and not turn:
+                shot = self._pictures(job.live.frames)
+                shot = shot if self.seen else None
+            elif not clip:
                 shot, self.seen = self.desktop.picture()
                 print(f"picture: {(time.monotonic()-capture)*1000:.0f} ms, {len(shot or b'')} bytes", flush=True)
             recollected = self.recollection.take(turn > 0) if self.recollection and not auto else ""
@@ -1113,7 +1262,7 @@ class Agent:
                     prompt = f"There are no teaching guides here. Teach from what you know: {job.text}"
                     continue
                 try:
-                    name, guide, new = self.lessons.guide(end[1][0], lambda text: self.show("idle", text))
+                    name, guide, new = self._unless(cancelled, lambda: self.lessons.guide(end[1][0], lambda text: self.show("idle", text))) or [None] * 3
                 except (ValueError, RuntimeError, OSError) as e:
                     prompt = f"The teaching guide could not be loaded ({e}). Teach from what you know: {job.text}"
                     continue
@@ -1127,7 +1276,7 @@ class Agent:
                 prompt = f"{self.recall(*end[1])}\nNow answer or continue: {job.text}"
                 continue
             if end and end[0] == "lookouts":
-                prompt = f"[{self.watcher.told()}]\nNow answer or continue: {job.text}"
+                prompt = f"[{self.watcher.told()}]\n{self._watched()}Now answer or continue: {job.text}"
                 continue
             if end and end[0] == "view":
                 try:
@@ -1139,26 +1288,20 @@ class Agent:
                 continue
             if end and end[0] == "live":
                 seconds, what, *area = end[1]
-                if checks >= LIVE_CHECKS:
+                if checks >= CHECKS:
                     prompt = f"You have looked often enough. Tell the user that you stopped watching for {what}, then done."
                     continue
                 try:
-                    found = self._live(seconds, what, tuple(area), cancelled)
+                    found = self._live(seconds, what, area, job, checks, cancelled)
                 except ValueError as e:
                     prompt = f"Nothing was watched: {e}. Continue: {job.text}"
                     continue
-                if cancelled():
+                if not found:
                     return
                 checks += 1
                 turn -= 1                   # watching is not a step of the task
-                if found is None:
-                    prompt = f"Nothing changed in the {seconds:g} seconds you watched for {what}. Tell the user, or continue: {job.text}"
-                    continue
-                took, clip = found
-                left = max(0, seconds - took)
-                prompt = f"Live: the screen changed {took:.0f} s into your watch for {what}. Those are the frames of the change, " \
-                    f"in order. If it is what you watch for, act on it or tell the user. If not, write live {left:.0f} " \
-                    f'"{what}" again (with the same area, if you gave one) to go on watching. The request: {job.text}'
+                clip = self._pictures(found.frames) if found.frames else None
+                prompt = f"{found.told()} The request: {job.text}"
                 continue
             if end and end[0] == "watch":
                 try:
@@ -1174,10 +1317,14 @@ class Agent:
                 job.finished = end[0] == "done"
                 job.quiet = job.quiet or end[0] in ("ignore", "pause", "silent")
                 if not shown["say"]:
-                    self.show("idle", "Not for me" if end[0] == "ignore" else "Done")
+                    self.show("idle", "Not for me" if end[0] == "ignore" else f"Watching for {state['live']}" if state.get("live") else "Done")
                     if end[0] == "ignore" and fresh and self.lost():
                         self.show("continue", "")       # nothing has changed: say it after all
                 return
+            if state.get("live") and not state["did"] and not state["errors"]:
+                if not shown["say"]:
+                    self.show("idle", f"Watching for {state['live']}")
+                return                      # the rest comes with the change
             if not state["did"] and not state["errors"] and (shown["say"] or state.get("drew")):
                 if (job.item or turn) and self._at(job) and not job.asks and not job.nudged:
                     job.nudged = True       # it has only spoken: is that the end of the task?
@@ -1211,6 +1358,26 @@ class Agent:
                 "".join(f"\nThat failed, and later lines were skipped: {e}" for e in state["errors"])
         job.failed = f"Not finished after {MAX_TURNS} steps"
         self.show("error", f"Gave up after {MAX_TURNS} steps")
+
+    @staticmethod
+    def _unless(cancelled, work):
+        """What work() returns, or None as soon as the request is dropped: work, which may take a minute, then ends by itself, and nothing that
+        the user says waits for it."""
+        box, over = [], threading.Event()
+
+        def run():
+            try:
+                box.append((work(), None))
+            except Exception as e:
+                box.append((None, e))
+            over.set()
+        threading.Thread(target=run, daemon=True).start()
+        while not over.wait(0.05):
+            if cancelled():
+                return None
+        if box[0][1]:
+            raise box[0][1]
+        return box[0][0]
 
     def _record(self, seconds, *area, cancelled):
         """The pictures for the model: the frames with their times, then the screen as it is now."""
@@ -1328,7 +1495,7 @@ class Agent:
         """Whether the words that began this request were already the user's yes to exactly this, such as "go ahead" after "say the word
         and I'll merge it". On 2026-12-25 only an answer to confirm counted, and they had to say it five times."""
         said, about = actions.plain(job.raw), f"{what} {line or ''}"
-        if job.auto or job.item or not any(map(actions.ASSENT.match, names.readings(said))) or actions.NO.search(said) or actions.DOUBT.search(said):
+        if job.auto or job.own or not any(map(actions.ASSENT.match, names.readings(said))) or actions.NO.search(said) or actions.DOUBT.search(said):
             return False
         if not actions.deeds(said) & actions.deeds(about) and (job.early or not job.offer):
             return False                    # a bare "yes" before they can have heard what it would be for
@@ -1350,7 +1517,7 @@ class Agent:
         job = job or self.job
         if old and job and job.start < old[2] and old[3] != "other":
             return False                    # refused during this very task: do not nag
-        if old and job and not job.item and job.start >= old[2] and self._meaning(old[0], job.raw, cancelled, True) == "yes":
+        if old and job and not job.own and job.start >= old[2] and self._meaning(old[0], job.raw, cancelled, True) == "yes":
             self.answer, self.open = job.raw, None
             return True
         if ruled and not cancelled() and self._ruled(what, line, cancelled):
