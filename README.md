@@ -324,6 +324,11 @@ A companion app lets you talk to your Peregrines from your iPhone, from anywhere
 conversation, where each reply is marked with who said it. It is a project of its own (peregrine-phone), with a small relay on your
 own AWS account. Nothing on your computer accepts connections: Peregrine connects out to the relay.
 
+**You need a relay of your own.** There is no shared or public one: the author's relay is personal, and its address and key are not
+given out. Using the app takes a relay in your own AWS account, with a key you make yourself, and the app built with your own Apple
+developer account. peregrine-phone is not public yet, so for now only the author can use this. All your computers can use the same
+relay and key. Keep the key secret: whoever has it can use your relay at your cost.
+
     peregrine --phone relay URL          # once: the relay's address; it asks for its key
     peregrine --phone pair               # shows a code for the app to scan; it works once, for 10 minutes
     peregrine --phone push KEY_ID TEAM_ID AuthKey.p8     # optional: notifications for questions and reports
