@@ -197,6 +197,7 @@ Change them on the settings page (⚙ in the window) or with `peregrine --set NA
 | `wait` | 300 to 3000 ("Wait after you stop talking" in the window): milliseconds of silence that end what you say. After half a sentence it waits 600 ms longer; after "yes", "no" or "stop", no more than 650 | 1100 |
 | `effort` | `low`, `medium`, `high`, `xhigh`, `max` ("Effort" next to the model in the window): how much the model thinks before it acts. Higher is slower and uses more of your plan. It is for what you ask; side work such as wording reports stays at `low`. A model without a level uses the nearest it has | `low` |
 | `name` | any name, up to 30 characters ("Name" on the settings page), or nothing: what this Peregrine is called, and what wakes it. See [A name of its own](#a-name-of-its-own) | |
+| `name_only` | `on`, `off` ("Answer only when called by name" in the window): ignore all speech that does not call it by its name. See [below](#answering-only-when-called-by-name) | `off` |
 | `voice_name` | ("Voice" on the settings page, where you can hear each one first) a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md) whose name starts with `a` (American) or `b` (British) | `bm_george` |
 | `voice_speed` | 0.5 to 2 ("Speaking speed" in the window), or `faster`, `slower`, `a bit faster`, `much slower`, `fastest`, `slowest`, `normal`: how fast Peregrine speaks. The voice keeps its pitch. See below for changing it by voice | 1.25 |
 | `theme` | `system`, `light`, `dark` ("Theme" in the window): how Peregrine's window looks. `system` is as the rest of your computer, and changes with it. Or say "switch your theme to dark", "make your window light" or "make your window follow the system" | `system` |
@@ -217,6 +218,22 @@ computer only, takes effect at once, and has nothing to do with the voice. The w
   what's next?", "Ada open Slack". "I talked to Ada" and "Ada said no" do not wake it. "Ada, Dana is here", said to a person, does.
 - **After "Hey", names that sound the same or nearly so also count,** as speech recognition may write them. So pick names for your computers
   that do not sound alike. Short names and everyday words work too, but the settings page warns that they are easily misheard or said by chance.
+
+### Answering only when called by name
+With several Peregrines in one room, give each a name of its own and tick **Answer only when called by name** on its settings page (or
+`peregrine --set name_only=on`). It is off until you do. That Peregrine then acts on speech only if it calls it:
+
+- **At the start** of what you say or of a sentence ("Ada, open Slack", "Hey Ada, what's next?"), **or at the end** after a pause ("What time is
+  it, Ada?"). After "Ada" alone it says "Yes?", and your next remark is for it.
+- **Everything else is ignored**, also what you add after its reply, a yes or no to its question, and "stop": say "Ada, yes" and "Ada, stop".
+  Meta+Space and your mouse stop it as before. What it ignores is not shown or saved, and not sent anywhere, with the exception below.
+- **"All of you", "you guys", "everybody, ..."** call every Peregrine that hears it, without a name, and each answers for itself. "All of you, stop" and other
+  plain commands work at once. As you may be talking to people, for anything else your model judges who is meant, by what was said in the room in the last
+  two minutes (12 remarks at most). Only then are those sent to it. If it cannot tell, it stays quiet.
+- **A mention is not a call.** "George, what do you think of Ada?" is for George, also when the name comes last. While you talk with George, until
+  45 seconds pass without a remark, Ada answers only if you begin a sentence with its name, say "Stop, Ada", or answer its question.
+- What you type, or say in the iPhone app, needs no name. `sleep` still counts: turn it off, or `wake` on, so that it hears its name after two
+  quiet minutes.
 
 **Models** are named `vendor:model`. Pick one on the settings page or with `peregrine --use claude:opus`. It must accept images.
 The settings page lists every model your accounts can use, fetched each time the list opens: your subscription's, as Claude

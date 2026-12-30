@@ -8,6 +8,7 @@ import re, unicodedata
 
 MOST = 30                                   # characters of a name
 SHORT = 3                                   # letters of a name that is easily misheard
+only = False                                # it answers only when called by name: the "name_only" setting, see address.py
 own = ""                                    # this one's name; "": it is Peregrine, and voice.py knows how that is called
 
 TOKEN = re.compile(r"[^\W_]+(?:['’.&][^\W_]+)*")        # a word, "O'Neil" and "J.R" too
@@ -106,38 +107,40 @@ def near(a, b):
     return len(b) == len(a) + 1 and any(b[:i] + b[i + 1:] == a for i in range(1, len(a)))
 
 
-def _ends(text, at, loose):
-    """Where the name ends that begins there, or None. loose: also what is nearly the name, or the name in more pieces."""
-    found, n = [], len(TOKEN.findall(own))
+def ends(text, at, loose, name):
+    """Where that name ends if it begins there, or None. loose: also what is nearly the name, or the name in more pieces."""
+    found, n = [], len(TOKEN.findall(name))
     for m in TOKEN.finditer(text, at):
         if m.start() != at if not found else not re.fullmatch(r"[ -]+", text[found[-1].end():m.start()]) or len(found) > n:
             break
         found.append(m)
     said = [(k, text[at:found[k - 1].end()]) for k in (n, *range(n - 1, 0, -1), *[n + 1] * loose) if k <= len(found)]
-    want = letters(own)
+    want = letters(name)
     for _, words in said:
         end = at + len(words)
         # Said by itself, it is often heard with an s: "Hey Blue Jays!"
         if letters(words) == want or loose and letters(words) == want + "s" and re.match(r"\s*(?:[,.!?]|$)", text[end:]):
             return end
     for k, words in said:
-        if not everyday(words) and (sound(words) == sound(own) or loose and k <= n and near(sound(words), sound(own))):
+        if not everyday(words) and (sound(words) == sound(name) or loose and k <= n and near(sound(words), sound(name))):
             return at + len(words)
     return None
 
 
-def _asked(text):
+def _asked(text, name):
     """Whether what follows the name shows that it was called, rather than talked about."""
     if not TOKEN.search(text):
         return True
     if re.match(r"\s*[,.!?:;…—–]|\s+-\s", text):
         return not ABOUT.match(text)
-    return not everyday(own) and bool(REQUEST.match(text.replace("’", "'")))
+    return not everyday(name) and bool(REQUEST.match(text.replace("’", "'")))
 
 
-def called(text, silent=False):
-    """What follows this one's name if that is called, else None. silent: it may come after other talk, at the start of a sentence."""
-    if not own:
+def called(text, silent=False, name=None):
+    """What follows this one's name if that is called, else None. silent: it may come after other talk, at the start of a sentence.
+    name: that one instead of its own."""
+    name = own if name is None else name
+    if not name:
         return None
     starts = [0, *[m.end() for m in re.finditer(r"[.!?…]\s+", text) if silent]]
     places = [(m.end(), True) for m in re.finditer(rf"\b{LOUD}", text, re.I)] if silent else []
@@ -146,8 +149,8 @@ def called(text, silent=False):
             places.append((m.end(), True))
         places.append((re.compile(LEAD, re.I).match(text, at).end(), False))
     for at, greeted in sorted(set(places)):
-        end = _ends(text, at, greeted)
-        if end is not None and (greeted or _asked(text[end:])):
+        end = ends(text, at, greeted, name)
+        if end is not None and (greeted or _asked(text[end:], name)):
             return re.sub(r"^\W+", "", text[end:]).strip()
     return None
 
@@ -155,7 +158,7 @@ def called(text, silent=False):
 def another(text):
     """Somebody else is called by name: "Hey George", or "George, are you there?"."""
     m = re.match(r"\W*((?i:hey|hay|hi|hello|ok|okay)\b[\s,]*)?([A-Z][^\W\d_]+)(?!['’\w])(\s*(?:[,.!?]|$))?", text)
-    return bool(own and m and (m[1] or m[3] is not None) and not everyday(m[2]) and called(text) is None)
+    return bool(m and (m[1] or m[3] is not None) and not everyday(m[2]) and called(text) is None)
 
 
 def _pattern():
@@ -183,9 +186,18 @@ def fits(pattern, said):
 
 def note():
     """For the model, with what it always carries."""
+    return _own_note() + (ONLY.format(own or "Peregrine") if only else "")
+
+
+ONLY = ("[You are set to answer only when you are called by name. Every spoken request that reaches you did call you, and your name is already taken "
+        "off it, or was said to several at once, which you are then told; the rest of the talk in the room never reaches you, so do not wonder about gaps. The user must also say your name to answer a "
+        "question of yours (\"{}, yes\"): ask only what you need to know.]\n")
+
+
+def _own_note():
     return own and (
         f"[Your name is {own}. The user gave you this name in your settings, and it stands whatever your notes, your voice or earlier talks say. "
         f"Answer to it, and give it when asked who you are or what you are called; the program you are is Peregrine. Other Peregrines, on the user's other "
         f"computers, may be within earshot, each with a name of its own. Speech that calls somebody by another name (\"Hey …\", or a name and then a "
         "request) is probably meant for one of them: do not carry it out or answer it (write ignore, or defer where that is all you have), unless what "
-        "was said before shows that it is for you. Speech that only mentions somebody is no such call. The user changes your name on your settings page.]\n")
+        "was said before shows that it is for you. Speech that only mentions somebody is no such call, and neither is yours: what is asked of another about you, also when your name comes last (\"George, what do you think of {own}?\"), is for them. The user changes your name on your settings page.]\n")
