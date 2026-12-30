@@ -257,8 +257,12 @@ Work handed to Claude Code still needs the `claude` command.
 
 ## Rules
 Your rules are kept in `Rules.md` in [the vault](#the-vault), one a line, until you change or drop them; you may edit the note as well.
-It always carries all of them, and so do scheduled tasks and the model that words a report nobody asked for. There can be 30, of at
-most 300 characters.
+It always carries all of them, and so do scheduled tasks and the model that words a report nobody asked for.
+You can have any number of rules within **3,000 estimated tokens combined**, up to 300 characters per rule.
+Peregrine counts the numbered list, including line breaks, at three UTF-8 bytes per token, rounding the total up.
+Actual counts vary by model. Dates and report limits stored separately in the note do not count.
+Peregrine shows usage after each change. If a change would push you over budget, it tells you by how much and leaves the note
+untouched. If your existing note is already over budget, all rules still apply. You can drop or shorten rules to make room.
 
 - **Rules win.** Where the words of a scheduled task differ from a rule, the rule counts. When a rule or a task changes, and at the
   start, Peregrine compares all tasks with the rules, changes what conflicts and tells you in a sentence. The words from before are
