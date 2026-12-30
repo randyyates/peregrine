@@ -1113,6 +1113,9 @@ def serve(a):
         while True:
             time.sleep(0.3)
             try:
+                if agent.news and quiet(ANSWER if agent.offered().rstrip().endswith("?") else BETWEEN):
+                    agent.tell()            # what came of a live watch: the user waits for it, so it goes first
+                    continue
                 st["working"] = bool(tasks.next()) and not silence.on and not st.get("locked")
                 if not tasks.next() or silence.on or reporter.due() or scheduler.due():
                     st["locked"] = False
@@ -1124,6 +1127,11 @@ def serve(a):
                         agent.go_on()
             except Exception as e:          # tried again in a moment
                 print(f"task list: {e!r}", flush=True)
+
+    def unwatch(label):
+        """The button in the window."""
+        if not agent.end_live(label):
+            watcher.forget(label)
 
     def change_tasks(what, n):
         """The buttons of the list in the window."""
@@ -1353,8 +1361,10 @@ def serve(a):
                 overhear(text, mine)
             return
         if not mine and (kind != "partial" or voice.speaking):      # somebody else, or its own voice
-            if kind == "final" and voice.hold:
-                carry_on()
+            if kind == "final":
+                agent.resume()              # what was planned on a part of it would wait for its end for ever, and hold up all else
+                if voice.hold:
+                    carry_on()
             return
         if kind == "partial":               # only while Peregrine is talking
             if not voice.speaking:
@@ -1413,9 +1423,12 @@ def serve(a):
             cut = voice.hold
             if kind == "final" and voice.hold:
                 if not text:                # a noise, or its own voice after all
+                    agent.resume()
                     return carry_on()
                 voice.release()
             if not text:
+                if kind == "final":
+                    agent.resume()
                 return
         if not st["on"]:                    # asleep or resting: its name wakes it, and nothing leaves this machine
             if st["paused"] and kind == "final" and switch(text) == "resume" and not elsewhere(text):
@@ -1486,7 +1499,9 @@ def serve(a):
     agent.sequences = lambda: kept("sequences.json")
     reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
-    watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
+    watcher = agent.watcher = Watcher(reporter.put, file=lambda: kept("watches.json"))
+    watched = lambda *_: bridge.watches.emit([*watcher.labels(), *(w.label for w in agent.lives)])
+    agent.watching = watcher.changed = watched
     tasks = agent.tasks = Tasks(lambda rows, why: (bridge.tasks.emit(rows, why), tasks_changed(rows)), lambda: kept("task-list.json"))
     watcher.forgotten = lambda watches: (reporter.forget(watches), tasks.unwatched(watches))
     watcher.unsaid = reporter.unwatched
@@ -1529,7 +1544,7 @@ def serve(a):
     bridge.subtitle.connect(subtitles.change)
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
-    window = Window(COLORS, run(typed), in_turn(ears), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
+    window = Window(COLORS, run(typed), in_turn(ears), run(use), run(setting), conf, run(clear_history), run(unwatch),
                     run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks), accounts=run(accounts))
     window.restore(earlier)
     tray = Tray(window, in_turn(ears), app.quit, COLORS, run(setting))
@@ -1608,7 +1623,7 @@ def serve(a):
         if facts.due() and not (agent.job or agent.acting or silence.on or noting.locked()):
             facts.new = 0
             run(note_down)()
-        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting or st.get("working")))
+        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting or agent.lives or agent.news or st.get("working")))
         if due == "warn":
             st["warned"] = st["heard"]
             pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")
@@ -1621,7 +1636,7 @@ def serve(a):
                 run(grow)()
             if pill.isVisible() and now - st["used"] > 8:
                 pill.hide()
-            if desktop.connected and now - st["used"] > 60:
+            if desktop.connected and now - st["used"] > 60 and not (agent.lives or agent.news):
                 desktop.close()             # typed requests must not leave the screen shared
 
     timer = QtCore.QTimer()

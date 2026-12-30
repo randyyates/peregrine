@@ -231,6 +231,14 @@ class Screen:
         if rect is not None and tuple(rect) != (*self.origin, *self.size):
             raise ValueError("this Mac shows only the whole screen for now")
 
+    def spot(self, area):
+        """The view here is always the whole main display: an area of it stays where it is."""
+        if area:
+            (x, y, w, h), (fw, fh) = area, self.frame_size
+            if min(fw, x + w) - max(0, x) < 8 or min(fh, y + h) - max(0, y) < 8:
+                raise ValueError(f"{area} is not a part of the screen")
+        return area
+
     def glimpse(self, area):
         """A small picture of the screen, or of the area of it, to tell whether it changes."""
         picture = self.jpeg

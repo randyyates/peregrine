@@ -571,11 +571,16 @@ class Desktop:
         """An area (x, y, w, h) in screenshot pixels of the view, on the desktop."""
         if not area:
             return self.rect
+        if isinstance(area, sight.Spot):
+            return tuple(area)
         (x, y, w, h), (fw, fh), (vx, vy, vw, vh) = area, self.frame_size, self.rect
         x, y, right, bottom = max(0, x), max(0, y), min(fw, x + w), min(fh, y + h)
         if right - x < 8 or bottom - y < 8:
             raise ValueError(f"{area} is not a part of the screen")
         return vx + x * vw / fw, vy + y * vh / fh, (right - x) * vw / fw, (bottom - y) * vh / fh
+
+    def spot(self, area):
+        return sight.Spot(self._area(area))
 
     def glimpse(self, area):
         rect = self._area(area)

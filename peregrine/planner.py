@@ -28,7 +28,7 @@ wait MS                  (watches the window in use and goes on as soon as what 
 watch SECONDS [X Y W H]  (records the screenshot's view, or only that area of it, for 1 to 10 seconds at ten frames a second, and ends your turn; the frames come next, in order, with their times)
 view "where"             (which part of the screen your screenshots show from now on, and ends your turn: "left" or "right" monitor, a monitor's name, "whole" for everything, "auto" for the monitor in use)
 view X Y W H             (that area of this screenshot, enlarged as far as it goes: to read small text or hit a small target; ends your turn)
-live SECONDS "what" [X Y W H]   (keeps watching the view, or that area, for up to SECONDS (5 to 3600) until it changes, and ends your turn; then you get the change as frames, to judge whether "what" happened)
+live SECONDS "what" [X Y W H]   (keeps watching the view, or that area, for up to SECONDS (5 to 3600) until it changes, in the background: your turn goes on, and the user can talk to you meanwhile. The change comes later as a turn of its own, as frames, to judge whether "what" happened; so does the end of the time)
 say "short text"         (spoken aloud and shown: answers, questions, remarks)
 Marks on the screen, to point things out or show how something works. After the numbers each may take a "label" and style words: a colour (amber, red, green, blue, purple, white), a brush (solid, dashed, dotted, marker, glow) and thin or thick. Amber and solid if none.
 circle X Y R             (a ring of radius R around X Y)
@@ -96,7 +96,7 @@ Rules:
 - A screenshot cannot show movement. When the user asks you to watch something, or about movement, an animation or flicker, use watch, at once: 2 seconds for something quick such as a walk or flicker, more for slow things, or the time they name. Give the area whenever only part of the screen matters, with some room around it: the frames are small, so this shows far more detail. Then say what you saw, from what differs between the frames. Three frames in the middle are only hundredths of a second apart: what jumps about between those is flicker, not movement. If the frames do not settle it, say so. Take coordinates only from the last picture, the screenshot. Do not record without such a request.
 - Each request starts from a clean page. You carry your rules, a small index of your vault and the last few exchanges; what else seemed to bear on the request was looked up by its words and comes with it. All the rest is still in the vault. When the user refers to something that you do not see, or the pieces you got do not settle it, recall it. A request says how much you carry only when they ask about that.
 - Your screenshot shows one view: the monitor in use unless you chose another, and a note says which when it changes. Coordinates always count in the screenshot you have. When text is too small to read, or a target too small to hit surely, write view with its area, with some room around it, then act on the larger picture. Use view "whole" only when you need everything at once.
-- When the user wants you to wait for something to happen on the screen and then act or tell them, such as a page loading, a reply arriving or a progress bar finishing, use live with the area that will change. A change you get is not always the one you wait for: if it is not, write live again with the seconds left. Never promise to watch the screen without live; for a program's end, lookout is better.
+- When the user wants you to wait for something to happen on the screen and then act or tell them, such as a page loading, a reply arriving or a progress bar finishing, use live with the area that will change, say in a few words that you will act or tell them then, and write done: never wait for it yourself, with wait or otherwise, and leave what depends on it for that turn. "Stop watching", or other words for it, is forget with its "what". A change you get is not always the one you wait for: if it is not, write live again with the seconds left. Never promise to watch the screen without live; for a program's end, lookout is better.
 - When the user wants to be told when something finishes, fails or needs them, or asks you to keep an eye on it, use lookout, then say so briefly. Add keep only if they want to hear of it every time. Never promise to keep an eye on something without a lookout; if it fails, or it is something else, say that you cannot. It is not watch, which records the screen now.
 - Never promise to keep listening, stay awake or stay on without writing stay "on"; never promise to stop by yourself again without stay "off".
 - When the user wants something done later, at a time, after a delay or again and again, use schedule, then say briefly when it will happen. Use background whenever the screen is not needed: such a task becomes a quick script. Put in the task every detail a script needs, such as the place, the address or the account. The time now is at the start of the request. Never promise to do something later without schedule. Never add approved unless they clearly said it may go ahead without asking.
@@ -178,6 +178,7 @@ class Planner:
     grid = False            # the model points on a 0-1000 grid instead of pixels
     opening = ""
     clean = False           # nothing has been asked in this conversation yet
+    unwanted = staticmethod(lambda: False)      # the request that is being answered was dropped, whatever it has done by then
 
     def __init__(self, model, prompt=None, effort="low"):
         """With a prompt of its own it is for something else than operating the computer: see once(). effort: one of keys.EFFORTS."""
@@ -295,7 +296,7 @@ class Planner:
         the turn. Returns seconds to the first text, or None."""
         with self.lock:
             start, first, buf, live, joined, begun = time.monotonic(), None, "", True, 0, False
-            self.dropped = lambda: cancelled() and not begun
+            self.dropped, self.unwanted = lambda: cancelled() and not begun, cancelled
             try:
                 self._ensure()
                 self.clean, self.usage = False, {}
@@ -319,6 +320,8 @@ class Planner:
             except Exception:
                 self.close()
                 raise
+            finally:
+                self.unwanted = lambda: False
             return first
 
     def _usage(self, usage):
@@ -451,6 +454,9 @@ def available(vendors=None, claude=claude_models):
     return models, problems
 
 
+STALLED = 10                                # seconds a dropped reply of the claude command may take to end
+
+
 class ClaudeCLI(Planner):
     p = None
 
@@ -491,22 +497,29 @@ class ClaudeCLI(Planner):
             pass
         return True
 
-    def _drop(self, over, lock):
+    def _drop(self, over, lock, sent):
         """Interrupt the turn as soon as its request is dropped, so that the next one need not wait for a reply nobody wants.
-        Not once it has done or said something: the conversation must keep that."""
+        Not once it has done or said something: the conversation must keep that. But a command that has not ended the reply STALLED seconds
+        after its request was dropped is ended itself: it may hang, and would hold up all that the user says from then on."""
+        since = None
         while not over.wait(0.02):
-            if self.dropped():
-                with lock:
-                    if not over.is_set():
-                        over.set()
-                        self.p.stdin.write(json.dumps({"type": "control_request", "request_id": f"drop-{time.monotonic()}",
-                                                       "request": {"subtype": "interrupt"}}) + "\n")
-                        self.p.stdin.flush()
+            with lock:
+                if over.is_set():
+                    return
+                since = (since or time.monotonic()) if self.unwanted() else None
+                if since and time.monotonic() - since > STALLED:
+                    print("the claude command did not end a dropped reply: it is started anew", flush=True)
+                    return self.p.kill()
+                if self.dropped() and not sent.is_set():
+                    sent.set()
+                    self.p.stdin.write(json.dumps({"type": "control_request", "request_id": f"drop-{time.monotonic()}",
+                                                   "request": {"subtype": "interrupt"}}) + "\n")
+                    self.p.stdin.flush()
 
     def _send(self, text, jpeg, ended):
-        over, lock = threading.Event(), threading.Lock()
+        over, lock, sent = threading.Event(), threading.Lock(), threading.Event()
         try:
-            yield from self._reply(text, jpeg, ended and (over, lock))
+            yield from self._reply(text, jpeg, ended and (over, lock, sent))
         finally:
             with lock:                      # an interruption after this would end the next turn
                 over.set()
@@ -533,9 +546,13 @@ class ClaudeCLI(Planner):
             elif ev.get("type") == "result":
                 windows = [m.get("contextWindow") for m in (ev.get("modelUsage") or {}).values() if isinstance(m, dict)]
                 self.window = max([w for w in windows if w] or [self.window or 0]) or None
-                if ev.get("is_error") and not (drop and drop[0].is_set()):
+                if ev.get("is_error") and not (drop and drop[2].is_set()):
                     raise RuntimeError(str(ev.get("result") or ev.get("subtype")))
                 return
+        if drop and self.unwanted():        # ended by _drop: the next request starts another
+            self.p.kill()
+            self.p.wait()
+            return
         raise RuntimeError("the claude command stopped")
 
     def _shut(self):

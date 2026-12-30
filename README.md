@@ -36,7 +36,9 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - **Know how much it remembers:** ask "how full is your memory?", and it says how much it carries with a request. Everything else is
   in its vault, which does not fill up. Ask it to start afresh, and it puts the exchanges it still carries aside, all but the last.
 - **Wait for something on the screen:** "tell me when this page has loaded", "click Continue when the download finishes". It
-  watches the screen itself, at no cost, and shows the model only what changed. Say anything, or "stop", to end it.
+  watches the screen itself, at no cost, and shows the model only what changed. You can go on talking to it meanwhile, and it tells you
+  or acts at the next pause. "Stop watching" ends it, and so does "stop" when nothing else is going on, or the button in the window. So
+  does switching Peregrine off, to a pause or to silent mode. Until the watch is over, Peregrine goes on listening and sees the screen.
 - **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the
   microphone off, and speaks up by itself.
 - **Keep a task list:** name several things in one breath, and each goes onto a list in its window with its state: waiting, in progress,

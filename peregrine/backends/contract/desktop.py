@@ -46,9 +46,13 @@ class Desktop:
     def active(self):
         """The window in use as (title, x, y, w, h) in the units of place(), or None."""
 
+    def spot(self, area):
+        """The view as it is now, or the area (x, y, w, h) of it in screenshot pixels, as something to give glimpse and watch for an area: it
+        stays the same place on the screen whatever view is chosen later. Raises ValueError if the area is not a part of the view."""
+
     def glimpse(self, area):
         """A small JPEG of the view, or of the area (x, y, w, h) of it in screenshot pixels, made now: to tell whether
-        it changes, cheaply."""
+        it changes, cheaply. None when the screen cannot be seen."""
 
     def watch(self, seconds, area, cancelled):
         """Record the view, or the area (x, y, w, h) of it in screenshot pixels, at the times sight.times gives: in

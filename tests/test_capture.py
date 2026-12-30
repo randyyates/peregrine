@@ -259,6 +259,14 @@ class CaptureTest(unittest.TestCase):
         self.assertIsNone(self.d.pending)
         self.assertIs(self.d.raw, newest)
 
+    def test_a_spot_stays_where_it_is_when_the_view_changes(self):
+        spot = self.d.spot((0, 0, 320, 180))
+        self.d.view((640, 0, 640, 360), (640, 360))
+        self.assertEqual(self.d._area(spot), tuple(spot))
+        self.assertNotEqual(self.d._area((0, 0, 320, 180)), tuple(spot))
+        with self.assertRaises(ValueError):
+            self.d.spot((5000, 0, 50, 50))
+
     def test_a_glimpse_is_small_and_tells_a_change(self):
         a = self.d.glimpse(None)
         self.assertLessEqual(max(picture(a).width(), picture(a).height()), desktop.GLIMPSE)
