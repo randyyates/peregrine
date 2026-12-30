@@ -16,6 +16,9 @@ else
 Gst.init(None); assert Gst.ElementFactory.find("pipewiresrc")' ||
     { echo "Missing system packages: PyGObject, PySide6 and GStreamer with its PipeWire plugin" >&2; exit 1; }
   command -v claude >/dev/null || { echo "Missing: the claude command, signed in" >&2; exit 1; }
+  /usr/bin/python3 -c 'import cryptography, segno, websockets.sync.client' 2>/dev/null ||
+    echo "For the iPhone app, install python3-websockets (13 or later), python3-cryptography and python3-segno as well"
+  command -v ffmpeg >/dev/null || echo "For Peregrine's own voice in the iPhone app, install ffmpeg as well"
   mkdir -p "$bin" "$data/applications"
   ln -sf "$here/run-peregrine" "$bin/peregrine-dev"
   cat > "$data/applications/peregrine-dev.desktop" <<END

@@ -4,6 +4,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from . import actions, backends, chatgpt, keys, names, paths, whose
 from .board import curve, samples, scale_for
 from .monitors import spoken
+from .pairing import Pairing
 from .voice import VOICES
 
 T = QtCore.Qt
@@ -1381,8 +1382,10 @@ class Recognition(QtWidgets.QWidget):
 class Window(QtWidgets.QWidget):
     """Two pages: the conversation, and the settings behind the gear."""
     def __init__(self, colors, ask, listen, use, setting, conf, clear, forget=lambda name: None, unschedule=lambda key: None,
-                 preview=lambda voice: None, models=lambda: ([], []), tasks=lambda what, n: None, accounts=lambda what, value="": None):
+                 preview=lambda voice: None, models=lambda: ([], []), tasks=lambda what, n: None, accounts=lambda what, value="": None,
+                 pairing=lambda what, *values: None):
         super().__init__()
+        self.pairing = pairing              # "pair", "relay", "change", "stop" or "unpair" an iPhone; phone() is told how that went
         self.models = models                # fetches the live model list: see Models
         self.accounts = accounts            # "in", "out" (of ChatGPT) or "key" and an OpenAI API key; account() is told how that went
         self.stop_watching, self.unschedule = forget, unschedule
@@ -1480,6 +1483,12 @@ class Window(QtWidgets.QWidget):
             row.addStretch(1)
             return row
 
+        self.phones = QtWidgets.QLabel("No iPhone is paired.", textFormat=T.PlainText, wordWrap=True)
+        self.pair, self.unpair = QtWidgets.QPushButton("Pair iPhone…"), QtWidgets.QPushButton("Remove…", visible=False)
+        self.pair.setToolTip("Talk to this Peregrine from the Peregrine app on your iPhone, wherever you are")
+        self.pair.clicked.connect(self._pair)
+        self.unpair.clicked.connect(lambda: self.sure_unpair() and self.pairing("unpair"))
+        self.scanning = Pairing(self, self.pairing)
         self.back = QtWidgets.QPushButton("‹ Back")
         self.back.clicked.connect(self.show_conversation)
         self.name = QtWidgets.QLineEdit(names.tidy(conf["name"]), placeholderText="Peregrine", maxLength=names.MOST, accessibleName="Name")
@@ -1560,6 +1569,7 @@ class Window(QtWidgets.QWidget):
         column = QtWidgets.QVBoxLayout(inside)
         for title, parts in (
                 ("Name", [line(QtWidgets.QLabel("Name of this Peregrine:"), self.name), self.poor]),
+                ("iPhone", [self.phones, line(self.pair, self.unpair)]),
                 ("Voice", [line(check("voice", "Speak aloud"), check("subtitles", "Subtitles")),
                            line(QtWidgets.QLabel("Speaking speed:"), self.speed), self.voices]),
                 ("Listening", [
@@ -1786,6 +1796,27 @@ class Window(QtWidgets.QWidget):
                                                  "Leave it empty to remove a saved one.", QtWidgets.QLineEdit.Password)
         if ok:
             self.accounts("key", key.strip())
+
+    def _pair(self):
+        self.scanning.open()
+        self.scanning.start()
+
+    def phone(self, now):
+        """now: "paired" (the phone's name, or ""), "connected" and "why" it cannot be reached, and what Pairing.tell() takes."""
+        if "paired" in now:
+            name = now["paired"]
+            self.paired_phone = name
+            self.unpair.setVisible(bool(name))
+            self.phones.setText("No iPhone is paired." if not name else f"Paired with {name}. " + (
+                "It is connected now." if now["connected"] else "It cannot reach this Peregrine now: " + (
+                    "the relay refused it. Check the relay's key." if "refused" in now["why"] else f"{now['why']}.") if now["why"] else
+                "The app is not open on it now."))
+        self.scanning.tell(now)
+
+    def sure_unpair(self):
+        return QtWidgets.QMessageBox.question(
+            self, "Remove iPhone", f"Remove {self.paired_phone}? It can then no longer reach this Peregrine until you pair it again. Your other "
+            "computers stay paired with it.") == QtWidgets.QMessageBox.Yes
 
     def _place(self, monitor):
         if self.where.findData(monitor) < 0:        # that monitor is not connected now

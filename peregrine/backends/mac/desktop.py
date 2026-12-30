@@ -75,6 +75,9 @@ class Desktop:
     def active(self):
         return None                         # the view stays on the whole main display here for now
 
+    def spot(self, area):
+        return self.screen.spot(area)
+
     def glimpse(self, area):
         return self.screen.glimpse(area)
 

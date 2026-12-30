@@ -28,5 +28,7 @@ subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonne
                                       theme=system (or light, dark: how the window looks),
                                       voice_name=bm_george, voice_speed=1.25 (0.5 to 2, or faster, slower, normal)
 
+  peregrine --phone pair              reach this Peregrine from the iPhone app (--phone alone: what else it can do)
+
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
 task is scheduled, the computer does not sleep and the screen does not lock.

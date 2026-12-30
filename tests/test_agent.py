@@ -473,42 +473,6 @@ class AgentTest(unittest.TestCase):
         until(lambda: a.job is None and p.asked)
         self.assertNotIn("[The screenshot shows", p.asked[0])
 
-    def test_live_waits_for_a_change_and_shows_it(self):
-        a, d, p = self.two(['live 60 "the build finishes" 0 0 500 300'], ['say "It finished"'])
-        looks = iter([b"1", b"1", b"1", b"2"])
-        d.seen = lambda: next(looks, b"2")
-        import peregrine.agent as agent_module
-        changed, agent_module.sight.changed = agent_module.sight.changed, lambda x, y: x != y
-        self.addCleanup(setattr, agent_module.sight, "changed", changed)
-        agent_module.LIVE_EVERY, every = 0.01, agent_module.LIVE_EVERY
-        self.addCleanup(setattr, agent_module, "LIVE_EVERY", every)
-        a.final("tell me when the build finishes")
-        until(lambda: ("say", "It finished") in self.shown)
-        self.assertIn(("acting", "Watching for the build finishes"), self.shown)
-        self.assertEqual(d.watched, (1.0, 0, 0, 500, 300))
-        self.assertIn("Live: the screen changed", p.asked[1])
-        self.assertIn('write live 60 "the build finishes" again', p.asked[1])
-        self.assertEqual(p.pics[1][-1], ("The screenshot now:", b"x"))
-
-    def test_live_ends_when_nothing_changes(self):
-        a, d, p = self.two(['live 5 "a reply"'], ["done"])
-        import peregrine.agent as agent_module
-        agent_module.LIVE_EVERY, every = 0.5, agent_module.LIVE_EVERY
-        self.addCleanup(setattr, agent_module, "LIVE_EVERY", every)
-        a.final("wait for the reply")
-        end = time.monotonic() + 8                  # longer than until() waits
-        while len(p.asked) < 2 and time.monotonic() < end:
-            time.sleep(0.05)
-        self.assertIn("Nothing changed in the 5 seconds you watched for a reply", p.asked[1])
-
-    def test_stop_ends_a_live_watch(self):
-        a, d, p = self.two(['live 600 "anything"'])
-        a.final("watch the screen")
-        until(lambda: ("acting", "Watching for anything") in self.shown)
-        a.final("stop")
-        until(lambda: a.job is None)
-        self.assertEqual(len(p.asked), 1)
-
     def test_the_board_s_monitor_is_shown_while_it_is_up(self):
         a, d, p = self.two(['board "the left monitor"'], ["done"])
         d.window_in_use = ("Konsole", 2700, 100, 1200, 800)       # the user works on the right one meanwhile

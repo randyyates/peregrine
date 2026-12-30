@@ -33,6 +33,13 @@ def play(rate):
     return Pipe()
 
 
+PACKS = True
+
+
+def packed(pcm):
+    return b"packed" + pcm[:4]
+
+
 def speech_packages():
     return []
 

@@ -36,7 +36,9 @@ It is inspired by the publicly documented behaviour of OpenAI Skydive and by Fre
 - **Know how much it remembers:** ask "how full is your memory?", and it says how much it carries with a request. Everything else is
   in its vault, which does not fill up. Ask it to start afresh, and it puts the exchanges it still carries aside, all but the last.
 - **Wait for something on the screen:** "tell me when this page has loaded", "click Continue when the download finishes". It
-  watches the screen itself, at no cost, and shows the model only what changed. Say anything, or "stop", to end it.
+  watches the screen itself, at no cost, and shows the model only what changed. You can go on talking to it meanwhile, and it tells you
+  or acts at the next pause. "Stop watching" ends it, and so does "stop" when nothing else is going on, or the button in the window. So
+  does switching Peregrine off, to a pause or to silent mode. Until the watch is over, Peregrine goes on listening and sees the screen.
 - **Keep an eye on things:** ask it to tell you when a Claude Code session, a build or Nova Control needs you. It then rests with the
   microphone off, and speaks up by itself.
 - **Keep a task list:** name several things in one breath, and each goes onto a list in its window with its state: waiting, in progress,
@@ -90,6 +92,9 @@ as "Peregrine (development)", with the command `peregrine-dev` (`./install.sh --
     uv pip uninstall --python .venv/bin/python onnxruntime
     uv pip install --reinstall --python .venv/bin/python onnxruntime-gpu
     ./install.sh
+
+For the iPhone app it also needs the system's packages python3-websockets (13 or later), python3-cryptography and python3-segno, and
+`ffmpeg` for its voice there.
 
 The packaged and the development Peregrine share your settings, vault and tasks. Only one can run at a time: quit one
 (`peregrine --quit` or `peregrine-dev --quit`) before you start the other.
@@ -331,8 +336,34 @@ other. It still hears you, speaks and shows its window on your desktop.
 
 Its files are in `~/.local/share/peregrine/desktop`. Other settings and files of your apps are the same on both desktops.
 
+## The iPhone app
+A companion app lets you talk to your Peregrines from your iPhone, from anywhere: to one of them, or to all of them together in one
+conversation, where each reply is marked with who said it. It is a project of its own (peregrine-phone), with a small relay on your
+own AWS account. Nothing on your computer accepts connections: Peregrine connects out to the relay.
+
+**You need a relay of your own.** There is no shared or public one: the author's relay is personal, and its address and key are not
+given out. Using the app takes a relay in your own AWS account, with a key you make yourself, and the app built with your own Apple
+developer account. peregrine-phone is not public yet, so for now only the author can use this. All your computers can use the same
+relay and key. Keep the key secret: whoever has it can use your relay at your cost.
+
+To pair your iPhone, press **Pair iPhone…** on the settings page (⚙ in the window). The first time it asks for the relay's address and
+key; then it shows a code to scan with the app, which works once, for 10 minutes. The phone sees this Peregrine under the name it has
+there. The settings page also shows which iPhone is paired, and **Remove…** cuts it off. The same from a terminal:
+
+    peregrine --phone relay URL          # once: the relay's address; it asks for its key
+    peregrine --phone pair               # shows a code for the app to scan; it works once, for 10 minutes
+    peregrine --phone push KEY_ID TEAM_ID AuthKey.p8     # optional: notifications for questions and reports
+    peregrine --phone status | unpair    # what it is paired with; cut the phone off
+
+Each Peregrine has one phone: pairing again replaces it. A paired phone can do what you can do by talking to Peregrine, so run
+`pair` yourself, in your own terminal, and `unpair` on each computer if the phone is lost. While a phone is paired the computer does
+not go to sleep, so that it can be reached. While you talk to it from the phone, Peregrine does not speak aloud at the computer,
+and a question waits up to 10 minutes for your answer. The app reads its messages to you in the voice that this Peregrine has here
+(on Linux this takes `ffmpeg`; without it, in a voice of the iPhone). It also shows the task list of each computer, and marks what needs you. While it works through the task list for you from the phone, the screen does
+not lock.
+
 ## Privacy
-- **Sound stays on your computer.** Speech is recognised and spoken there.
+- **Sound stays on your computer.** Speech is recognised and spoken there. The one exception is the iPhone app: see below.
 - **Your voice profile**, if you make one, is a list of 256 numbers in `~/.local/share/peregrine/voice-profile.json` that only you can
   read. It is compared on your computer and never sent; the sentences you read are not saved. Delete the file to remove it.
 - **Your words and your screen go to the model you chose** (Anthropic, unless you change it): each request sends its text and a
@@ -351,6 +382,13 @@ Its files are in `~/.local/share/peregrine/desktop`. Other settings and files of
   call it, is neither saved nor sent. In silent mode the last ten minutes are kept in memory, and go to your model with your request when you
   call Peregrine. With loudspeakers that includes what others in the call said.
 - **API keys** are kept in the desktop keyring, never in this folder.
+- **The iPhone app**: what you say there is turned into text on the phone, and the text goes through your relay on AWS to the
+  Peregrine you talk to, encrypted from end to end: the relay sees only when the phone and a computer are connected and how much
+  they send, never what. When the app reads aloud, this computer makes the sound of Peregrine's voice and sends it the same way,
+  encrypted like the text; what its microphone hears is never sent. The task list goes the same way, and the phone keeps the last one,
+  to show it when this computer cannot be reached (not if `history` is off here). In a conversation with several Peregrines, each one is also told, through the phone, what the others
+  were told and said. Notifications go from your computer to Apple, and say only which computer has a question or news, never its
+  words. The pairing keys are in the keyring here and in the phone's keychain, on that phone only.
 - **Scheduled tasks** send their text and screenshots to your model like any request. Background tasks, and the writing of their
   scripts, go to Claude through the `claude` command, with whatever they read. A script runs on your computer, and only what it
   prints goes to your model, to be put into a sentence.

@@ -320,6 +320,7 @@ class Voice:
         self.hold = False                   # the user cut in and has not finished: say nothing
         self.n = 0                          # counts what it was given to say
         self.cut = None                     # (what the user had heard, what was left) at the last interruption
+        self.wanted = {}                    # id: who gets the sound that is made for the iPhone app
 
     def _start(self):
         if not self.p or self.p.poll() is not None:
@@ -336,8 +337,31 @@ class Voice:
                 self._event(e)
         if self.p is p:
             self.speaking, self.ended = False, time.monotonic()
+            for i in list(self.wanted):     # it will not come any more
+                self._made(i, None, True)
+
+    def make(self, i, text, voice, speed, out):
+        """The sound of that text, for the iPhone app: out(an AAC file in base64, whether it is the last) for each piece of it, and
+        out(None, True) if it cannot be made. Nothing is heard here."""
+        with self.lock:
+            self._start()
+            self.wanted[i] = out
+            self._send({"make": text, "voice": voice, "speed": speed, "id": i})
+
+    def drop(self, i):
+        with self.lock:
+            if self.wanted.pop(i, None) and self.p:
+                self._send({"drop": i})
+
+    def _made(self, i, data, last):
+        with self.lock:
+            out = self.wanted.pop(i, None) if last else self.wanted.get(i)
+        if out:
+            out(data, last)
 
     def _event(self, e):
+        if e["ev"] == "sound":
+            return self._made(e["id"], e["data"], e["last"])
         with self.lock:
             if e["ev"] == "done" and e.get("n", self.n) != self.n:
                 return                      # the end of what was stopped: it has more to say since

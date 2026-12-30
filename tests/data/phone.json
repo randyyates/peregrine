@@ -1,0 +1,19 @@
+{
+ "mac private": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+ "mac public": "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw",
+ "phone private": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q",
+ "phone public": "VxR2nRFr92Q2rnS8eT0sMK0ZA8WaxSc4BcfiaYtBDDY",
+ "secret": "MjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFE",
+ "key": "g0abtYaObRdc4F50_XAsO8YYsGZxb5I9Rpy1UfrgRZY",
+ "pair box": "EkxPiifdlq1apIHBq2EVWag3MVP0rUxTtyy71c7FuDX3",
+ "hello": "AAECAwQFBgcICQoLDA0ODw",
+ "welcome": "EBESExQVFhcYGRobHB0eHw",
+ "from phone": [
+  "uIh08g-vG3fZk10Gc3UWPAxkJY8H1JeewPYDfswK",
+  "M0tp2Q8GfR1F6Bx2kDSYhqYvDyFr-zIHB8OLKv2TtI8cVqZCSuEd8QITr7rQWXVz96xzjLxMbU138pI"
+ ],
+ "to phone": [
+  "4HsSkHWrecq8GIdqavz4TBIDPLnK0b-nd7Ogx4mcDIOFbqgxt7ZJRpnj",
+  "EpHjjdTX30uPixgKIBaUhoHrORBgsw_f3pZnMyPyB3U8cQ"
+ ]
+}

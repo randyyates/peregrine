@@ -28,6 +28,8 @@ subscription), chatgpt:gpt-6.3-astra (your ChatGPT plan), anthropic:claude-sonne
                                       theme=system (or light, dark: how the window looks),
                                       voice_name=bm_george, voice_speed=1.25 (0.5 to 2, or faster, slower, normal)
 
+  peregrine --phone pair              reach this Peregrine from the iPhone app (--phone alone: what else it can do)
+
 Ask it to do something later ("in an hour, ...", "every weekday at 8, ...") and it does so on its own. While a
 task is scheduled, the computer does not sleep and the screen does not lock.
 """
@@ -49,6 +51,7 @@ LOG = os.path.expanduser("~/.local/state/peregrine/peregrine.log")
 READY = "Peregrine is ready."               # in the log once it has started
 START = 15                                  # seconds that this may take
 SLEEP_AFTER = 120                           # seconds without speech until the microphone closes
+AWAY = 120                                  # seconds without anybody here: with the phone connected, Peregrine is quiet here
 REPLY_WITHIN = 15                           # the same, when it opened by itself for an answer to a report
 BETWEEN, ANSWER = 2, 10                     # quiet seconds before the next task on the list begins; after a question to the user
 WARN = 10                                   # seconds of warning on the pill before it stops listening
@@ -239,6 +242,7 @@ def main():
     ap.add_argument("--set-key", metavar="VENDOR")
     ap.add_argument("--sign-in", action="store_true")
     ap.add_argument("--sign-out", action="store_true")
+    ap.add_argument("--phone", nargs="*", metavar="WHAT")
     a = ap.parse_args()
     if a.setup:
         try:
@@ -261,6 +265,9 @@ def main():
         if a.sign_out:
             done = chatgpt.sign_out()
             return print("Signed out" if done else "Signed out here. OpenAI could not be told: you can end the access in ChatGPT's settings")
+        if a.phone is not None:
+            from . import phone
+            return sys.exit(phone.command(a.phone, link, up)) if a.phone else print(phone.HELP)
         if a.set_key:
             if not (planner.VENDORS.get(a.set_key) or (0, 0))[1]:
                 sys.exit(f"{a.set_key} does not use a key")
@@ -410,6 +417,7 @@ def serve(a):
         tasks = QtCore.Signal(list, str)    # the rows of the task list, and why it waits: see Tasks
         setting = QtCore.Signal(str, object)
         accounts = QtCore.Signal(object)    # how things stand with OpenAI: see accounts()
+        phone = QtCore.Signal(object)       # the iPhone and its pairing: see pairing()
         lesson = QtCore.Signal(str, bool)   # what to read aloud, and whether it goes on: see whose.Lesson
         cleared = QtCore.Signal()
         draw = QtCore.Signal(object)        # a mark on the screen, or "clear": see Overlay
@@ -417,7 +425,10 @@ def serve(a):
     bridge, st = Bridge(), {"on": False, "paused": False, "ready": False, "open": False, "heard": time.monotonic(), "used": time.monotonic(),
                                 "talking": 0.0,         # when the microphone last picked up a voice
                                 "typed": False,         # the last request, not spoken
-                                "brief": False, "reply": False}     # listening for an answer to a report only; about to
+                                "brief": False, "reply": False,     # listening for an answer to a report only; about to
+                                "phone": None,          # the iPhone app's connection: see peregrine/phone.py
+                                "phone_last": False,    # the last words came from the phone
+                                "local": time.monotonic()}      # when somebody last spoke or typed at this computer
     conf, silence = keys.settings(), Silence()
     names.call(conf["name"])
     dress = Theme(app, conf["theme"])
@@ -462,6 +473,7 @@ def serve(a):
             return None if voice.hold else carry_on()
         if state != "finished":
             print(f"[{state}] {text}", flush=True)
+        to_phone(state, text)
         try:
             history.add(state, text)
             personality.new += state == "said"
@@ -496,7 +508,214 @@ def serve(a):
                 voice.wake()
 
     def aloud():
-        return conf["voice"] and st["speech"] and not silence.on
+        return conf["voice"] and st["speech"] and not silence.on and not phone_quiet()
+
+    # ---- the iPhone app: peregrine/phone.py ----
+    asked = {}                              # the question's id at the phone: the agent's question it stands for
+
+    def phone_quiet():
+        """Not aloud here: the last words came from the phone, or it is connected and nobody has been here for 2 minutes."""
+        p = st["phone"]
+        return bool(p and p.is_paired and (st["phone_last"] or p.connected and time.monotonic() - st["local"] > AWAY))
+
+    def at_computer():
+        st["local"], st["phone_last"] = time.monotonic(), False
+
+    def to_phone(state, text):
+        p = st["phone"]
+        if state == "held":                 # the command a question holds back: its detail
+            st["held"] = text.removeprefix("Waiting for your approval: ")
+        if not p:
+            return
+        if state in ("said", "say", "error"):
+            p.message(state, text, request=st.get("phone_request") if state == "said" else None)
+        elif state == "confirm":
+            q = agent.question
+            qid = p.ask_question(text, st.pop("held", ""))
+            asked.clear()
+            if q is not None:
+                asked[qid] = q
+
+    def tasks_changed(rows):
+        needs = {r["n"] for r in rows if r.get("state") == "needs"}
+        if st["phone"] and needs - st.get("needs", set()):
+            st["phone"].push("needs")
+        st["needs"] = needs
+        if st["phone"]:
+            st["phone"].tasks_changed()
+        run(awake)()                        # not here: the list is locked while it calls this
+
+    models = []                             # planner.available(), once fetched for the phone
+
+    def phone_settings():
+        """What the settings page has, for the phone (protocol 4.6): titles and order as there."""
+        def one(name, group, title, kind, value=None, note="", **more):
+            return {"name": name, "group": group, "title": title, "note": note, "kind": kind,
+                    "value": conf.get(name) if value is None else value, **more}
+        from .voice import VOICES
+        out = [one("voice", "Voice", "Speak aloud", "switch"), one("subtitles", "Voice", "Subtitles", "switch"),
+               one("voice_speed", "Voice", "Speaking speed", "number", min=actions.SLOWEST, max=actions.FASTEST, step=0.05),
+               one("voice_name", "Voice", "Voice", "choice", choices=[
+                   [v, f"{v[3:].capitalize()} ({'British' if v[0] == 'b' else 'American'}, {'female' if v[1] == 'f' else 'male'})"]
+                   for accent in "ba" for v in VOICES if v[0] == accent]),
+               one("listen_at_start", "Listening", "Start listening when Peregrine opens", "switch"),
+               one("wake", "Listening", f"Wake on “{names.phrase()}”", "switch"),
+               one("sleep", "Listening", "Stop listening after 2 quiet minutes", "switch"),
+               one("silent", "Listening", "Silent mode", "switch", value=silence.on, note="For now only: it is not saved"),
+               one("wait", "Listening", "Wait after you stop talking (ms)", "number", min=300, max=3000, step=100)]
+        if whose.enrolled():
+            out.append(one("only_me", "Listening", "Act only on my voice", "switch"))
+        out.append(one("voice_match", "Listening", "Match", "choice",
+                       choices=[["relaxed", "Relaxed"], ["normal", "Normal (default)"], ["strict", "Strict"]]))
+        known = models or [{"spec": conf["model"], "name": conf["model"]}]
+        out.append(one("model", "Model", "Model", "choice", choices=[[m["spec"], m.get("name") or m["spec"]] for m in known]))
+        out.append(one("effort", "Model", "Effort", "choice",
+                       choices=[[e, {"low": "Low (default)", "xhigh": "Extra high"}.get(e, e.capitalize())] for e in keys.EFFORTS]))
+        if desk.OWN_DESKTOP and len(st.get("monitors", ())) > 1:
+            out.append(one("desktop", "Where Peregrine works", "Desktop", "choice",
+                           choices=[["", "Your desktop, sharing mouse and keyboard"]] + [[m, m] for m in st["monitors"]]))
+        out.append(one("theme", "Appearance", "Theme", "choice",
+                       choices=[[t, label] for t, label in zip(actions.THEMES, ("Follow the system (default)", "Light", "Dark"))]))
+        out += [one("history", "Privacy and screen", "Save history", "switch"),
+                one("lock", "Privacy and screen", "Screen lock", "switch", note="Let the screen lock when idle"),
+                one("task_list", "Privacy and screen", "Show the task list in the window", "switch")]
+        if not models and not st.get("fetching"):
+            st["fetching"] = True
+            run(fetch_models)()
+        return out
+
+    def fetch_models():
+        try:
+            models[:] = planner.available()[0]
+            if st["phone"]:
+                st["phone"].settings_changed()
+        except Exception as e:
+            print(f"models for the phone: {e!r}", flush=True)
+        finally:
+            st["fetching"] = False
+
+    class PhoneHost:
+        """What the phone may do: protocol 4.5. Each returns None, or why not in words."""
+        @staticmethod
+        def ask(text, rid, others):
+            st["phone_last"], st["typed"] = True, True
+            if others:
+                agent.missed.append(f"Randy said the next request on his phone to you and at the same time to {' and '.join(others)}: "
+                                    "other Peregrines, each on another of his computers. Do your part on this computer.")
+            st["phone_request"] = rid       # the "said" it causes is these words
+            try:
+                if switch(text) or wish(text) is not None or hushes(text) or pace(text, False) or theme(text):
+                    return request(text)
+                with agent.lock:            # never the answer to a question: that is "answer"
+                    if agent.question:
+                        return "A question waits for its answer: answer it first."
+                    agent.final(text)
+            finally:
+                st.pop("phone_request", None)
+
+        @staticmethod
+        def answer(qid, text, rid):
+            st["phone_last"] = True
+            with agent.lock:
+                if asked.get(qid) is None or agent.question is not asked[qid]:
+                    return "That question no longer waits."
+                st["phone_request"] = rid
+                try:
+                    agent.final(text)
+                finally:
+                    st.pop("phone_request", None)
+
+        @staticmethod
+        def note(who, to, text):
+            from . import phone
+            me = phone.identity()["name"]
+            whom = " and ".join(to) if to else "everyone in it"
+            agent.missed[:] = [*agent.missed[-29:], f"In Randy's conversation on his phone with you ({me}) and his other Peregrines, "
+                               f"which run on his other computers, {who} said to {whom}: {text}"]
+
+        @staticmethod
+        def set(name, value):
+            if name == "model":
+                run(use)(value)
+            else:
+                run(setting)(f"{name}={'on' if value is True else 'off' if value is False else value}")
+
+        settings = staticmethod(lambda: phone_settings())
+        # Reading aloud on the phone, in this Peregrine's voice, whether or not it speaks here.
+        speaks = staticmethod(lambda: bool(st["speech"] and backends.load("audio").PACKS))
+        speak = staticmethod(lambda rid, text, out: voice.make(rid, text, conf["voice_name"], conf["voice_speed"], out))
+        hush = staticmethod(lambda rid: voice.drop(rid))
+        # keep: whether the phone may keep the list for when this computer cannot be reached. Not if nothing may be saved here.
+        tasks = staticmethod(lambda: {**tasks.sheet(), "keep": bool(history.on)})
+
+        @staticmethod
+        def connected(on):
+            run(awake)()
+
+    def start_phone():
+        try:
+            import cryptography, websockets.sync.client     # noqa: F401
+        except ImportError as e:
+            return print(f"no iPhone app: {e}", flush=True)
+        from . import phone
+        p = phone.Phone(PhoneHost())
+        p.transcript.load([(kind, text, when) for when, kind, text in history.last(phone.KEEP)
+                           if kind in ("said", "say", "confirm", "error")])
+        st["phone"], p.changed = p, phone_state
+        p.start()
+        awake()
+
+    def phone_state():
+        """For the window: which phone is paired, and how the code it shows is doing. No key, token or code."""
+        from . import phone
+        p, room = st["phone"], st.get("pairing")
+        now = {"paired": (p.paired or {}).get("name", ""), "connected": p.connected, "why": p.why}
+        if room and p.paired and p.paired["room"] == room:
+            st.pop("pairing", None)
+            now["done"] = now["paired"]
+        elif room and (r := p.rooms.get("pending")) and r.room == room:
+            now["problem"] = ("The relay refused this Peregrine. Press Relay… and check the address and the key." if "refused" in r.why else
+                              "The relay cannot be reached. Check the internet connection and the relay's address. Peregrine keeps trying."
+                              if r.why else "")
+        elif room and not any((phone.load(what) or {}).get("room") == room for what in (phone.PENDING, phone.PAIRED)):
+            st.pop("pairing", None)             # another code was made in a terminal, or the time is over
+            now["gone"] = True
+        bridge.phone.emit(now)
+
+    def pairing(what, *values):
+        """What the window's iPhone buttons do, with the functions behind peregrine --phone. Whatever goes wrong is told in the window
+        only, and without the system's own words for it: nothing about keys and codes may get into the log or the history."""
+        from . import phone
+        p = st["phone"]
+        if not p:
+            return bridge.phone.emit({"problem": "The part for the iPhone app is missing, or still starting. Try again in a moment, and "
+                                                 "if that does not help, run Peregrine's installer again."})
+        try:
+            if what in ("stop", "change", "pair") and (room := st.pop("pairing", None)):
+                phone.drop_code(room)
+            if what == "relay" and (problem := phone.set_relay(*values)):
+                return bridge.phone.emit({"problem": problem})
+            if what == "unpair":
+                phone.unpair()
+            relay = phone.load(phone.RELAY)
+            if what == "change" or what == "pair" and not relay:
+                bridge.phone.emit({"ask": (relay or {}).get("url", "")})
+            elif what in ("pair", "relay"):
+                if names.tidy(conf["name"]):            # as the user called it: they are not asked twice
+                    phone.change_identity(name=names.tidy(conf["name"]))
+                code, room, ends = phone.new_code()
+                rows = phone.qr(code)
+                p.reload()                              # first: until then the code before it is still the one that waits there
+                st["pairing"] = room
+                bridge.phone.emit({"code": rows, "ends": ends, "name": phone.identity()["name"], "old": (p.paired or {}).get("name", "")})
+                return phone_state()                    # the relay may have refused it already
+        except ImportError:
+            return bridge.phone.emit({"problem": "A part that draws the code is missing. Run Peregrine's installer again."})
+        except Exception as e:
+            print(f"pairing an iPhone: {type(e).__name__}", flush=True)
+            return bridge.phone.emit({"problem": "Peregrine could not use the system's keyring. Unlock it and try again."})
+        p.reload()
+        run(awake)()
 
     def on_voice(e):
         if e["ev"] == "ready":
@@ -612,6 +831,10 @@ def serve(a):
             speech.tell("partials")
 
     def setting(text, alone=True):
+        if text == "phone=changed":         # peregrine --phone changed what is in the keyring
+            if st["phone"]:
+                st["phone"].reload()
+            return run(awake)()
         """alone: nothing else will be said about it."""
         if text in ("silent=on", "silent=off"):         # for now only: never saved
             return silent(text == "silent=on")
@@ -630,6 +853,8 @@ def serve(a):
         if name == "history":
             history.on = value
             tasks.save()
+            if st["phone"]:
+                st["phone"].tasks_changed()     # whether it may keep the list
         if name == "voice" and st["speech"]:
             voice.warm() if value else voice.stop()
         if name in ("voice_name", "voice_speed"):
@@ -743,6 +968,8 @@ def serve(a):
         personality.new, facts.new, voice.cut, agent.missed, agent.dropped, agent.offer = 0, 0, None, [], "", ("", 0.0)
         agent.planner.warm()
         bridge.cleared.emit()
+        if st["phone"]:
+            st["phone"].cleared()
         show("idle", "History cleared")
 
     def grow():
@@ -949,6 +1176,9 @@ def serve(a):
         while True:
             time.sleep(0.3)
             try:
+                if agent.news and quiet(ANSWER if agent.offered().rstrip().endswith("?") else BETWEEN):
+                    agent.tell()            # what came of a live watch: the user waits for it, so it goes first
+                    continue
                 st["working"] = bool(tasks.next()) and not silence.on and not st.get("locked")
                 if not tasks.next() or silence.on or reporter.due() or scheduler.due():
                     st["locked"] = False
@@ -960,6 +1190,11 @@ def serve(a):
                         agent.go_on()
             except Exception as e:          # tried again in a moment
                 print(f"task list: {e!r}", flush=True)
+
+    def unwatch(label):
+        """The button in the window."""
+        if not agent.end_live(label):
+            watcher.forget(label)
 
     def change_tasks(what, n):
         """The buttons of the list in the window."""
@@ -975,6 +1210,8 @@ def serve(a):
 
     def report(text, needs_answer, full=""):
         """Something that it kept an eye on has happened. full: all of it, if the text says less."""
+        if st["phone"]:
+            st["phone"].push("report")
         agent.missed[:] = [*agent.missed[-20:], f"You reported, about what you keep an eye on: {text}" +
                            (f" (What you know of it: {full[:1500]})" if full else "")]
         if not silence.on and not desktop.engaged(speech.p and speech.p.pid):
@@ -983,6 +1220,8 @@ def serve(a):
             st["reply"] = needs_answer      # the microphone opens when it has been said: see tick()
             return
         print(f"[reported silently] {text}", flush=True)
+        if st["phone"]:
+            st["phone"].message("say", text)
         try:
             history.add("say", text)
         except OSError as e:
@@ -993,6 +1232,8 @@ def serve(a):
     def aside(text):
         """What a scheduled task says: kept and shown, but not said aloud; the report at the end is."""
         print(f"[aside] {text}", flush=True)
+        if st["phone"]:
+            st["phone"].message("say", text)
         try:
             history.add("say", text)
         except OSError as e:
@@ -1050,10 +1291,19 @@ def serve(a):
         return agent.scheduled(task, finish)
 
     def awake():
-        """No sleep while anything is scheduled; no screen lock then either, or ever if the user turned it off."""
+        """No sleep while anything is scheduled, or while a phone is paired: a sleeping computer cannot be reached. No screen
+        lock then either, or while the user works through the task list from the phone, or ever if the user turned it off."""
         busy = scheduler.busy()
-        desktop.hold("sleep", "Peregrine has scheduled tasks" if busy else "")
-        desktop.hold("lock", "Peregrine has scheduled tasks" if busy else "" if conf["lock"] else "Screen locking is off in Peregrine")
+        p = st["phone"]
+        paired = bool(p and p.is_paired)
+        if not (paired and tasks.next()):
+            st["backlog"] = False           # the task list that went on from the phone is done
+        elif p.connected:
+            st["backlog"] = True            # it goes on while the phone is there, and after the app is closed
+        backlog = st.get("backlog", False)
+        desktop.hold("sleep", "Peregrine has scheduled tasks" if busy else "The iPhone app can reach Peregrine" if paired else "")
+        desktop.hold("lock", "Peregrine has scheduled tasks" if busy else "The task list goes on from the phone" if backlog else
+                     "" if conf["lock"] else "Screen locking is off in Peregrine")
 
     def kept(name):
         """Where something is kept between runs, or None if nothing may be saved."""
@@ -1174,8 +1424,10 @@ def serve(a):
                 overhear(text, mine)
             return
         if not mine and (kind != "partial" or voice.speaking):      # somebody else, or its own voice
-            if kind == "final" and voice.hold:
-                carry_on()
+            if kind == "final":
+                agent.resume()              # what was planned on a part of it would wait for its end for ever, and hold up all else
+                if voice.hold:
+                    carry_on()
             return
         if kind == "partial":               # only while Peregrine is talking
             if not voice.speaking:
@@ -1234,9 +1486,12 @@ def serve(a):
             cut = voice.hold
             if kind == "final" and voice.hold:
                 if not text:                # a noise, or its own voice after all
+                    agent.resume()
                     return carry_on()
                 voice.release()
             if not text:
+                if kind == "final":
+                    agent.resume()
                 return
         if not st["on"]:                    # asleep or resting: its name wakes it, and nothing leaves this machine
             if st["paused"] and kind == "final" and switch(text) == "resume" and not elsewhere(text):
@@ -1266,6 +1521,7 @@ def serve(a):
         elif kind == "resume":
             agent.resume()
         elif kind == "final":
+            at_computer()
             only_talk = quiet and stop and idle() and not (asking or "").rstrip().endswith("?")
             request(text, early=early, cut=cut)
             if only_talk:                   # "stop", and there was nothing to stop but its talking
@@ -1276,6 +1532,7 @@ def serve(a):
     later = lambda f: run(when(started, f))
     def typed(text):
         st["typed"] = True
+        at_computer()
         request(text)
 
     desktop = desk.Desktop({"Ask": later(typed), "Toggle": in_turn(when(started, toggle)), "Use": later(use), "Set": later(setting),
@@ -1305,8 +1562,10 @@ def serve(a):
     agent.sequences = lambda: kept("sequences.json")
     reporter = Reporter(quiet, lambda prompt, text: [] if silence.on else planner.once(keys.settings()["model"], prompt, text), report,
                         rules, lambda of, age: watcher.still(of, age), lambda: kept("reports.json"), waiting)
-    watcher = agent.watcher = Watcher(reporter.put, bridge.watches.emit, lambda: kept("watches.json"))
-    tasks = agent.tasks = Tasks(bridge.tasks.emit, lambda: kept("task-list.json"))
+    watcher = agent.watcher = Watcher(reporter.put, file=lambda: kept("watches.json"))
+    watched = lambda *_: bridge.watches.emit([*watcher.labels(), *(w.label for w in agent.lives)])
+    agent.watching = watcher.changed = watched
+    tasks = agent.tasks = Tasks(lambda rows, why: (bridge.tasks.emit(rows, why), tasks_changed(rows)), lambda: kept("task-list.json"))
     watcher.forgotten = lambda watches: (reporter.forget(watches), tasks.unwatched(watches))
     watcher.unsaid = reporter.unwatched
     watcher.happened = tasks.heard
@@ -1348,8 +1607,9 @@ def serve(a):
     bridge.subtitle.connect(subtitles.change)
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
-    window = Window(COLORS, run(typed), in_turn(ears), run(use), run(setting), conf, run(clear_history), run(watcher.forget),
-                    run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks), accounts=run(accounts))
+    window = Window(COLORS, run(typed), in_turn(ears), run(use), run(setting), conf, run(clear_history), run(unwatch),
+                    run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks), accounts=run(accounts),
+                    pairing=in_turn(pairing))
     window.restore(earlier)
     tray = Tray(window, in_turn(ears), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):
@@ -1368,10 +1628,17 @@ def serve(a):
     bridge.setting.connect(tray.set_option)
     bridge.lesson.connect(window.lesson)
     bridge.accounts.connect(window.account)
+    bridge.phone.connect(window.phone)
     bridge.recognition.connect(window.recognition.update_device)
     window.recognition.retry.clicked.connect(lambda: run(retry_gpu)())
     if st["speech"]:
         speak_and_hear()                   # connect the device indicator before the first worker event
+    st["monitors"] = [s.name() for s in app.screens()]      # read on Qt's thread, for the phone's settings
+    bridge.setting.connect(lambda name, value: st["phone"] and st["phone"].setting(name, value))
+    agent.waits = (lambda plain: lambda: (600, 600) if st["phone"] and st["phone"].is_paired and (
+        st["phone_last"] or st["phone"].connected or time.monotonic() - st["local"] > AWAY) else plain())(agent.waits)
+    agent.unasked = lambda: st["phone"] and st["phone"].no_question()
+    run(start_phone)()
     run(accounts)()
     if st.get("problem"):
         show("error", st["problem"])
@@ -1421,7 +1688,7 @@ def serve(a):
         if facts.due() and not (agent.job or agent.acting or silence.on or noting.locked()):
             facts.new = 0
             run(note_down)()
-        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting or st.get("working")))
+        due = sleep_due(now, st, conf["sleep"] and not silence.on, bool(voice.speaking or agent.job or agent.acting or agent.lives or agent.news or st.get("working")))
         if due == "warn":
             st["warned"] = st["heard"]
             pill.change("idle", f"Going to sleep in {WARN} seconds. Say anything to keep me listening")
@@ -1434,7 +1701,7 @@ def serve(a):
                 run(grow)()
             if pill.isVisible() and now - st["used"] > 8:
                 pill.hide()
-            if desktop.connected and now - st["used"] > 60:
+            if desktop.connected and now - st["used"] > 60 and not (agent.lives or agent.news):
                 desktop.close()             # typed requests must not leave the screen shared
 
     timer = QtCore.QTimer()

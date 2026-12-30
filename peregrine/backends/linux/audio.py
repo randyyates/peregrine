@@ -108,6 +108,14 @@ def play(rate):
                              "--latency-msec=40", "--client-name=Peregrine"], stdin=subprocess.PIPE)
 
 
+PACKS = bool(shutil.which("ffmpeg"))        # without it the iPhone app reads aloud with a voice of its own
+
+
+def packed(pcm):
+    return subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0", "-c:a", "aac",
+                           "-b:a", "24k", "-f", "adts", "pipe:1"], input=pcm, capture_output=True, check=True, timeout=20).stdout
+
+
 def speech_packages():
     return [(["install", "--python", "{python}", *PACKAGES],
              "Setting up speech (2 of 4): downloading the libraries, about 4 GB. This takes a while"),

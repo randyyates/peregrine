@@ -74,6 +74,17 @@ class TasksTest(unittest.TestCase):
         self.t.set(1, "done")
         self.assertTrue(self.t.add("Book the dentist")[1])  # again, another time
 
+    def test_the_sheet_for_the_phone(self):
+        for name in ("One", "Two", "Three"):
+            self.t.add(name, "private details", "his words")
+        self.t.set(2, "needs", "Which day?")
+        self.t.set(1, "done")
+        self.assertEqual(self.t.sheet()["list"], [{"n": 2, "name": "Two", "state": "needs", "note": "Which day?"},
+                                                  {"n": 3, "name": "Three", "state": "waiting", "note": ""},
+                                                  {"n": 1, "name": "One", "state": "done", "note": ""}])
+        self.t.pause("you said stop")
+        self.assertEqual(self.t.sheet()["held"], "Paused: you said stop")
+
     def test_order_and_removal(self):
         for n in "abcd":
             self.t.add(n)
