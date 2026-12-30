@@ -284,6 +284,77 @@ class Splash(QtWidgets.QWidget):
         p.drawRoundedRect(self.rect(), 24, 24)
 
 
+class HeldButton(QtWidgets.QWidget):
+    """Something waits to be said until the user's video is paused: a big button in the middle of the left edge of the monitor that
+    Peregrine works on. It blinks gently, and never fades so far that it could be missed. Clicking it does not take the keyboard.
+    where: gives the name of the monitor with Peregrine's own desktop, or "" for the main one."""
+    clicked = QtCore.Signal()
+    SIZE, PERIOD, FAINT = (132, 168), 2.4, 0.45         # pixels; seconds from bright to bright; how faint it gets in between
+
+    def __init__(self, app, where=lambda: ""):
+        super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
+                         T.BypassWindowManagerHint | T.WindowDoesNotAcceptFocus)
+        backends.load("desktop").prepare_window(self, "sign")
+        self.setAttribute(T.WA_TranslucentBackground)
+        self.setAttribute(T.WA_ShowWithoutActivating)
+        self.app, self.where, self.n, self.began, self.raised = app, where, 0, 0.0, 0.0
+        self.logo = icon().pixmap(56, 56)
+        self.setFont(QtGui.QFont("Noto Sans", 12, QtGui.QFont.DemiBold))
+        self.setCursor(T.PointingHandCursor)
+        self.setAccessibleName("Hear what Peregrine has to say")
+        self.resize(*self.SIZE)
+        self.timer = QtCore.QTimer(self, interval=50)
+        self.timer.timeout.connect(self.blink)
+
+    def change(self, n):
+        """So many things wait."""
+        self.n = n
+        if not n:
+            self.timer.stop()
+            return self.hide()
+        if not self.isVisible():
+            self.began = time.monotonic()
+        self.place()
+        self.show()
+        self.raise_()
+        self.timer.start()
+        self.update()
+
+    def place(self):
+        """Monitors come and go, and Peregrine may move to another."""
+        screen = next((s for s in self.app.screens() if s.name() == self.where()), None) or self.app.primaryScreen()
+        area = screen.geometry()
+        at = QtCore.QPoint(area.x(), area.y() + (area.height() - self.height()) // 2)
+        if self.pos() != at:
+            self.move(at)
+
+    def light(self, now):
+        """From FAINT to 1, in a smooth wave that begins bright."""
+        return self.FAINT + (1 - self.FAINT) * (1 + math.cos(2 * math.pi * (now - self.began) / self.PERIOD)) / 2
+
+    def blink(self):
+        self.place()
+        if time.monotonic() - self.raised > self.PERIOD:
+            self.raised = time.monotonic()
+            self.raise_()                   # a board or a mark may have been put over it
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == T.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setOpacity(self.light(time.monotonic()))
+        p.setPen(QtGui.QPen(QtGui.QColor("white"), 3))
+        p.setBrush(QtGui.QColor("#7a3fc4"))
+        p.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(-24, 2, -2, -2), 24, 24)       # flush with the edge
+        p.drawPixmap((self.width() - 56) // 2, 22, self.logo)
+        p.setPen(QtGui.QColor("white"))
+        p.drawText(QtCore.QRect(0, 86, self.width() - 4, 66), T.AlignCenter, "Click to\nhear me" + (f" ({self.n})" if self.n > 1 else ""))
+
+
 class Subtitles(QtWidgets.QWidget):
     """What Peregrine says, near the bottom of the screen."""
     def __init__(self, app):

@@ -105,6 +105,10 @@ class Desktop:
     def engaged(self, own):
         """Do Not Disturb is on, or another program uses a microphone. own: the process that listens for us."""
 
+    def video(self):
+        """Whether a video plays for the user now, as far as can be told; music does not count. Quick, as it is asked before Peregrine
+        speaks. A system that cannot tell says False."""
+
     def notify(self, text):
         """Show a notification."""
 

@@ -154,6 +154,12 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 - **For a call,** say "silent mode", or tick **Silent mode** on the settings page (⚙ in the window) or the menu of its icon. Peregrine goes on listening, but says and
   does nothing until you call it: "Hey Peregrine, which date did they say?" It answers in writing, then is silent again. To approve
   something, say its name too: "Peregrine, yes". Scheduled tasks wait, and reports are only shown. "Silent mode off" or Meta+Space ends it.
+- **While you watch a video** (Linux only), it does not talk over it. A button blinks gently on the left edge of its desktop (its own, or yours if it has none)
+  for as long as it has something to say, and says how many things if there are several. Pause the video, click the button, and you hear all of it, once.
+  Peregrine never pauses the video for this, and what it held back stays behind the button when the video has ended. "Stop", "be quiet", silent mode, or
+  Pause and Off drop it; you can still read it in the window. A question for your approval waits until you have heard it, and a spoken "yes" does not count before.
+  With no video playing it speaks as always. It goes by what browsers and players report to KDE's media controls: something with an album, or a player for
+  sound only, counts as music. A song or a podcast in a browser that names no album looks like a video.
 - **To have it keep watch,** say for example "tell me when Claude is done in my project", "let me know when the cmake build ends" or
   "keep an eye on Nova". It waits for a pause to report. If you must answer something, the microphone opens for 15 seconds. During a
   call, or with Do Not Disturb on, it sends a notification instead. The window lists what it watches, with a button to stop. A watch ends
@@ -257,8 +263,12 @@ Work handed to Claude Code still needs the `claude` command.
 
 ## Rules
 Your rules are kept in `Rules.md` in [the vault](#the-vault), one a line, until you change or drop them; you may edit the note as well.
-It always carries all of them, and so do scheduled tasks and the model that words a report nobody asked for. There can be 30, of at
-most 300 characters.
+It always carries all of them, and so do scheduled tasks and the model that words a report nobody asked for.
+You can have any number of rules within **3,000 estimated tokens combined**, up to 300 characters per rule.
+Peregrine counts the numbered list, including line breaks, at three UTF-8 bytes per token, rounding the total up.
+Actual counts vary by model. Dates and report limits stored separately in the note do not count.
+Peregrine shows usage after each change. If a change would push you over budget, it tells you by how much and leaves the note
+untouched. If your existing note is already over budget, all rules still apply. You can drop or shorten rules to make room.
 
 - **Rules win.** Where the words of a scheduled task differ from a rule, the rule counts. When a rule or a task changes, and at the
   start, Peregrine compares all tasks with the rules, changes what conflicts and tells you in a sentence. The words from before are
@@ -343,7 +353,7 @@ other. It still hears you, speaks and shows its window on your desktop.
 - **The first time,** KDE asks there whether Peregrine may see and control that desktop. Move your mouse onto the monitor and
   approve it. KDE remembers it.
 - **Passwords:** Peregrine calls you. Move your mouse onto its monitor, click the field and type it in yourself. While it acts,
-  moving your mouse there stops it, as on a shared desktop. Requests for the administrator's password are meant to open on your own desktop.
+  moving your mouse there stops it, as on a shared desktop, except while [the button for held-back speech](#how-to-use-it) blinks there. Requests for the administrator's password are meant to open on your own desktop.
 - **Browsers** have profiles of their own there: sign in once. Its password wallet is its own too, so yours stays closed to it.
 - **An app that allows one copy,** such as Slack or VS Code, opens its window on your desktop if it is already open there.
 - **What you copy** on one desktop cannot be pasted on the other. Peregrine's drawings and board show on its monitor, but are not in

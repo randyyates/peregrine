@@ -7,7 +7,7 @@ keeps to it. See watcher.py."""
 import os, re, time
 from .history import MARKS
 
-MOST, LENGTH = 30, 300                      # rules, and characters in one: all of them go with every request
+BUDGET, LENGTH = 3_000, 300                 # estimated tokens in all rules, characters in one
 HEAD = "The rules you gave Peregrine. It keeps to them in everything it says and does. Change or delete any line; one rule a line.\n\n"
 # A task's words are Peregrine's own, written earlier; the rules are the user's. On 2026-12-25 "never delete" in a task beat the
 # user's rule to clean up, all night: nothing had said which of the two wins.
@@ -18,6 +18,19 @@ WINS = "You wrote the task's words yourself, earlier. Where they and a standing 
 PERMITS = re.compile(r"\bwithout (?:asking|approval|my (?:approval|ok(?:ay)?)|confirm\w*|checking)|\bautomatically\b|\bno need to ask\b|"
                      r"\b(?:don't|do not|needn't|never) (?:have to |need to )?ask (?:me )?(?:first|before|for (?:my )?(?:approval|permission)(?! again))", re.I)
 LINE = re.compile(r"(?:[-*]|\d+[.)])\s+(.*?)(?:\s*\((\d{4}-\d\d-\d\d)?(?:, )?(?:(\d) at a time)?\))?\s*")
+
+
+def numbered(rules):
+    return "\n".join(f"{n}. {r['text']}" for n, r in enumerate(rules, 1))
+
+
+def tokens(text):
+    """Offline estimate across providers, near the ratios in docs/less-conversation.md for English."""
+    return (len(text.encode("utf-8")) + 2) // 3
+
+
+def usage(text):
+    return f"{tokens(text):,} of {BUDGET:,} estimated rule tokens"
 
 
 class Rules:
@@ -39,12 +52,12 @@ class Rules:
         return min((r["items"] for r in self.all() if r["items"]), default=0)
 
     def texts(self):
-        return "\n".join(f"{n}. {r['text']}" for n, r in enumerate(self.all(), 1))
+        return numbered(self.all())
 
     def note(self):
         """For every request."""
         rules = self.texts()
-        return "[Standing rules from the user. They always hold, in every reply, and come before your own habits, your notes and the " \
+        return f"[Standing rules from the user ({usage(rules)}). They always hold, in every reply, and come before your own habits, your notes and the " \
                "words of your own tasks. A rule that says to do something without asking is the approval of exactly that, never of anything " \
                f"wider, and never of buying, paying, sending or posting.\n{rules}]\n" if rules else "[The user has given you no standing rules yet.]\n"
 
@@ -70,14 +83,13 @@ class Rules:
         text = self._fit(text)
         with self.history.lock:
             rules = self.all()
+            before = tokens(numbered(rules))
             same = next((r for r in rules if r["text"].lower() == text.lower()), None)
             if same:
                 same["items"] = same["items"] if items is None else items
-            elif len(rules) >= MOST:
-                raise ValueError(f"not saved: there are {MOST} rules already. Ask the user which to drop or put together")
             else:
                 rules.append({"text": text, "items": items or 0, "made": time.strftime("%Y-%m-%d")})
-            self._save(rules)
+            self._save(rules, before)
         print(f"rule saved: {text}", flush=True)
         return text
 
@@ -86,9 +98,10 @@ class Rules:
         text = self._fit(text)
         with self.history.lock:
             rules, i = self._which(name, self.all() if shown is None else shown)
+            before = tokens(numbered(rules))
             old = rules[i]
             rules[i] = {"text": text, "items": old["items"] if items is None else items, "made": time.strftime("%Y-%m-%d")}
-            self._save(rules)
+            self._save(rules, before)
         print(f"rule changed: {old['text']} -> {text}", flush=True)
         return text
 
@@ -108,7 +121,13 @@ class Rules:
             raise ValueError("not saved: say what the rule is")
         return text
 
-    def _save(self, rules):
+    def _save(self, rules, before=None):
+        # A hand-edited or older note can exceed the budget. Always allow drops and reductions.
+        if before is not None:
+            after = tokens(numbered(rules))
+            if after > BUDGET and after > before:
+                raise ValueError(f"not saved: standing rules would use an estimated {after:,} tokens, "
+                                 f"{after - BUDGET:,} over the {BUDGET:,}-token budget. Shorten or combine rules to make room.")
         lines = []
         for r in rules:
             end = ", ".join(filter(None, (r["made"], f"{r['items']} at a time" if r["items"] else "")))

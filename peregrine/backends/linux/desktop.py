@@ -23,6 +23,7 @@ STALE = 2.0                                 # without a frame for this long, a s
 QUALITY, GLIMPSE = 85, 160                  # JPEG quality (text suffers below), and the longest side of a glimpse
 BUS, OBJ = "io.github.peregrine.App", "/app"
 KLIPPER = "org.kde.klipper", "/klipper", "org.kde.klipper.klipper"
+MPRIS = "org.mpris.MediaPlayer2."          # how the names of media players on the bus begin
 NOTES = "org.freedesktop.Notifications", "/org/freedesktop/Notifications"
 # What keeps the computer awake: idle sleep and hibernation, and the screen locking (and turning off).
 HOLDS = {"sleep": ("org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement/Inhibit", "org.freedesktop.PowerManagement.Inhibit"),
@@ -74,11 +75,17 @@ def parent(pid):
         return None
 
 
+@lru_cache
+def categories(entry):
+    """What kinds of program a menu entry says it is, by its file name."""
+    return {k for app in Gio.AppInfo.get_all() if app.get_id() == entry for k in (app.get_categories() or "").split(";")}
+
+
 class Desktop:
     shortcuts = system.SHORTCUTS
     blind = ""                              # see _again
     monitor, own, far = "", None, None      # the monitor its own desktop is on, that desktop, and its bus
-    spot = None                             # that monitor on the user's desktop: (name, x, y, w, h)
+    monitor_geometry = None                 # that monitor on the user's desktop: (name, x, y, w, h)
     called = "the monitor"                  # what a person calls it: "the right monitor"
 
     def __init__(self, handlers):
@@ -163,7 +170,7 @@ class Desktop:
                         self.far = None     # one left from before, while this Peregrine works on the user's desktop
                     raise RuntimeError(f"Peregrine's own desktop stays open, as “{left[0]}” did not close. Close it there, then try again")
                 own.stop()
-            self.monitor, self.own, self.spot, self.far = "", None, None, None
+            self.monitor, self.own, self.monitor_geometry, self.far = "", None, None, None
 
     def _reach(self, own):
         bus = Gio.DBusConnection.new_for_address_sync(
@@ -176,12 +183,12 @@ class Desktop:
         """Its own desktop runs, is full screen on its monitor, and can be reached."""
         found = json.loads(self._kwin("reply(JSON.stringify(workspace.screens.map(s=>[s.name,s.geometry.x,s.geometry.y,"
                                       "s.geometry.width,s.geometry.height])));", bus=self.bus) or "[]")
-        self.spot = next((tuple(s) for s in found if s[0] == self.monitor), None)
-        if not self.spot:
+        self.monitor_geometry = next((tuple(s) for s in found if s[0] == self.monitor), None)
+        if not self.monitor_geometry:
             raise RuntimeError(f"the monitor {self.monitor}, where Peregrine's own desktop goes, is not connected")
         own = self.own = self.own or Nested()
         self.called = spoken(self.monitor, found)
-        if not own.start([round(n) for n in self.spot[3:]], self._show_own):
+        if not own.start([round(n) for n in self.monitor_geometry[3:]], self._show_own):
             self._show_own(own.pids["kwin"])
         self._visible(own.pids["kwin"])
         if not self.far or self.far.is_closed():
@@ -232,10 +239,10 @@ class Desktop:
 
     def shown(self):
         place = self.place()
-        if not (self.monitor and self.spot):
+        if not (self.monitor and self.monitor_geometry):
             return place
-        dx, dy = self.spot[1] - self.origin[0], self.spot[2] - self.origin[1]
-        return {**place, "origin": (place["origin"][0] + dx, place["origin"][1] + dy), "stream": (self.spot[1:3], self.spot[3:])}
+        dx, dy = self.monitor_geometry[1] - self.origin[0], self.monitor_geometry[2] - self.origin[1]
+        return {**place, "origin": (place["origin"][0] + dx, place["origin"][1] + dy), "stream": (self.monitor_geometry[1:3], self.monitor_geometry[3:])}
 
     # ---- portal session: one approval covers the screen, mouse and keyboard ----
     def _request(self, iface, method, sig, args, options, timeout=300):
@@ -888,6 +895,39 @@ class Desktop:
                        (not own or parent(s.get("properties", {}).get("application.process.id")) != own) for s in get("source-outputs"))
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             return False
+
+    def video(self):
+        """From what browsers and players tell the desktop's media controls (MPRIS), on the user's desktop and on its own. They do not say
+        whether it is a video, so what has an album, and programs that are for sound only, count as music."""
+        return any(self._plays_video(bus) for bus in (self.bus, self.far) if bus)
+
+    def _plays_video(self, bus):
+        ask = lambda name, iface, what: self._call(name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
+                                                   V("(ss)", (iface, what)), timeout=300, bus=bus)[0]
+        try:
+            found = self._call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", timeout=300, bus=bus)[0]
+        except GLib.Error:
+            return False                    # its own desktop has ended
+        for name in found:
+            if not name.startswith(MPRIS) or name.startswith(MPRIS + "kdeconnect"):         # what plays on the phone
+                continue
+            try:
+                if ask(name, MPRIS[:-1] + ".Player", "PlaybackStatus") == "Playing" and \
+                        not ask(name, MPRIS[:-1] + ".Player", "Metadata").get("xesam:album") and not self._sound_only(ask, name):
+                    return True
+            except GLib.Error:
+                continue                    # it has just ended, or does not answer
+        return False
+
+    @staticmethod
+    def _sound_only(ask, name):
+        """Whether the menu lists that player as one for sound, and not for video."""
+        try:
+            entry = ask(name, MPRIS[:-1], "DesktopEntry") + ".desktop"
+        except GLib.Error:                  # it does not say
+            return False
+        kinds = categories(entry)
+        return bool(kinds & {"Audio", "Music"}) and "Video" not in kinds
 
     def notify(self, text):
         self._call(*NOTES, NOTES[0], "Notify", V("(susssasa{sv}i)", (

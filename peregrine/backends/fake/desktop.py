@@ -128,6 +128,11 @@ class Desktop:
     def engaged(self, own):
         return False
 
+    watching_video = False                  # what video() gives
+
+    def video(self):
+        return self.watching_video
+
     def notify(self, text):
         self.notified = text
 

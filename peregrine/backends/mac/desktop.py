@@ -171,6 +171,9 @@ class Desktop:
     def engaged(self, own):
         return bool(set(coreaudio.recording()) - {own, os.getpid()})    # Do Not Disturb cannot be read
 
+    def video(self):
+        return False                        # macOS does not tell other programs what plays
+
     def notify(self, text):
         Popen(["/usr/bin/osascript", *(word for line in SCRIPT for word in ("-e", line)), "Peregrine", text],
               stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)

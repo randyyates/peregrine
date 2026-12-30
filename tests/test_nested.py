@@ -98,9 +98,28 @@ class WhereTest(unittest.TestCase):
         d.bus, d.size, d.origin, d.rect, d.frame_size = "user", (2560, 1440), (0, 0), (100, 0, 1000, 1000), (500, 500)
         d.close = lambda: None
 
+    def test_live_watch_on_its_own_desktop_and_back(self):
+        from peregrine import actions, sight
+        from peregrine.live import Live
+        d = self.d
+        d._kwin = lambda js, bus: json.dumps([["DP-3", 2560, 0, 2560, 1440]])
+        d.own = mock.Mock(pids={"kwin": 1})
+        d.own.alive.return_value = False
+        d._visible, d._reach = mock.Mock(), mock.Mock()
+        d.glimpse = mock.Mock(return_value=b"first frame")
+        d.rect, d.frame_size = (0, 0, 2560, 1440), (2560, 1440)
+        d.move_to("DP-3")
+        _, (seconds, what, *area) = actions.parse('live 30 "the printer\'s status and queue appear" 0 136 1400 400')
+        watch = Live(d, seconds, what, area)
+        self.assertIsInstance(watch.spot, sight.Spot)
+        self.assertEqual(watch.spot, (0, 136, 1400, 400))
+        d.glimpse.assert_called_once_with(watch.spot)
+        d.move_to("")
+        self.assertEqual(Live(d, seconds, what).spot, d.rect)
+
     def test_marks_are_drawn_on_the_monitor_it_is_on(self):
         self.assertEqual((self.d.shown(), self.d.monitors()), (self.d.place(), []))
-        self.d.monitor, self.d.spot = "DP-3", ("DP-3", 2560, 0, 2560, 1440)
+        self.d.monitor, self.d.monitor_geometry = "DP-3", ("DP-3", 2560, 0, 2560, 1440)
         self.assertEqual(self.d.place()["origin"], (100, 0))
         self.assertEqual((self.d.shown()["origin"], self.d.shown()["stream"]), ((2660, 0), ((2560, 0), (2560, 1440))))
         self.assertEqual(self.d.monitors(), [("DP-3", 0, 0, 2560, 1440)])

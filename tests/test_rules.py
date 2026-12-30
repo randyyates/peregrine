@@ -3,7 +3,8 @@ import json, os, stat, tempfile, unittest
 os.environ.setdefault("PEREGRINE_BACKEND", "fake")     # no test here may touch a real desktop
 from peregrine import actions, planner, schedule
 from peregrine.history import Apps, History
-from peregrine.rules import LENGTH, MOST, Rules
+from peregrine.rules import LENGTH, Rules, tokens, usage
+from pathlib import Path
 from peregrine.watcher import HEARD, Claude, Nova, Reporter, Watcher, clip, event
 from tests import test_agent
 from tests.test_agent import until
@@ -60,18 +61,54 @@ class RulesTest(Base):
     def test_nothing_is_lost_silently(self):
         with self.assertRaisesRegex(ValueError, "not saved"):
             self.rules.add("x" * (LENGTH + 1))
-        for i in range(MOST):
+        for i in range(31):
             self.rules.add(f"Rule {i}")
-        with self.assertRaisesRegex(ValueError, "not saved"):
-            self.rules.add("One more")
         self.assertEqual(self.rules.add("rule 3"), "rule 3")        # there already
-        self.assertEqual(len(self.rules.all()), MOST)
+        self.assertEqual(len(self.rules.all()), 31)
         os.chmod(self.folder, 0o500)
         self.addCleanup(os.chmod, self.folder, 0o700)
         self.rules.history._make = lambda: None
         if os.getuid():
             with self.assertRaisesRegex(ValueError, "not saved"):
                 self.rules.drop("Rule 5")
+
+    def test_combined_budget(self):
+        self.assertEqual(tokens(""), 0)
+        self.assertEqual(tokens("🐦"), 2)
+        for i in range(30):
+            self.rules.add(str(i).ljust(290, "x"))
+        last = "y" * 155
+        with self.assertRaisesRegex(ValueError, "3,001 tokens"):
+            self.rules.add(last + "z")
+        self.rules.add(last)
+        self.assertEqual(len(self.rules.texts()), 9000)
+        self.assertEqual(tokens(self.rules.texts()), 3000)
+        self.rules.add(last.upper(), 2)
+        self.assertEqual(self.rules.items(), 2)
+        path = Path(self.rules.path)
+        saved = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "3,001 tokens, 1 over the 3,000"):
+            self.rules.change("31", last + "z", 1)
+        with self.assertRaisesRegex(ValueError, "not saved"):
+            self.rules.add("z")
+        self.assertEqual(path.read_bytes(), saved)
+        self.rules.change("31", last[:-3])
+        self.assertEqual(tokens(self.rules.texts()), 2999)
+        self.rules.change("31", last)
+        self.assertEqual(tokens(self.rules.texts()), 3000)
+
+    def test_over_budget_note_can_be_reduced_in_steps(self):
+        os.makedirs(self.folder)
+        path = Path(self.rules.path)
+        path.write_text("".join(f"- {i} {'x' * 290}\n" for i in range(35)))
+        self.assertIn("35. 34 ", self.rules.note())
+        with self.assertRaisesRegex(ValueError, "not saved"):
+            self.rules.add("One more")
+        self.rules.change("1", "Short")
+        self.rules.drop("2")
+        self.assertGreater(tokens(self.rules.texts()), 3000)
+        self.assertEqual(len(self.rules.all()), 34)
+        self.assertIn("34. 34 ", self.rules.note())
 
     def test_the_user_may_edit_the_note(self):
         os.makedirs(self.folder)
@@ -98,7 +135,7 @@ class RequestTest(Base):
     def test_a_rule_is_saved_and_changes_what_is_always_carried(self):
         a, d, p = self.make([f'rule "{ONE}" items=1', 'say "One thing at a time."', "done"], ["done"], ["done"])
         self.ask(a, "make a rule for yourself give me one thing at a time", lambda: len(p.asked) == 1 and self.rules.items())
-        self.assertIn(("acting", f"Rule saved: {ONE}"), self.case.shown)
+        self.assertIn(("acting", f"Rule saved: {ONE} ({usage(self.rules.texts())})"), self.case.shown)
         self.assertIn(f"1. {ONE}", self.rules.note())       # which the planner's note holds: see test_carry
 
     def test_hearing_changing_and_dropping_by_voice(self):
@@ -113,6 +150,15 @@ class RequestTest(Base):
         self.ask(a, "drop rule nine", lambda: len(p.asked) == 2)
         self.assertIn("there is no such rule", p.asked[1])
         self.assertNotIn(("say", "Dropped."), self.case.shown)
+
+    def test_budget_error_reaches_user_and_model(self):
+        os.makedirs(self.folder)
+        Path(self.rules.path).write_text("- " + "x" * 8997 + "\n")
+        a, d, p = self.make(['rule "More"', 'say "Saved."'], ["done"])
+        self.ask(a, "add a rule", lambda: len(p.asked) == 2)
+        self.assertIn("3,000-token budget", p.asked[1])
+        self.assertTrue(any("3,000-token budget" in text for kind, text in self.case.shown if kind == "acting"))
+        self.assertNotIn(("say", "Saved."), self.case.shown)
 
     def test_a_scheduled_task_keeps_them_but_cannot_change_them(self):
         self.rules.add(ONE, 1)
