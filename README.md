@@ -319,6 +319,22 @@ other. It still hears you, speaks and shows its window on your desktop.
 
 Its files are in `~/.local/share/peregrine/desktop`. Other settings and files of your apps are the same on both desktops.
 
+## The iPhone app
+A companion app lets you talk to your Peregrines from your iPhone, from anywhere: to one of them, or to all of them together in one
+conversation, where each reply is marked with who said it. It is a project of its own (peregrine-phone), with a small relay on your
+own AWS account. Nothing on your computer accepts connections: Peregrine connects out to the relay.
+
+    peregrine --phone relay URL          # once: the relay's address; it asks for its key
+    peregrine --phone pair               # shows a code for the app to scan; it works once, for 10 minutes
+    peregrine --phone push KEY_ID TEAM_ID AuthKey.p8     # optional: notifications for questions and reports
+    peregrine --phone status | unpair    # what it is paired with; cut the phone off
+
+Each Peregrine has one phone: pairing again replaces it. A paired phone can do what you can do by talking to Peregrine, so run
+`pair` yourself, in your own terminal, and `unpair` on each computer if the phone is lost. While a phone is paired the computer does
+not go to sleep, so that it can be reached. While you talk to it from the phone, Peregrine does not speak aloud at the computer,
+and a question waits up to 10 minutes for your answer. While it works through the task list for you from the phone, the screen does
+not lock.
+
 ## Privacy
 - **Sound stays on your computer.** Speech is recognised and spoken there.
 - **Your voice profile**, if you make one, is a list of 256 numbers in `~/.local/share/peregrine/voice-profile.json` that only you can
@@ -339,6 +355,11 @@ Its files are in `~/.local/share/peregrine/desktop`. Other settings and files of
   call it, is neither saved nor sent. In silent mode the last ten minutes are kept in memory, and go to your model with your request when you
   call Peregrine. With loudspeakers that includes what others in the call said.
 - **API keys** are kept in the desktop keyring, never in this folder.
+- **The iPhone app**: what you say there is turned into text on the phone, and the text goes through your relay on AWS to the
+  Peregrine you talk to, encrypted from end to end: the relay sees only when the phone and a computer are connected and how much
+  they send, never what. In a conversation with several Peregrines, each one is also told, through the phone, what the others
+  were told and said. Notifications go from your computer to Apple, and say only which computer has a question or news, never its
+  words. The pairing keys are in the keyring here and in the phone's keychain, on that phone only.
 - **Scheduled tasks** send their text and screenshots to your model like any request. Background tasks, and the writing of their
   scripts, go to Claude through the `claude` command, with whatever they read. A script runs on your computer, and only what it
   prints goes to your model, to be put into a sentence.
