@@ -343,6 +343,10 @@ given out. Using the app takes a relay in your own AWS account, with a key you m
 developer account. peregrine-phone is not public yet, so for now only the author can use this. All your computers can use the same
 relay and key. Keep the key secret: whoever has it can use your relay at your cost.
 
+To pair your iPhone, press **Pair iPhone…** on the settings page (⚙ in the window). The first time it asks for the relay's address and
+key; then it shows a code to scan with the app, which works once, for 10 minutes. The phone sees this Peregrine under the name it has
+there. The settings page also shows which iPhone is paired, and **Remove…** cuts it off. The same from a terminal:
+
     peregrine --phone relay URL          # once: the relay's address; it asks for its key
     peregrine --phone pair               # shows a code for the app to scan; it works once, for 10 minutes
     peregrine --phone push KEY_ID TEAM_ID AuthKey.p8     # optional: notifications for questions and reports

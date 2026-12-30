@@ -443,9 +443,16 @@ class Phone:
         self.notify = notify
         self.paired = None
         self.relay = None
+        self.changed = lambda: None             # told when the status may be another one: for the window
         threading.Thread(target=self._worker, daemon=True, name="phone requests").start()
 
     # what the app calls; none of these wait
+
+    @property
+    def why(self):
+        """Why the paired phone cannot reach this Peregrine now, or ""."""
+        r = self.rooms.get("paired")
+        return r.why if r else ""
 
     @property
     def connected(self):
@@ -480,7 +487,8 @@ class Phone:
                 pending = None
             for kind, want in (("paired", self.paired), ("pending", pending)):
                 room = self.rooms.get(kind)
-                same = room and want and room.room == want["room"] and room.token == want["token"] and not room.stopped
+                same = room and want and room.room == want["room"] and room.token == want["token"] and not room.stopped and \
+                    self.relay and (room.url, room.key) == (self.relay["url"], self.relay["key"])
                 if room and room.leaving:
                     continue                    # it waits for the phone to go after pairing: it ends by itself
                 if room and not same:
@@ -557,9 +565,9 @@ class Phone:
         return self.transcript.all(protocol=PROTOCOL, features=FEATURES, id=me["id"], name=me["name"], question=self.question)
 
     def _status(self):
-        r = self.rooms.get("paired")
         write_status(paired=(self.paired or {}).get("name", ""), relay=bool(self.relay), connected=self.connected,
-                     pairing=bool(self.rooms.get("pending")), why=r.why if r else "")
+                     pairing=bool(self.rooms.get("pending")), why=self.why)
+        self.changed()
 
     def _gone(self):
         if self.convo:
@@ -594,7 +602,7 @@ class Phone:
         if room.kind == "pending":
             if there is False and room.leaving:
                 room.close_soon()
-            return
+            return self._status()
         if not there:
             self._gone()
         self._status()
@@ -861,6 +869,67 @@ peregrine --phone status
 peregrine --phone push KEY_ID TEAM_ID FILE.p8    the key for notifications, from developer.apple.com"""
 
 
+# ---- setting it up: for the command and for the window (peregrine/pairing.py) ----
+def set_relay(url, key):
+    """Keeps the relay's address and key. Returns why not, in words, or None."""
+    if not relay_url_ok(url):
+        return "The relay's address begins with wss://"
+    key = key.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", key):
+        return "That is not a relay key: it has 64 hexadecimal digits"
+    save(RELAY, {"url": url, "key": key})
+
+
+def new_code():
+    """Makes a pairing code, in place of one that still waits: (its text, its room, when it ends). None without a relay.
+    The running Peregrine must then reload()."""
+    relay = load(RELAY)
+    if not relay:
+        return None
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    private = X25519PrivateKey.generate()
+    raw = lambda k: k.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    p = {"room": b64(os.urandom(16)), "token": b64(os.urandom(32)), "secret": b64(os.urandom(32)),
+         "private": b64(private.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                              serialization.NoEncryption())), "ends": int(time.time()) + PAIRING}
+    save(PENDING, p)
+    me = identity()
+    from urllib.parse import quote
+    q = {"v": "1", "relay": relay["url"], "room": p["room"], "token": p["token"], "secret": p["secret"],
+         "mac": b64(raw(private.public_key())), "id": me["id"], "name": me["name"]}
+    return "peregrine://pair?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in q.items()), p["room"], p["ends"]
+
+
+def qr(code):
+    """The code as rows of dark (true) and light modules, without a margin."""
+    import segno
+    return [[bool(m) for m in row] for row in segno.make(code, error="m").matrix]
+
+
+def drop_code(room):
+    """That code no longer works, if it still waits."""
+    with _secrets:
+        if (load(PENDING) or {}).get("room") == room:
+            save(PENDING, None)
+
+
+def unpair():
+    """Forgets the phone, and a code that waits. False if there was neither. Their rooms at the relay are deleted by reload()."""
+    with _secrets:
+        paired, pending = load(PAIRED), load(PENDING)
+        if not paired and not pending:
+            return False
+        me = load(ID) or {}
+        for r in (paired, pending):
+            if r:
+                me["bye"] = (me.get("bye", []) + [[r["room"], r["token"]]])[-5:]
+        save(ID, me)
+        save(PAIRED, None)
+        save(PENDING, None)
+        return True
+
+
 def command(args, link, up, out=print, secret=None):
     """Returns an exit message, or None."""
     import getpass
@@ -870,10 +939,9 @@ def command(args, link, up, out=print, secret=None):
     if what == "relay" and len(rest) == 1:
         if not relay_url_ok(rest[0]):
             return "The relay's address begins with wss://"
-        key = secret("The relay's key (64 hexadecimal digits): ").strip().lower()
-        if not re.fullmatch(r"[0-9a-f]{64}", key):
-            return "That is not a relay key: it has 64 hexadecimal digits"
-        save(RELAY, {"url": rest[0], "key": key})
+        problem = set_relay(rest[0], secret("The relay's key (64 hexadecimal digits): "))
+        if problem:
+            return problem
         told()
         return out("Saved. The relay's key is in " + ("the keychain" if platform.system() == "Darwin" else "the keyring"))
     if what == "name" and rest:
@@ -883,26 +951,12 @@ def command(args, link, up, out=print, secret=None):
         change_identity(name=name)
         return out(f"The phone calls this Peregrine {name}")
     if what == "pair" and not rest:
-        relay = load(RELAY)
-        if not relay:
+        if not load(RELAY):
             return "First tell Peregrine the relay: peregrine --phone relay URL"
         if not up:
             return "Peregrine is not running: start it first"
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-        private = X25519PrivateKey.generate()
-        raw = lambda k: k.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        p = {"room": b64(os.urandom(16)), "token": b64(os.urandom(32)), "secret": b64(os.urandom(32)),
-             "private": b64(private.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
-                                                  serialization.NoEncryption())), "ends": int(time.time()) + PAIRING}
-        save(PENDING, p)
+        code, room, _ = new_code()
         told()
-        me = identity()
-        from urllib.parse import quote
-        q = {"v": "1", "relay": relay["url"], "room": p["room"], "token": p["token"], "secret": p["secret"],
-             "mac": b64(raw(private.public_key())), "id": me["id"], "name": me["name"]}
-        code = "peregrine://pair?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in q.items())
-        before = (load(PAIRED) or {}).get("room")
         try:
             import io, segno
             qr = io.StringIO()
@@ -915,30 +969,20 @@ def command(args, link, up, out=print, secret=None):
         while time.time() < end:
             time.sleep(1)
             now = load(PAIRED)
-            if now and now.get("room") != before and now.get("room") == p["room"]:
+            if now and now.get("room") == room:
                 return out(f"Paired with {now.get('name', 'the phone')}")
-            if not load(PENDING):
+            if (load(PENDING) or {}).get("room") != room:
                 return "The code was replaced or Peregrine stopped"
-        save(PENDING, None)
+        drop_code(room)
         return "Nobody used the code: it no longer works"
     if what == "unpair" and not rest:
-        with _secrets:
-            paired = load(PAIRED)
-            pending = load(PENDING)
-            if not paired and not pending:
-                return out("No phone is paired")
-            me = load(ID) or {}
-            for r in (paired, pending):
-                if r:
-                    me["bye"] = (me.get("bye", []) + [[r["room"], r["token"]]])[-5:]
-            save(ID, me)
-            save(PAIRED, None)
-            save(PENDING, None)
+        if not unpair():
+            return out("No phone is paired")
         if up:
             told()
             return out("Unpaired: the phone can no longer reach this Peregrine")
         relay = load(RELAY)
-        done = relay and all(say_bye(relay["url"], relay["key"], r, t) for r, t in me["bye"])
+        done = relay and all(say_bye(relay["url"], relay["key"], r, t) for r, t in identity()["bye"])
         if done:
             change_identity(bye=[])
             return out("Unpaired: the phone can no longer reach this Peregrine")

@@ -417,6 +417,7 @@ def serve(a):
         tasks = QtCore.Signal(list, str)    # the rows of the task list, and why it waits: see Tasks
         setting = QtCore.Signal(str, object)
         accounts = QtCore.Signal(object)    # how things stand with OpenAI: see accounts()
+        phone = QtCore.Signal(object)       # the iPhone and its pairing: see pairing()
         lesson = QtCore.Signal(str, bool)   # what to read aloud, and whether it goes on: see whose.Lesson
         cleared = QtCore.Signal()
         draw = QtCore.Signal(object)        # a mark on the screen, or "clear": see Overlay
@@ -652,9 +653,61 @@ def serve(a):
         p = phone.Phone(PhoneHost())
         p.transcript.load([(kind, text, when) for when, kind, text in history.last(phone.KEEP)
                            if kind in ("said", "say", "confirm", "error")])
-        st["phone"] = p
+        st["phone"], p.changed = p, phone_state
         p.start()
         awake()
+
+    def phone_state():
+        """For the window: which phone is paired, and how the code it shows is doing. No key, token or code."""
+        from . import phone
+        p, room = st["phone"], st.get("pairing")
+        now = {"paired": (p.paired or {}).get("name", ""), "connected": p.connected, "why": p.why}
+        if room and p.paired and p.paired["room"] == room:
+            st.pop("pairing", None)
+            now["done"] = now["paired"]
+        elif room and (r := p.rooms.get("pending")) and r.room == room:
+            now["problem"] = ("The relay refused this Peregrine. Press Relay… and check the address and the key." if "refused" in r.why else
+                              "The relay cannot be reached. Check the internet connection and the relay's address. Peregrine keeps trying."
+                              if r.why else "")
+        elif room and not any((phone.load(what) or {}).get("room") == room for what in (phone.PENDING, phone.PAIRED)):
+            st.pop("pairing", None)             # another code was made in a terminal, or the time is over
+            now["gone"] = True
+        bridge.phone.emit(now)
+
+    def pairing(what, *values):
+        """What the window's iPhone buttons do, with the functions behind peregrine --phone. Whatever goes wrong is told in the window
+        only, and without the system's own words for it: nothing about keys and codes may get into the log or the history."""
+        from . import phone
+        p = st["phone"]
+        if not p:
+            return bridge.phone.emit({"problem": "The part for the iPhone app is missing, or still starting. Try again in a moment, and "
+                                                 "if that does not help, run Peregrine's installer again."})
+        try:
+            if what in ("stop", "change", "pair") and (room := st.pop("pairing", None)):
+                phone.drop_code(room)
+            if what == "relay" and (problem := phone.set_relay(*values)):
+                return bridge.phone.emit({"problem": problem})
+            if what == "unpair":
+                phone.unpair()
+            relay = phone.load(phone.RELAY)
+            if what == "change" or what == "pair" and not relay:
+                bridge.phone.emit({"ask": (relay or {}).get("url", "")})
+            elif what in ("pair", "relay"):
+                if names.tidy(conf["name"]):            # as the user called it: they are not asked twice
+                    phone.change_identity(name=names.tidy(conf["name"]))
+                code, room, ends = phone.new_code()
+                rows = phone.qr(code)
+                p.reload()                              # first: until then the code before it is still the one that waits there
+                st["pairing"] = room
+                bridge.phone.emit({"code": rows, "ends": ends, "name": phone.identity()["name"], "old": (p.paired or {}).get("name", "")})
+                return phone_state()                    # the relay may have refused it already
+        except ImportError:
+            return bridge.phone.emit({"problem": "A part that draws the code is missing. Run Peregrine's installer again."})
+        except Exception as e:
+            print(f"pairing an iPhone: {type(e).__name__}", flush=True)
+            return bridge.phone.emit({"problem": "Peregrine could not use the system's keyring. Unlock it and try again."})
+        p.reload()
+        run(awake)()
 
     def on_voice(e):
         if e["ev"] == "ready":
@@ -1545,7 +1598,8 @@ def serve(a):
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
     window = Window(COLORS, run(typed), in_turn(ears), run(use), run(setting), conf, run(clear_history), run(unwatch),
-                    run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks), accounts=run(accounts))
+                    run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks), accounts=run(accounts),
+                    pairing=in_turn(pairing))
     window.restore(earlier)
     tray = Tray(window, in_turn(ears), app.quit, COLORS, run(setting))
     for part in (pill, window, tray):
@@ -1564,6 +1618,7 @@ def serve(a):
     bridge.setting.connect(tray.set_option)
     bridge.lesson.connect(window.lesson)
     bridge.accounts.connect(window.account)
+    bridge.phone.connect(window.phone)
     bridge.recognition.connect(window.recognition.update_device)
     window.recognition.retry.clicked.connect(lambda: run(retry_gpu)())
     if st["speech"]:
