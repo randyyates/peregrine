@@ -556,7 +556,7 @@ def serve(a):
                    [v, f"{v[3:].capitalize()} ({'British' if v[0] == 'b' else 'American'}, {'female' if v[1] == 'f' else 'male'})"]
                    for accent in "ba" for v in VOICES if v[0] == accent]),
                one("listen_at_start", "Listening", "Start listening when Peregrine opens", "switch"),
-               one("wake", "Listening", "Wake on “Hey Peregrine”", "switch"),
+               one("wake", "Listening", f"Wake on “{names.phrase()}”", "switch"),
                one("sleep", "Listening", "Stop listening after 2 quiet minutes", "switch"),
                one("silent", "Listening", "Silent mode", "switch", value=silence.on, note="For now only: it is not saved"),
                one("wait", "Listening", "Wait after you stop talking (ms)", "number", min=300, max=3000, step=100)]
