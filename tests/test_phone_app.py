@@ -1,6 +1,6 @@
 """The whole app, off screen, with the iPhone app connected through a relay in its process: see peregrine/phone.py."""
 import json, os, subprocess, sys, tempfile, unittest
-from tests import test_silence
+from tests import test_silence, test_tasks
 from tests.test_phone import MISSING
 
 PLAY = r"""
@@ -69,9 +69,72 @@ def play():
 
 """
 
+BACKLOG = r"""
+from peregrine import phone
+from tests import test_phone
+holds, pushed = {}, []
+make.hold = lambda self, what, why: holds.__setitem__(what, why)
+phone.Phone._notify = lambda self, kind: pushed.append(kind)            # no curl: what would be sent
+relay = test_phone.Relay()
+k = os.urandom(32)
+phone.save(phone.RELAY, {"url": relay.url, "key": test_phone.KEY})
+phone.save(phone.PAIRED, {"room": "r" * 22, "token": "t" * 43, "key": phone.b64(k), "name": "Phone", "push": "ab" * 32, "sandbox": True})
+phone.save(phone.PUSH, {"key_id": "ABCDE12345", "team_id": "TEAM123456", "p8": "-"})
+relay.rooms["r" * 22] = {"token": "t" * 43, "mac": None, "phone": None, "turn": 0}
+model.replies = [['task "Book the train"', 'say "I will book it."'], ['confirm "Book the 9:12 train?"'], ['say "Booked."', "task done"]]
+
+def play():
+    until(lambda: "hear" in box and "on" in box and "window" in box and getattr(box.get("d"), "shortcut", None), 20)
+    until(lambda: relay.rooms["r" * 22]["mac"] is not None and "lock" in holds)
+    box["voice"]._event({"ev": "ready"})
+    out = {"lock before": holds["lock"]}
+    a = test_phone.App(relay.url, "r" * 22, "t" * 43)
+    a.next(lambda m: m.get("peer") is True)
+    a.hello(k)
+    a.say({"do": "ask", "id": "b1", "text": "Book me the train to Utrecht."})
+    until(lambda: app.box_tasks.next(), 15)
+    until(lambda: holds["lock"] == "The task list goes on from the phone")
+    a.close()                                   # he closes the app; the backlog goes on
+    until(lambda: pushed, 30)
+    out["pushed"], out["lock while away"] = list(pushed), holds["lock"]
+    a = test_phone.App(relay.url, "r" * 22, "t" * 43)
+    a.next(lambda m: m.get("peer") is True)
+    q = a.hello(k)["question"]
+    out["question"] = q and q["text"]
+    a.say({"do": "answer", "id": "b2", "question": q["id"], "text": "Yes."})
+    until(lambda: ("say", "Booked.") in statuses, 15)
+    until(lambda: not app.box_tasks.next(), 15)
+    until(lambda: holds["lock"] != "The task list goes on from the phone")
+    out["lock after"], out["sleep"] = holds["lock"], holds["sleep"]
+    out["tasks"] = [r["name"] + " " + r["state"] for r in app.box_tasks.rows()]
+    sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
+    os._exit(0)
+
+"""
+
+
+def whole(play, home):
+    env = {**os.environ, "HOME": home, "PEREGRINE_VAULT": home + "/vault", "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
+    run = subprocess.run([sys.executable, "-c", test_silence.SETUP + test_tasks.KEEP + play + test_silence.RUN], env=env, capture_output=True,
+                         text=True, timeout=120, stdin=subprocess.DEVNULL)
+    line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
+    return line and json.loads(line.split("RESULT ", 1)[1]), run.stdout[-4000:] + run.stderr[-4000:]
+
 
 @unittest.skipIf(MISSING, MISSING)
 class PhoneAppTest(unittest.TestCase):
+    def test_a_task_from_the_phone_asks_notifies_and_finishes(self):
+        with tempfile.TemporaryDirectory() as home:
+            out, log = whole(BACKLOG, home)
+        self.assertTrue(out, log)
+        self.assertEqual(out["lock before"], "")                         # screen lock on: nothing held off yet
+        self.assertEqual(out["pushed"], ["question"])                     # the app was closed: a notification
+        self.assertEqual(out["lock while away"], "The task list goes on from the phone")
+        self.assertEqual(out["question"], "Book the 9:12 train?")
+        self.assertEqual(out["lock after"], "")                           # the list is done: the screen may lock again
+        self.assertEqual(out["sleep"], "The iPhone app can reach Peregrine")
+        self.assertEqual(out["tasks"], ["Book the train done"])
+
     def test_the_phone_with_the_whole_app(self):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
