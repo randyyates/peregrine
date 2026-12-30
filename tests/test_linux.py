@@ -67,13 +67,22 @@ class AudioTest(unittest.TestCase):
         with mock.patch.object(audio.subprocess, "check_output", self.pactl), mock.patch.dict(os.environ, PEREGRINE_MIC="alsa_output.pci.monitor"):
             self.assertEqual(audio.microphone(), ("alsa_output.pci.monitor", 2))
 
+    def test_only_current_peregrine_playback_moves_with_the_default(self):
+        streams = [{"index": i, "properties": {"application.name": name, "application.process.binary": "pacat"}}
+                   for i, name in enumerate(["Other", "Peregrine"])]
+        with mock.patch.object(audio.subprocess, "check_output", return_value=json.dumps(streams)), \
+                mock.patch.object(audio.subprocess, "run") as move:
+            audio.follow_output()
+        move.assert_called_once_with(["pactl", "move-sink-input", "1", "@DEFAULT_SINK@"],
+                                     timeout=2, stderr=subprocess.DEVNULL)
+
     def test_the_commands_for_sound(self):
         with mock.patch.object(audio.subprocess, "Popen") as popen, mock.patch.dict(os.environ, PEREGRINE_ECHO="off"):
             self.assertEqual(audio.record("mic", 2, 16000).channels, 2)
             audio.play(24000)
         self.assertEqual([c.args[0] for c in popen.call_args_list], [
             ["parec", "-d", "mic", "--raw", "--rate=16000", "--channels=2", "--format=s16le", "--latency-msec=30", "--no-remix", "--no-remap"],
-            ["pacat", "--raw", "--rate=24000", "--channels=1", "--format=s16le", "--latency-msec=40", "--client-name=Peregrine"]])
+            ["pacat", "--device=@DEFAULT_SINK@", "--raw", "--rate=24000", "--channels=1", "--format=s16le", "--latency-msec=40", "--client-name=Peregrine"]])
         self.assertEqual([c.kwargs for c in popen.call_args_list], [{"stdout": subprocess.PIPE}, {"stdin": subprocess.PIPE}])
 
     @unittest.skipUnless(backends.detect() == "linux", "needs the Linux backend")

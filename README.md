@@ -458,6 +458,7 @@ deletes those folders.
   miss you now and then, mostly in noise, with a single short word, or while it is talking loudly itself.
 - Coughs, breaths and other noises are left out before and after speech recognition, which makes "Thank you" or "Bye" of them. A single
   word said very quietly can be left out with them.
+- On Linux, speech follows the system default output, even during a sentence. Peregrine leaves the system default and other apps alone.
 - Its own voice and other sound from the speakers are taken out of the microphone (Linux with PipeWire; `PEREGRINE_ECHO=off` turns this
   off). What gets through can still make it take its own voice for yours and stop. Some murmurs are misheard and stop it too.
 - A pause of more than about a second can be taken for the end of a request.

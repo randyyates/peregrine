@@ -1,5 +1,5 @@
 """Turns speech into actions: instant commands, early planning, steering, stopping."""
-import json, queue, re, sys, threading, time
+import json, queue, re, sys, threading, time, traceback
 from . import actions, drawing, names, sight
 from .carry import Exchanges
 from .live import CHECKS, MOST, Live
@@ -690,6 +690,7 @@ class Agent:
                 self._work(job)
             except Exception as e:
                 print(f"error: {e!r}", file=sys.stderr, flush=True)
+                traceback.print_exc()
                 self.show("error", str(e))
                 job.failed = f"It failed: {e}"
                 if self.tasks and job.item:

@@ -1,5 +1,5 @@
 """Sound through PulseAudio's commands (PipeWire answers them), speech on an NVIDIA GPU. Standard library only."""
-import os, shutil, subprocess, sys, time
+import json, os, shutil, subprocess, sys, time
 from .. import whisper
 
 PACKAGES = ["faster-whisper", "kokoro-onnx", "nvidia-cublas-cu12", "nvidia-cudnn-cu12", "nvidia-cuda-runtime-cu12",
@@ -92,11 +92,26 @@ def record(name, channels, rate):
     return Recording(CLEAN, 1, rate, canceller) if canceller else Recording(name, channels, rate)
 
 
+def follow_output():
+    """Move even a sentence already playing. Leave other clients and the system default alone."""
+    try:
+        streams = subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"], text=True, timeout=2)
+        for stream in json.loads(streams):
+            props = stream.get("properties", {})
+            if props.get("application.name") == "Peregrine" and props.get("application.process.binary") == "pacat":
+                subprocess.run(["pactl", "move-sink-input", str(stream["index"]), "@DEFAULT_SINK@"],
+                               timeout=2, stderr=subprocess.DEVNULL)  # the sentence may have ended
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
+        print(f"following speakers: {e}", file=sys.stderr, flush=True)
+
+
 def follow(on_change):
     while True:
         sub = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True,
                                env={**os.environ, "LC_ALL": "C"})
         for line in sub.stdout:
+            if "on server" in line:
+                follow_output()
             if "on server" in line or "on source #" in line:    # others include our own pactl calls
                 on_change()
         sub.wait()
@@ -104,7 +119,7 @@ def follow(on_change):
 
 
 def play(rate):
-    return subprocess.Popen(["pacat", "--raw", f"--rate={rate}", "--channels=1", "--format=s16le",
+    return subprocess.Popen(["pacat", "--device=@DEFAULT_SINK@", "--raw", f"--rate={rate}", "--channels=1", "--format=s16le",
                              "--latency-msec=40", "--client-name=Peregrine"], stdin=subprocess.PIPE)
 
 
