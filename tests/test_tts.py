@@ -105,6 +105,42 @@ class SpeakTest(unittest.TestCase):
             setattr(w, name, to)
         self.addCleanup(w.SPOKEN.clear)
 
+    def test_stop_kills_active_player_and_discards_pending_audio(self):
+        player = mock.Mock()
+        with mock.patch.multiple(w, turn=1, jobs=w.queue.Queue(), player=player), mock.patch.object(w, "emit") as emit:
+            w.jobs.put((1, {"say": "Queued.", "n": 2}))
+            w.stop()
+            player.kill.assert_called_once_with()
+            self.assertTrue(w.jobs.empty())
+            emit.assert_called_once_with("done", n=2)
+            w.speak(self.kokoro, 1, {"say": "Cancelled."})
+            w.speak(self.kokoro, w.turn, {"say": "New."})
+            self.assertEqual([call.kwargs["text"] for call in emit.call_args_list[1:]], ["New."])
+
+    def test_stop_during_write_drops_the_next_synthesized_sentence(self):
+        player = mock.Mock()
+        buffered = threading.Event()
+        make = self.kokoro.create_timed
+
+        def synthesize(text, *args, **kwargs):
+            result = make(text, *args, **kwargs)
+            if text == "Two.":
+                buffered.set()
+            return result
+
+        def write(pcm):
+            self.assertTrue(buffered.wait(2))
+            w.stop()
+            raise BrokenPipeError
+
+        player.stdin.write.side_effect = write
+        self.kokoro.create_timed = synthesize
+        with mock.patch.multiple(w, turn=1, player=None, play=lambda: player):
+            w.speak(self.kokoro, w.turn, {"say": "One. Two.", "n": 1})
+            player.kill.assert_called_once_with()
+            player.stdin.write.assert_called_once()
+            self.assertEqual(self.said, ["One."])
+
     def test_all_replies_are_made_in_one_thread(self):
         """The voice model takes most of a second longer for the first sentence in a new one."""
         threads, make = set(), self.kokoro.create_timed

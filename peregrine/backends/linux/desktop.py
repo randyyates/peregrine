@@ -887,6 +887,9 @@ class Desktop:
                 return True
         except GLib.Error:
             pass                            # not KDE's
+        return self.recording(own)
+
+    def recording(self, own):
         try:
             get = lambda what: json.loads(subprocess.check_output(["pactl", "-f", "json", "list", what], timeout=5))
             mics = {s["index"] for s in get("sources") if not s.get("monitor_source")}

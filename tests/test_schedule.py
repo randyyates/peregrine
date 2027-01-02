@@ -366,7 +366,7 @@ class AgentScheduleTest(unittest.TestCase):
         self.assertIn("cannot change the schedule", p.asked[1])
         self.assertEqual(a.scheduler.list, [])
 
-    def test_the_user_comes_first(self):
+    def test_only_stop_and_takeover_interrupt_the_running_commands(self):
         for interrupt in ("takeover", "talk", "stop"):
             a, d, p = self.make(["click 1 1", "SLOW", "SLOW", "click 2 2"], ["done"])
             self.task(a)
@@ -378,8 +378,13 @@ class AgentScheduleTest(unittest.TestCase):
             else:
                 a.final("Stop.")
             until(lambda: self.done)
-            self.assertEqual(self.done, [{"stopped": True} if interrupt == "stop" else {"retry": True}], interrupt)
             until(lambda: a.job is None)
+            if interrupt == "talk":
+                self.assertIn(("click", 2, 2), d.ran)
+                self.assertNotIn("open my mail", p.asked[1])
+                self.assertIn("open my mail", p.asked[2])
+                continue
+            self.assertEqual(self.done, [{"stopped": True} if interrupt == "stop" else {"retry": True}], interrupt)
             self.assertNotIn(("click", 2, 2), d.ran)
 
 

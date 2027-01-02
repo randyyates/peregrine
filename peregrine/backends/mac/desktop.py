@@ -168,6 +168,10 @@ class Desktop:
             over.wait(0.03)
 
     # ---- speaking up unasked ----
+    def recording(self, own):
+        """Another program is using the microphone."""
+        return self.engaged(own)
+
     def engaged(self, own):
         return bool(set(coreaudio.recording()) - {own, os.getpid()})    # Do Not Disturb cannot be read
 

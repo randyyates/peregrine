@@ -301,8 +301,8 @@ class OvertakenTest(Watching):
         a, d, p = self.speak_early()
         a.final("what is our usage")
         until(lambda: self.said("Ninety percent."))
-        self.assertEqual(d.ran, [("press", "a")])
-        self.assertIn("The user spoke while you were working", p.asked[1])
+        self.assertEqual(d.ran, [("press", "a"), ("press", "b")])
+        self.assertIn("The user said: what is our usage", p.asked[1])
 
     def test_so_does_stop(self):
         a, d, p = self.speak_early()
@@ -314,7 +314,7 @@ class OvertakenTest(Watching):
         a, d, p = self.speak_early()
         a.final("what is our usage at")
         until(lambda: self.said("Ninety percent."))
-        self.assertEqual(d.ran, [("press", "a")])
+        self.assertEqual(d.ran, [("press", "a"), ("press", "b")])
         self.assertIn("The user said: what is our usage at", p.asked[1])
 
     def test_a_false_start_leaves_it_alone(self):

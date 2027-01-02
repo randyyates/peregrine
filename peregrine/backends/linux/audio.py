@@ -120,7 +120,7 @@ def follow(on_change):
 
 def play(rate):
     return subprocess.Popen(["pacat", "--device=@DEFAULT_SINK@", "--raw", f"--rate={rate}", "--channels=1", "--format=s16le",
-                             "--latency-msec=40", "--client-name=Peregrine"], stdin=subprocess.PIPE)
+                             "--latency-msec=15", "--client-name=Peregrine"], stdin=subprocess.PIPE)
 
 
 PACKS = bool(shutil.which("ffmpeg"))        # without it the iPhone app reads aloud with a voice of its own

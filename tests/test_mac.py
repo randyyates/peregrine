@@ -461,6 +461,7 @@ class SoundTest(unittest.TestCase):
         t, out = self.later(p.stdin.write, bytes(9000))
         time.sleep(0.02)
         p.kill()
+        self.assertEqual(Speaker.all[0].did, ["close"])
         t.join(0.2)
         self.assertIsInstance(out[0], BrokenPipeError)
         start = time.monotonic()

@@ -287,11 +287,11 @@ class Splash(QtWidgets.QWidget):
 class HeldButton(QtWidgets.QWidget):
     """Something waits to be said until the user's video is paused: a big button in the middle of the left edge of the monitor that
     Peregrine works on. It blinks gently, and never fades so far that it could be missed. Clicking it does not take the keyboard.
-    where: gives the name of the monitor with Peregrine's own desktop, or "" for the main one."""
+    where: gives the name of the monitor with Peregrine's own desktop, or None for the whole desktop."""
     clicked = QtCore.Signal()
     SIZE, PERIOD, FAINT = (132, 168), 2.4, 0.45         # pixels; seconds from bright to bright; how faint it gets in between
 
-    def __init__(self, app, where=lambda: ""):
+    def __init__(self, app, where=lambda: None):
         super().__init__(None, T.ToolTip | T.FramelessWindowHint | T.WindowStaysOnTopHint |
                          T.BypassWindowManagerHint | T.WindowDoesNotAcceptFocus)
         backends.load("desktop").prepare_window(self, "sign")
@@ -309,12 +309,13 @@ class HeldButton(QtWidgets.QWidget):
     def change(self, n):
         """So many things wait."""
         self.n = n
-        if not n:
+        if not n or self.where() is None:
             self.timer.stop()
             return self.hide()
         if not self.isVisible():
             self.began = time.monotonic()
-        self.place()
+        if not self.place():
+            return self.hide()
         self.show()
         self.raise_()
         self.timer.start()
@@ -322,18 +323,23 @@ class HeldButton(QtWidgets.QWidget):
 
     def place(self):
         """Monitors come and go, and Peregrine may move to another."""
-        screen = next((s for s in self.app.screens() if s.name() == self.where()), None) or self.app.primaryScreen()
+        where = self.where()
+        screen = next((s for s in self.app.screens() if s.name() == where), None)
+        if screen is None:
+            return False
         area = screen.geometry()
         at = QtCore.QPoint(area.x(), area.y() + (area.height() - self.height()) // 2)
         if self.pos() != at:
             self.move(at)
+        return True
 
     def light(self, now):
         """From FAINT to 1, in a smooth wave that begins bright."""
         return self.FAINT + (1 - self.FAINT) * (1 + math.cos(2 * math.pi * (now - self.began) / self.PERIOD)) / 2
 
     def blink(self):
-        self.place()
+        if not self.place():
+            return self.hide()
         if time.monotonic() - self.raised > self.PERIOD:
             self.raised = time.monotonic()
             self.raise_()                   # a board or a mark may have been put over it

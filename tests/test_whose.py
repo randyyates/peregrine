@@ -19,6 +19,20 @@ class GateTest(unittest.TestCase):
         self.assertNotIn(e["text"], out.getvalue())         # what others say is not written down
         return answer
 
+    def test_interrupt_requires_positive_identity_even_for_stop(self):
+        for score in (None, -1, 0.1, 0.29):
+            self.assertFalse(whose.interrupt(heard(score, "Stop."), ON))
+        self.assertFalse(whose.interrupt(heard(0.4), {**ON, "voice_match": "strict"}))
+        self.assertFalse(whose.interrupt(heard(0.9), {**ON, "only_me": False}))
+        self.assertTrue(whose.interrupt(heard(0.6), ON))
+
+    def test_playback_does_not_inherit_an_earlier_speaker_match(self):
+        gate = whose.Gate()
+        for score in (None, 0.05, 0.28):
+            self.assertTrue(gate.mine(heard(0.8, ev="maybe"), ON))
+            self.assertFalse(gate.mine(heard(score, "Stop.", "partial"), ON, interrupting=True))
+            self.assertFalse(gate.passed)
+
     def test_the_likeness_decides(self):
         self.assertTrue(self.mine(heard(0.5)))
         self.assertFalse(self.mine(heard(0.1)))
@@ -142,6 +156,10 @@ def play():
     voice._event({"ev": "start", "text": "The ninth.", "secs": 30})
     for _ in range(3):
         hear("Buy one get one free today", 0.05, "partial")
+    for score in (0.05, None, 0.2):
+        box["hear"]({"ev": "match", "like": score, "at": time.monotonic()})
+        hear("Stop.", score, "maybe")
+    box["hear"]({"ev": "match", "like": 0.9, "at": time.monotonic() - 1})
     out["cut in by another"] = bool(voice.hold)
     for _ in range(3):
         hear("wait what about tomorrow", 0.6, "partial")
@@ -150,6 +168,10 @@ def play():
     hear("Buy one, get one free.", 0.05)                 # the same breath: still the user's
     time.sleep(0.3)
     out["same breath"] = len(model.asked)
+    until(lambda: voice.speaking)
+    box["hear"]({"ev": "match", "like": 0.7, "at": time.monotonic()})
+    assert voice.hold and spoken[-1] == {"stop": True}
+    hear("", 0.7)
     box["on"]["Set"]("only_me=off")
     until(lambda: told[-1] == "novoice")
     n = len(model.asked)

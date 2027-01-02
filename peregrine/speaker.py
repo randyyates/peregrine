@@ -88,11 +88,14 @@ class Judge:
     def busy(self):
         return self.model is not None and (self.user is not None or self.kept is not None)
 
-    def like(self, sound):
+    def like(self, sound, *, remember=True):
         """From about 0, somebody else, to 1. SHORT: too little sound to tell. None: nobody to compare with, or it failed."""
         try:
-            self.last = self.model.print(sound)
-            return None if self.user is None else SHORT if self.last is None else round(float(self.last @ self.user), 3)
+            vector = self.model.print(sound)
+            if remember:
+                self.last = vector
+            user = self.user
+            return None if user is None else SHORT if vector is None else round(float(vector @ user), 3)
         except Exception as e:
             print(f"the voice was not compared: {e}", file=sys.stderr, flush=True)
 

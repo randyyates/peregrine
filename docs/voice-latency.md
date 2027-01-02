@@ -31,3 +31,23 @@ The HTTP cancellation test used a loopback server delayed by 600 ms. Five trials
 ## Regression checks
 
 Run `QT_QPA_PLATFORM=offscreen PEREGRINE_BACKEND=fake /usr/bin/python3 -m unittest discover tests` with loopback sockets available. The speech workers have their own dependencies. Run `.venv/bin/python -m unittest tests.test_stt tests.test_latency tests.test_tts tests.test_voice tests.test_whose` as well. The fake desktop records actions without operating real windows.
+
+## Interrupting a spoken reply
+
+With **Only me** enabled, the worker checks the most recent 600 ms of microphone audio every 100 ms while speech continues. It starts with the available audio and pre-roll. The speaker model needs at least 20 usable frames (about 215 ms). The check runs independently of transcription so it can detect a speaker change even during ongoing video dialogue. A match can hold playback but cannot authorize a command. The transcript still goes through the normal command and echo checks. Name-only mode still requires a name, and turning off **Only me** retains the traditional transcript-based interruption behavior.
+
+During playback, both paths require a fresh speaker score of at least 0.34 (0.42 on strict). Calling Peregrine by name or saying “stop” cannot lower that threshold. Linux also attempts PipeWire echo cancellation. Speaker verification alone cannot distinguish a recording of the enrolled speaker from live speech.
+
+### Paced replay on Linux
+
+Five runs per version against commit `11d2beb`. Times in milliseconds from the first non-silent input sample, rounded to the nearest millisecond.
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Median time to stop the player | 804 | 514 |
+| Median time to last detected tone on the virtual speaker monitor | 836 | 548 |
+| Range of last detected tone | 834–843 | 536–563 |
+
+The replay used Kokoro af_heart for a temporary in-memory reference and a separate utterance, “Open the calendar and show me the appointments for tomorrow.” Input was paced at 16 kHz through the real VAD and WeSpeaker model. The harness supplied immediate, stable transcript partials, applied the interruption checks in process, and sent Voice.stop through the TTS command reader to a running pacat process playing a buffered tone. A PipeWire null sink monitor read 5 ms blocks with 10 ms requested capture latency. These figures include monitor buffering and exclude physical microphone, speaker and interprocess transport delays. They describe one synthetic voice and phrase.
+
+In a separate negative check, six Kokoro voices reading a stop request scored at most 0.327 against the installed profile across sliding windows. This small sample does not establish a false acceptance rate.

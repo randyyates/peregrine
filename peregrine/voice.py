@@ -318,6 +318,7 @@ class Voice:
         self.at = self.next = 0             # where in the text the current sentence begins and ends
         self.secs, self.silent = 0.0, float("inf")      # how long that sentence is, and when it was cut off
         self.hold = False                   # the user cut in and has not finished: say nothing
+        self.cancelled = 0
         self.n = 0                          # counts what it was given to say
         self.cut = None                     # (what the user had heard, what was left) at the last interruption
         self.wanted = {}                    # id: who gets the sound that is made for the iPhone app
@@ -365,6 +366,8 @@ class Voice:
         with self.lock:
             if e["ev"] == "done" and e.get("n", self.n) != self.n:
                 return                      # the end of what was stopped: it has more to say since
+            if e["ev"] == "start" and e.get("n") is not None and e["n"] <= self.cancelled:
+                return
             if e["ev"] == "start" and self.speaking:
                 now = time.monotonic()
                 if self.cut and not self.cut[0]:
@@ -435,6 +438,7 @@ class Voice:
         with self.lock:
             if not self.speaking:
                 return
+            self.cancelled = self.n
             now, at = time.monotonic(), 0
             if self.next:
                 start, end, sentence = self.played[-1]

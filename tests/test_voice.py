@@ -126,6 +126,18 @@ class VoiceTest(unittest.TestCase):
         v.played = [(now - 1.5, now - 0.5, "One is here."), (now - 0.5, now + 0.5, "Two is a longer sentence.")]
         return v
 
+    def test_a_late_start_cannot_replace_the_next_reply(self):
+        v = self.voice()
+        old = v.n
+        v.stop()
+        v.say("New reply.", "x", 1)
+        v._event({"ev": "start", "n": old, "text": "Old reply.", "secs": 2})
+        v._event({"ev": "done", "n": old})
+        self.assertTrue(v.speaking)
+        self.assertEqual(v.next, 0)
+        v._event({"ev": "start", "n": v.n, "text": "New reply.", "secs": 2})
+        self.assertEqual(v.played[-1][2], "New reply.")
+
     def test_it_knows_how_far_it_got(self):
         v = self.voice()
         v.stop(hold=True)

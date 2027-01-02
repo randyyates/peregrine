@@ -121,8 +121,13 @@ class Player(Stream):
     def __init__(self, rate):
         super().__init__()
         self.ahead = self.piece = round(rate * AHEAD) * 2
-        self.out, self.closed, self.using = 0, False, threading.Lock()      # out: bytes that the system has not taken yet
+        self.out, self.closed, self.using = 0, False, threading.RLock()      # out: bytes that the system has not taken yet
         self.queue = coreaudio.Queue(rate, self.piece, self._taken)
+
+    def kill(self):
+        super().kill()
+        # Dispose buffered PCM immediately, even if the writer hasn't reached wait().
+        self.wait()
 
     def _taken(self, size):
         with self.changed:

@@ -1,11 +1,12 @@
 """Microphone -> text, all on this machine. Runs in the project's own venv.
 
 stdin:  "gpu" (try GPU recognition without changing the microphone), "on" / "off" (microphone), "partials" / "whole" (report speech while it goes on), "cut" (forget
-        all but the last seconds), "wait MS" (silence after a whole sentence that ends a request),
+        all but the last seconds), "working" / "idle" (also transcribe partial stops during work), "wait MS" (silence after a whole sentence that ends a request),
         "voice" / "novoice" (compare what is said with the user's voice profile), "enrol" / "keep" / "profile" / "leave"
         (make that profile: begin, the last sentence was right, save it, never mind)
-stdout: JSON lines: {"ev": recognition | ready | level | prefix | maybe | resume | final | partial | mic | open | profile | error, ...}
+stdout: JSON lines: {"ev": recognition | ready | level | prefix | maybe | resume | final | partial | match | mic | open | profile | error, ...}
 
+"match": a recent speaker score during playback. The app decides whether it is high enough to interrupt.
 "open": the microphone is on, so from now on it hears. "prefix" is provisional, even before a pause.
 "maybe" goes out after a short pause so the planner can start early; "final"
 follows if the silence lasts (longer after half a sentence, see actions.patience),
@@ -23,6 +24,7 @@ MAYBE = 0.25                            # seconds of silence
 AGAIN = 20                              # seconds until loading is tried again
 WINDOW = 25                             # steps of sound in a partial text
 audio = backends.load("audio")
+working = threading.Event()
 listening, partials, cut = threading.Event(), threading.Event(), threading.Event()
 wait = [actions.NORMAL]                             # seconds: see actions.patience
 lock, rec, mic = threading.Lock(), None, None       # the recorder and the microphone it was started on
@@ -53,7 +55,7 @@ def command(line, recognizer=None):
         return names.call(arg)
     if word == "profile":
         return emit("profile", ok=judge.save())
-    {"voice": judge.load, "novoice": judge.off, "enrol": judge.enrol, "keep": judge.keep, "leave": judge.leave,
+    {"working": working.set, "idle": working.clear, "voice": judge.load, "novoice": judge.off, "enrol": judge.enrol, "keep": judge.keep, "leave": judge.leave,
      "on": listening.set, "off": listening.clear, "partials": partials.set, "whole": partials.clear, "cut": cut.set}[word]()
 
 
@@ -305,7 +307,7 @@ def listen(pipe, ch, vad, transcribe):
             prefix = None
         if partial and partial.done():
             result = partial.result()
-            if partials.is_set() and speech is not None and since == partial_turn and time.monotonic() - partial_at < 0.6:
+            if (partials.is_set() or working.is_set()) and speech is not None and since == partial_turn and time.monotonic() - partial_at < 0.6:
                 emit("partial", since=partial_since, **result)
             partial = None
         if speech is None:
@@ -321,6 +323,13 @@ def listen(pipe, ch, vad, transcribe):
         said.append(talking)
         seen.add(chances)
         steps += 1
+        # Compare recent speech independently of Whisper, even if a video
+        # started the utterance. Never overwrite a lesson's last sentence.
+        if (talking and partials.is_set() and judge.user is not None and judge.kept is None
+                and seen.real(True) and not cut.is_set() and time.monotonic() - at < 0.15):
+            like = judge.like(tail[-6 * HOP:], remember=False)
+            if like is not None and like >= 0 and partials.is_set() and listening.is_set():
+                emit("match", like=like, at=at)
         if cut.is_set():
             if prefix:
                 prefix.cancel()
@@ -345,7 +354,8 @@ def listen(pipe, ch, vad, transcribe):
             if guessed is not None:
                 emit("resume")
                 guessed = None
-            if partials.is_set() and not partial and steps >= 3 and seen.real(judge.busy()) and time.monotonic() - at < 0.15:
+            if ((partials.is_set() or working.is_set()) and not partial and steps >= 3
+                    and seen.real(judge.busy()) and time.monotonic() - at < 0.15):
                 steps, partial_at, partial_since = 0, at, max(since, at - WINDOW * HOP / RATE)
                 partial_turn = since
                 partial = decoder.submit(understand, speech[-WINDOW:], said[-WINDOW:], transcribe)

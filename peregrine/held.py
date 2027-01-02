@@ -1,11 +1,11 @@
-"""What Peregrine would say while the user watches a video: it waits here, and a button on its desktop blinks for as long as anything
-does. The user pauses the video and clicks it, and hears all of it, once. See HeldButton in gui.py for the button."""
+"""Speech queued during playback or recording."""
 import json, threading, time
 from collections import namedtuple
 
-NOTE = "[While the user watches a video, the app holds back what you say, and shows a blinking button on your desktop by itself. They hear it " \
-       "when they click that. This is how their rules on speaking during a video are kept: say what you have to say as usual. Draw no button " \
-       "yourself, and leave their video as it is unless they ask.]\n"
+NOTE = ("[During video playback or recording, the app queues speech. On one screen or your own desktop, "
+        "the user selects “Click to hear me” on the left edge of your screen. On the whole desktop, they hear it "
+        "when playback or recording pauses or they address you. Speak as usual. Do not draw a button or pause "
+        "playback unless asked.]\n")
 PASSING = ("Yes?", "I'm listening.")        # only of use at that moment: never said later
 # job: the request it belongs to, or None. question: what the agent waits on, if it asks for approval. reply: the microphone opens after it
 Item = namedtuple("Item", "text state job question at reply")
@@ -76,5 +76,5 @@ class Held:
         """For the model: what the user has not heard."""
         with self.lock:
             texts = [i.text for i in self.items]
-        return f"The user is or was watching a video, so this waits until they click the button, and they have not heard it yet: " \
+        return f"The app has queued this speech and the user has not heard it yet: " \
                f"{json.dumps(texts, ensure_ascii=False)}. They will: do not repeat it unless they ask" if texts else ""

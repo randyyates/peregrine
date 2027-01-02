@@ -50,6 +50,7 @@ class Job:
         self.planned = False               # only a full planner call needs a conversation reset
         self.preview = False               # heard while speech was still in progress
         self.worked = False                 # it has done more than talk and write things down
+        self.preparing = False              # putting an approval question into words
         self.granted = None                 # a command that the user has approved, but that could not be done as the screen had changed
         self.failed = self.last = ""        # why it failed; the last thing it said
         if committed:
@@ -74,6 +75,8 @@ class Agent:
         self.marked = None                  # the job whose marks are on the screen now
         self.screens = screens              # the monitors, as (name, x, y, w, h): see Overlay.named
         self.board = None                   # the board, while it is open: {"name", "rect", "glass", "aside", "view"}
+        self.screen = None
+        self.screen_changed = lambda: None
         self.chosen = None                  # the view the model asked for in this request: see _look. None: the monitor in use
         self.renew = False                  # the model wrote afresh: only the last exchange is carried on from this request
         self.seen = None                    # what the screen was like in the last screenshot: see Desktop.matches
@@ -100,6 +103,10 @@ class Agent:
         self.open = None                    # (question, command, time, answer) of the last thing held back and not approved
         self.told, self.missed = "", []     # the last such note given; what was said on both sides without the model
         self.phrases = {} if phrases is None else phrases   # replies to questions, and whether they meant yes
+        # The worker owns the planner. Give it new words between turns or as a new
+        # request if this one ends first. Never borrow a scheduled task's approval.
+        self.followups = []
+        self.working = lambda on: None
         self.job, self.question, self.lock = None, None, threading.RLock()
         self.waits = lambda: (SILENCE, QUESTION_MOST)   # how long a question waits: longer while the user is away, at the phone
         self.unasked = lambda: None         # told when a question no longer waits
@@ -150,12 +157,26 @@ class Agent:
                     and (job is None or job is self.job)):
                 self._cancel("Disregard that partial request.")
 
+    def interrupt(self, text):
+        """Act on recognized words without waiting for the end of the utterance."""
+        said = actions.plain(text)
+        with self.lock:
+            if self.job and self.job.go.is_set() and (names.fits(actions.STOP, said) or
+                    not self.question and names.fits(actions.CORRECTION, said)):
+                self.stop("Stopped", talking=True)
+                return True
+        return False
+
     def maybe(self, text):
         """The speaker paused. Start planning, but do nothing yet."""
         with self.lock:
             self.discard_preview(unless=text)
             if self.job and self.job.preview:
                 self.job.preview = False
+                return
+            if self.interrupt(text):
+                return
+            if self.job and self.job.begun and not (self.job.listing or self.job.preparing):
                 return
             if self.job and (self.job.auto or self.job.own and not (self.acting or self.question)):      # the user comes first
                 self._cancel(self._cut() if self.job.own else "The user began to talk.")
@@ -203,6 +224,9 @@ class Agent:
             elif self.question:
                 self.question[1:] = text, early
                 return self.question[0].set()
+            if self.job and self.job.begun and not self.job.listing and not self.interrupt(text):
+                self.followups.append((text, early))
+                return
             if self.job and self.job.raw == text and not self.job.go.is_set():
                 self.job.early, self.job.offer = early, self.offered()
                 before = self._overtaken()
@@ -366,7 +390,8 @@ class Agent:
                 self.question[0].set()
             if self.job and not self.job.go.is_set():
                 self._cancel("Disregard that partial request.")
-            self._cancel("The user stopped you. Do not continue unless asked.")
+            self._cancel("The user stopped you. Remaining commands were dropped. Do not assume success or continue unless asked.")
+            self.followups.clear()
             self.owed = ("", 0.0)
             if self.tasks:
                 self.tasks.pause("you took over the mouse" if why.startswith("You took") else "you said stop") if why else self.tasks.rest()
@@ -589,6 +614,13 @@ class Agent:
         except ValueError:                  # gone, or this system shows only all of it
             rect = None
             desktop.view(None, sight.frame((sx, sy, sw, sh), limit))
+        # A cropped area can span two monitors. Only anchor the button on a single screen.
+        x, y, w, h = rect or (sx, sy, sw, sh)
+        screen = None if chosen == "whole" else next((name for name, left, top, width, height in screens
+            if left <= x and top <= y and x + w <= left + width and y + h <= top + height), None)
+        if screen != self.screen:
+            self.screen = screen
+            self.screen_changed()
         frame = tuple(desktop.frame_size)
         if (rect, frame) == self.shown:
             return ""
@@ -626,7 +658,7 @@ class Agent:
         """A live watch for a scheduled task, which waits for it: nobody is there, and as soon as the user speaks the task gives way, to be
         tried again later. Returns the watch, or None if the task was cancelled."""
         w = Live(self.desktop, seconds, what, area, job.text, checks=checks)
-        self.acting = True                  # speech, "stop" and Meta+Space end it
+        self.acting = True
         self.desktop.watch_pointer(False)
         self.show("acting", f"Watching for {what}")
         try:
@@ -664,7 +696,7 @@ class Agent:
             if self.job.before and planned:
                 self.owed = self.job.before, time.monotonic()       # said and complete: only what followed it was not
             self.job.cancel(note)
-            if self.job.begun or self.question:     # else nothing came of it, and the next conversation never sees it
+            if self.job.begun or self.question or not planned and note.startswith("The user stopped"):
                 self.dropped = note
             self.job = None
             if planned:                     # what was going on before it still is
@@ -687,12 +719,14 @@ class Agent:
                 self._put_back(job)
                 continue
             try:
+                self.working(True)
                 self._work(job)
             except Exception as e:
                 print(f"error: {e!r}", file=sys.stderr, flush=True)
                 traceback.print_exc()
                 self.show("error", str(e))
                 job.failed = f"It failed: {e}"
+                self.missed.append(f"Request {job.text!r} failed: {e}. Remaining commands were dropped. Do not report success.")
                 if self.tasks and job.item:
                     self.tasks.pause("something went wrong")        # the next one would most likely fail too
                 if job.auto:
@@ -705,7 +739,11 @@ class Agent:
                     self.acting, self.running = False, None
                     if self.job is job:
                         self.job = None
+                        if self.followups:
+                            text, early = self.followups.pop(0)
+                            self._start(text, committed=True, raw=text, early=early)
                 self.desktop.watch_pointer(False)
+                self.working(False)
                 self.show("finished", "")
                 if job.auto:
                     self._report(job)
@@ -829,6 +867,7 @@ class Agent:
             job.go.wait()
             if cancelled():
                 return
+            job.begun = True
             for line in lines:
                 if cancelled():
                     return
@@ -845,6 +884,8 @@ class Agent:
                 if actions.risky(verb, args):
                     break
                 self.desktop.run(verb, args, cancelled)
+                if cancelled():
+                    return
             else:
                 if self.lost() and self.speaking() != self.told:        # they still need the reply before this
                     job.begun, job.text = True, f"{job.text} (done already, do not do it again)"
@@ -891,6 +932,8 @@ class Agent:
         ahead, restarts, timely = None, 0, 0            # the screenshot is sent before the wait is over: see Desktop.early; how often too soon
         previous_shot = None
         last_failure, repeats = None, 0
+        pause_video = bool(re.search(r"\bpause (?:the |this )?video\b", actions.plain(job.text)))
+        unverified = None
         moving = False                      # the window in use changes by itself, so that keys need not wait until it does not
         answered = fresh = False            # the user just replied to a question; it was told what they had not heard
         shown, clip = {"say": False}, None
@@ -907,6 +950,7 @@ class Agent:
             state = {"end": None, "did": 0, "errors": [], "used": False, "acted": False, "wait": None}
 
             def on_line(line):
+                nonlocal unverified
                 if ahead and not state["used"]:         # nothing of the reply counts until the wait is over and the screenshot still holds
                     while (ready := ahead.ready()) is None and not cancelled():
                         time.sleep(0.01)
@@ -977,6 +1021,17 @@ class Agent:
                     if verb == "unschedule":
                         n = self.scheduler.remove(*args)
                         return self.show("acting", f"Cancelled {n} scheduled task{'s' if n != 1 else ''}" if n else "Nothing of that is scheduled any more")
+                    if verb in ("say", "done") and (unverified or pause_video and self.desktop.video()):
+                        # A later screenshot can reflect the user's own intervention.
+                        # A failed dispatch cannot establish that we did the work.
+                        reason = unverified or "Playback is still active."
+                        if verb == "done":
+                            job.failed = reason
+                            if auto:
+                                auto["failed"] = reason
+                            return False
+                        if not re.search(r"\b(could not|couldn.t|unable|failed|can.t|cannot|didn.t|still playing)\b", args[0], re.I):
+                            raise ValueError(f"{reason} Do not claim success. Retry safely or explain the failure.")
                     if verb in ("done", "ignore", "confirm", "recall", "watch", "lookouts", "schedules", "view") or verb == "live" and auto:
                         state["end"] = (verb, args)
                         return False
@@ -1038,6 +1093,9 @@ class Agent:
                         shown["say"], state["end"] = True, (verb, args)
                         self.show("silent-mode", "on" if args[0] else "off")
                         return False
+                    if verb == "say" and self.followups and not auto:
+                        self.missed.append(f"Not spoken because the user cut in: {line}")
+                        return
                     if verb == "say" and state.get("hushed"):
                         return None         # told to be quiet: the app has said the only words to that
                     if verb == "say":
@@ -1069,7 +1127,14 @@ class Agent:
                     else:
                         state["acted"] = state["acted"] or verb != "move"
                         began = time.monotonic()
+                        if cancelled():
+                            return False
                         self.desktop.run(*self._given(verb, args), cancelled)
+                        if cancelled():
+                            self.missed.append(f"Interrupted during {line!r}. Its effect is unconfirmed. Later commands were dropped.")
+                            return False
+                        if verb != "move":
+                            unverified = None
                         if verb in ("open", "press", "click", "scroll"):
                             self._observe()
                         if verb in ("click", "drag", "move"):
@@ -1082,6 +1147,10 @@ class Agent:
                     if line.split(" ", 1)[0] in ("click", "drag", "move"):
                         print(f"pointer rejected: {e}", flush=True)
                     state["failed_line"] = line
+                    if line.split(" ", 1)[0] in ("click", "drag", "press", "type", "scroll", "brief", "open"):
+                        unverified = f"{line!r} was not done."
+                    self.missed.append(f"Command {line!r} was not done: {e}. Later commands were skipped. "
+                                       "Verify the result before reporting success.")
                     job.did.append("(that was not done)")
                     return False
 
@@ -1093,6 +1162,11 @@ class Agent:
             if size:
                 prompt = f"{size}\n{prompt}"
             if turn:
+                with self.lock:
+                    if self.followups and not auto:
+                        prompt += "\nThe user also said while you worked. Address this and continue the current task:\n" + "\n".join(
+                            text for text, _ in self.followups)
+                        self.followups.clear()
                 missed, dropped = [*self.missed], self.dropped
             if dropped:
                 prompt = f"[{dropped}]\n{prompt}"
@@ -1187,6 +1261,9 @@ class Agent:
                 dropped = ""
             if cancelled() or job.yields:
                 return
+            if job.failed:
+                self.show("error", job.failed)
+                return
             if recollected:
                 self.recollection.gave()
             self.told, answered = note or self.told, False
@@ -1269,7 +1346,13 @@ class Agent:
                     prompt = f"There are no teaching guides here. Teach from what you know: {job.text}"
                     continue
                 try:
-                    name, guide, new = self._unless(cancelled, lambda: self.lessons.guide(end[1][0], lambda text: self.show("idle", text))) or [None] * 3
+                    topic = end[1][0]
+                    result = self._unless(lambda: cancelled() or self.followups and not auto,
+                                          lambda: self.lessons.guide(topic, lambda text: self.show("idle", text)))
+                    if not result:
+                        prompt = f"The guide for {topic} is still being prepared. Answer the user meanwhile."
+                        continue
+                    name, guide, new = result
                 except (ValueError, RuntimeError, OSError) as e:
                     prompt = f"The teaching guide could not be loaded ({e}). Teach from what you know: {job.text}"
                     continue
@@ -1388,7 +1471,7 @@ class Agent:
 
     def _record(self, seconds, *area, cancelled):
         """The pictures for the model: the frames with their times, then the screen as it is now."""
-        self.acting = True                  # speech, "stop" and Meta+Space end it
+        self.acting = True
         self.desktop.watch_pointer(False)   # but the user may well be playing what it should look at
         self.show("recording", f"Recording {'part of ' if area else ''}the screen for {seconds:g} seconds")
         try:
@@ -1538,7 +1621,13 @@ class Agent:
         if line:
             self.show("held", f"Waiting for your approval: {line}")       # to be read, not heard
         if line or actions.RAW.search(what):
-            what = old[0] if old else self._plainly(line or what, cancelled)
+            if job:
+                job.preparing = True
+            try:
+                what = old[0] if old else self._plainly(line or what, cancelled)
+            finally:
+                if job:
+                    job.preparing = False
         if not what.rstrip().endswith("?"):
             what = re.sub(r"(?<![.!])$", ".", what.rstrip()) + " Shall I?"      # "I'll merge it" sounds like news: nobody answers that
         grave, self.open = bool(line or actions.GRAVE.search(what)), None
@@ -1587,7 +1676,7 @@ class Agent:
         since, and that would be taken for the answer, or lost."""
         q = [threading.Event(), "", False]
         with self.lock:
-            if job and self.job is not job:
+            if job and (self.job is not job or self.followups):
                 return "", "talking"
             self.asking, self.question = what, q
         self.told_user(what)

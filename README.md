@@ -132,7 +132,7 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
     peregrine --version
     peregrine --help            everything else
 
-- **Stop it** by saying "stop", pressing Meta+Space or moving your mouse.
+- **Stop it** by saying "stop", "cancel" or "hold on", correcting the current action, pressing Meta+Space or moving your mouse.
 - **Have it shut up** in any words, such as "be quiet", "stop talking", "stop listening" or "silent mode": it says "Shutting up, sir",
   nothing else, and is quiet. A click or a key silences it without a word.
 - **Have it speak faster or slower:** "speak faster", "talk a bit slower", "you're speaking too fast", "speak at your normal speed". While it
@@ -154,11 +154,12 @@ Open Peregrine from the app menu, press **Meta+Space** and talk. You can also ty
 - **For a call,** say "silent mode", or tick **Silent mode** on the settings page (⚙ in the window) or the menu of its icon. Peregrine goes on listening, but says and
   does nothing until you call it: "Hey Peregrine, which date did they say?" It answers in writing, then is silent again. To approve
   something, say its name too: "Peregrine, yes". Scheduled tasks wait, and reports are only shown. "Silent mode off" or Meta+Space ends it.
-- **While you watch a video** (Linux only), it does not talk over it. A button blinks gently on the left edge of its desktop (its own, or yours if it has none)
-  for as long as it has something to say, and says how many things if there are several. Pause the video, click the button, and you hear all of it, once.
-  Peregrine never pauses the video for this, and what it held back stays behind the button when the video has ended. "Stop", "be quiet", silent mode, or
-  Pause and Off drop it; you can still read it in the window. A question for your approval waits until you have heard it, and a spoken "yes" does not count before.
-  With no video playing it speaks as always. It goes by what browsers and players report to KDE's media controls: something with an album, or a player for
+- **During video playback or microphone recording**, Peregrine queues speech. When it works on one screen or its own desktop,
+  **Click to hear me** blinks on the left edge of that screen. Click it to hear everything waiting, once.
+  Across the whole desktop there is no button. You hear the queue when you pause or speak to Peregrine.
+  Changing the view moves or hides the button immediately. "Stop", "be quiet", silent mode, Pause and Off discard queued speech.
+  Approval questions wait until you hear them.
+  Video detection uses KDE media controls on Linux. Something with an album, or a player for
   sound only, counts as music. A song or a podcast in a browser that names no album looks like a video.
 - **To have it keep watch,** say for example "tell me when Claude is done in my project", "let me know when the cmake build ends" or
   "keep an eye on Nova". It waits for a pause to report. If you must answer something, the microphone opens for 15 seconds. During a
@@ -254,7 +255,8 @@ Code's `/model` picker shows them, then each vendor with a key, and Ollama or LM
 - `openai:gpt-6.3-astra`: the same through an API key, billed by use. Enter it on the settings page or with `peregrine --set-key openai`
 - `anthropic:`, `openai:`, `gemini:`, `openrouter:`, `xai:`, `groq:`, `mistral:`, `deepseek:`: an API key, saved in the desktop
   keyring with `peregrine --set-key VENDOR` or read from the vendor's usual environment variable
-- `ollama:`, `lmstudio:`: models on this computer
+- `ollama:`: models on this computer or through Ollama Cloud, filtered to those that report both image input and text completion. The settings page uses Ollama's own model metadata; vision support alone does not guarantee reliable desktop control
+- `lmstudio:`: models on this computer
 - `custom:`: an OpenAI-compatible server at the address in `PEREGRINE_CUSTOM_URL`
 
 `peregrine --models VENDOR` lists what a vendor offers. Daily use so far has been with the `claude` command; the API vendors are

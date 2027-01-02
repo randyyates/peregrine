@@ -63,7 +63,7 @@ class HeldTest(unittest.TestCase):
 
 class ButtonTest(unittest.TestCase):
     def setUp(self):
-        self.b = gui.HeldButton(app)
+        self.b = gui.HeldButton(app, lambda: app.primaryScreen().name())
         self.addCleanup(self.b.deleteLater)
         self.addCleanup(self.b.hide)
 
@@ -102,10 +102,15 @@ class ButtonTest(unittest.TestCase):
             return mock.Mock(**{"name.return_value": name, "geometry.return_value": QtCore.QRect(x, 0, 2560, 1440)})
         left, right = screen("DP-2", 0), screen("DP-3", 2560)
         self.b.app = mock.Mock(**{"screens.return_value": [left, right], "primaryScreen.return_value": left})
-        for where, x in (("DP-3", 2560), ("", 0), ("DP-9", 0)):         # the last is not connected
+        for where, x in (("DP-3", 2560), ("DP-2", 0)):
             self.b.where = lambda: where
-            self.b.place()
+            self.b.change(1)
+            self.assertTrue(self.b.isVisible())
             self.assertEqual((self.b.x(), self.b.y()), (x, (1440 - self.b.height()) // 2), where)
+        for where in (None, "DP-9"):
+            self.b.where = lambda: where
+            self.b.change(1)
+            self.assertFalse(self.b.isVisible())
 
 
 @unittest.skipIf(linux is None, "needs the Linux backend")
@@ -145,6 +150,68 @@ class VideoTest(unittest.TestCase):
 
 
 # The whole app off screen, as in test_silence.
+WHOLE = r"""
+def play():
+    until(lambda: "hear" in box and "on" in box and "window" in box and getattr(box.get("d"), "shortcut", None))
+    time.sleep(0.5)
+    out, d, voice = {}, box["d"], box["voice"]
+    said = lambda: [o["say"] for o in spoken if "say" in o]
+    over = lambda: voice._event({"ev": "done", "n": voice.n})
+    def ask(text, *lines):
+        model.replies = [list(lines), ["done"]]
+        box["on"]["Ask"](text)
+    shown = lambda s: until(lambda: s in statuses)
+    d.shortcut()
+    until(lambda: ("listening", "Listening") in statuses or box.get("open"))
+    box["hear"]({"ev": "ready"})
+
+    d.shared = (0, 0, 5120, 1440)
+    d.monitors = lambda: [("DP-2", 0, 0, 2560, 1440), ("DP-3", 2560, 0, 2560, 1440)]
+    d.watching_video = True
+    ask("two things please", 'say "First held."', 'say "Second held."', "done")
+    shown(("say", "Second held."))
+    time.sleep(0.7)
+    out["waiting"] = said()
+    button = box["button"]
+    assert not button.isVisible()
+    d.window_in_use = ("Video player", 2800, 100, 800, 500)
+    ask("look at the current screen", "done")
+    until(button.isVisible)
+    assert button.where() == "DP-3" and button.n == 2
+    d.window_in_use = None
+    ask("look at the entire desktop", "done")
+    until(lambda: not button.isVisible())
+    box["on"]["Set"]("desktop=DP-3")
+    until(button.isVisible)
+    assert button.where() == "DP-3"
+    box["on"]["Set"]("desktop=")
+    until(lambda: not button.isVisible())
+    assert not said()
+    d.watching_video = False
+    until(lambda: len(said()) == 2)
+    over()
+    d.recording_audio = True
+    ask("a third thing please", 'say "Third held."', "done")
+    shown(("say", "Third held."))
+    time.sleep(0.7)
+    out["recording"] = said()
+    d.recording_audio = False
+    until(lambda: len(said()) == 3)
+    over()
+    d.watching_video = True
+    ask("one more thing please", 'say "Fourth held."', "done")
+    shown(("say", "Fourth held."))
+    time.sleep(0.7)
+    say("What time is it?")
+    until(lambda: len(said()) == 4)
+    d.watching_video = False
+    time.sleep(1)
+    out["delivered"] = said()
+    sys.__stdout__.write("RESULT " + json.dumps(out) + "\n"); sys.__stdout__.flush()
+    os._exit(0)
+"""
+
+
 PLAY = r"""
 def play():
     until(lambda: "hear" in box and "on" in box and "window" in box and getattr(box.get("d"), "shortcut", None))
@@ -162,6 +229,8 @@ def play():
     until(lambda: ("listening", "Listening") in statuses or box.get("open"))
     box["hear"]({"ev": "ready"})
 
+    box["on"]["Set"]("desktop=DP-3")
+    until(lambda: d.monitor == "DP-3")
     ask("the first thing", 'say "Plain."')
     shown(("say", "Plain."))
     out["no video"] = said(), button()
@@ -239,6 +308,8 @@ def play():
     click = lambda: gui.QtCore.QMetaObject.invokeMethod(box["button"], "clicked", gui.QtCore.Qt.QueuedConnection)
     over = lambda: voice._event({"ev": "done", "n": voice.n})
     took = lambda: (box["on"]["takeover"](), time.sleep(0.3), sum("You took over" in s[1] for s in statuses))[2]
+    box["on"]["Set"]("desktop=DP-3")
+    until(lambda: d.monitor == "DP-3")
     d.watching_video = True                         # a report with a question, while it does not listen
     box["report"]("Claude asks which one you want.", True)
     time.sleep(1.2)
@@ -271,7 +342,13 @@ def play():
 """
 KEEP = r"""
 class Button(gui.HeldButton):
-    def __init__(self, *a): super().__init__(*a); box["button"] = self
+    def __init__(self, *a):
+        super().__init__(*a)
+        box["button"] = self
+        # Give the offscreen Qt display the same names as the simulated monitors.
+        display = self.app.primaryScreen()
+        self.app = types.SimpleNamespace(screens=lambda: [
+            types.SimpleNamespace(name=lambda n=n: n, geometry=display.geometry) for n in ("DP-3", "DP-2", "")])
 gui.HeldButton = Button
 """
 
@@ -285,6 +362,13 @@ class AppTest(unittest.TestCase):
         line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
         self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
         return json.loads(line.split("RESULT ", 1)[1])
+
+    def test_delivery_on_pause_and_address(self):
+        out = self.play(WHOLE)
+        self.assertEqual(out["waiting"], [])
+        self.assertEqual(out["recording"], ["First held.", "Second held."])
+        self.assertEqual(out["delivered"], ["First held.", "Second held.", "Third held.", "Fourth held."])
+
 
     def test_a_report_that_asks_and_a_mouse_on_its_way(self):
         out = self.play(OWN)

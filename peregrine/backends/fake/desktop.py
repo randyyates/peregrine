@@ -125,9 +125,14 @@ class Desktop:
     def follow_pointer(self, on_move):
         self.following = on_move
 
+    def recording(self, own):
+        """Another program is using the microphone."""
+        return self.recording_audio
+
     def engaged(self, own):
         return False
 
+    recording_audio = False
     watching_video = False                  # what video() gives
 
     def video(self):

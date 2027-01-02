@@ -312,6 +312,47 @@ def play():
         self.assertEqual([m[1] for m in out["made"]], ["high", "high"])
         self.assertEqual((out["made"][1][0], out["saved"], out["shown"]), ("claude:sonnet", "high", "high"))
 
+    def test_partial_stop_during_work_without_playback(self):
+        script = r"""
+def play():
+    until(lambda: "hear" in box and getattr(box.get("d"), "shortcut", None))
+    d = box["d"]
+    d.shortcut()
+    until(lambda: box.get("open"))
+    box["hear"]({"ev": "ready"})
+    entered, stopped = threading.Event(), threading.Event()
+    def run(verb, args, cancelled):
+        d.ran.append(verb)
+        entered.set()
+        until(cancelled)
+        stopped.set()
+    d.run = run
+    model.replies = [["click 1 2", "press k", "done"]]
+    say("Pause the video.")
+    assert entered.wait(3)
+    def partial(text):
+        box["hear"]({"ev": "partial", "text": text, "since": time.monotonic()})
+    partial("That sounds good.")
+    assert not stopped.wait(0.08)
+    partial("Hold on.")
+    assert stopped.wait(0.2)
+    model.replies = [["done"]]
+    say("What did you do?")
+    until(lambda: len(model.asked) == 2)
+    sys.__stdout__.write("RESULT " + json.dumps([d.ran, model.asked[-1]]) + "\n"); sys.__stdout__.flush()
+    os._exit(0)
+"""
+        with tempfile.TemporaryDirectory() as home:
+            env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}
+            env.pop("PEREGRINE_VAULT", None)
+            run = subprocess.run([sys.executable, "-c", SETUP + script + RUN], env=env, capture_output=True, text=True,
+                                 timeout=40, stdin=subprocess.DEVNULL)
+        line = next((x for x in run.stdout.splitlines() if "RESULT " in x), None)
+        self.assertTrue(line, run.stdout[-3000:] + run.stderr[-3000:])
+        ran, prompt = json.loads(line.split("RESULT ", 1)[1])
+        self.assertEqual(ran, ["click"])
+        self.assertIn("commands were dropped", prompt)
+
     def test_a_reply_that_was_never_heard_is_weighed_again(self):
         with tempfile.TemporaryDirectory() as home:
             env = {**os.environ, "HOME": home, "PEREGRINE_BACKEND": "fake", "QT_QPA_PLATFORM": "offscreen"}

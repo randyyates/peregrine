@@ -245,6 +245,61 @@ class AgentTest(unittest.TestCase):
         self.assertIn("Starting afresh", p.asked[2])
         self.assertNotIn("Four.", p.asked[2])           # only the last exchange stays
 
+    def test_work_survives_speech(self):
+        a, d, p = self.make(["click 1 2", "SLOW", "press k"], ["done"])
+        a.final("play that video")
+        until(lambda: d.ran)
+        a.maybe("That sounds good")
+        a.final("That sounds good")
+        until(lambda: a.job is None)
+        self.assertEqual(d.ran, [("click", 1, 2), ("press", "k")])
+        self.assertIn("That sounds good", p.asked[-1])
+
+    def test_interruption_before_final_transcript(self):
+        for words in ("Stop", "Cancel", "Hold on", "No, click the other one", "Don't press that"):
+            a, d, p = self.make(["click 1 2", "SLOW", "press k"])
+            a.final("play that video")
+            until(lambda: d.ran)
+            job = a.job
+            self.assertFalse(a.interrupt("That sounds good"))
+            self.assertTrue(a.interrupt(words), words)
+            self.assertTrue(job.cancelled.wait(0.1))
+            until(lambda: a.running is None)
+            self.assertEqual(d.ran, [("click", 1, 2)])
+
+    def test_failed_pause_is_not_success(self):
+        a, d, p = self.make(["click 1 2"], ["press k"], ['say "The video is paused."', "done"],
+                            ['say "I could not pause the video."'])
+        d.watching_video = True
+        d.matches = lambda *args: False
+        a.final("Pause the video")
+        until(lambda: a.job is None)
+        self.assertFalse(d.ran)
+        for i, line in enumerate(("click 1 2", "press k"), 1):
+            self.assertIn(f"Command {line!r} was not done", p.asked[i])
+        self.assertNotIn(("say", "The video is paused."), self.shown)
+        self.assertIn(("say", "I could not pause the video."), self.shown)
+
+    def test_a_user_pausing_does_not_make_a_rejected_command_succeed(self):
+        a, d, p = self.make(["press k"], ['say "I paused it."'], ["done"])
+        d.matches = lambda *args: False
+        a.final("Pause the video")
+        until(lambda: a.job is None)
+        self.assertNotIn(("say", "I paused it."), self.shown)
+        self.assertNotIn(("idle", "Done"), self.shown)
+
+    def test_pause_verified_after_retry(self):
+        a, d, p = self.make(["click 1 2"], ["press k"], ['say "It is paused."', "done"])
+        d.watching_video = True
+        d.matches = lambda seen, where: where == "most"
+        def pause(verb, args, cancelled):
+            self.assertEqual((verb, args[0]), ("press", "k"))
+            d.watching_video = False
+        d.run = pause
+        a.final("Pause the video")
+        until(lambda: a.job is None)
+        self.assertIn(("say", "It is paused."), self.shown)
+
     def test_runs_turns_until_done(self):
         a, d, p = self.make(["click 1 2"], ["press ctrl+s", "done", "click 9 9"])
         a.final("save the file please now")

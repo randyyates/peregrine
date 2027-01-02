@@ -273,7 +273,7 @@ class AgentTasksTest(unittest.TestCase):
         until(lambda: d.ran)
         self.assertIn("The user said: do a and then b", self.p.asked[-1])
 
-    def test_the_user_comes_first_and_the_task_goes_on_after(self):
+    def test_the_task_finishes_while_the_user_asks_something_else(self):
         a, d = self.make(["press a", "SLOW", "SLOW", "press x", "done"], ['say "Noon."', "done"], ["press b", "done"])
         a.tasks.go()
         a.tasks.add("Do a")
@@ -282,12 +282,8 @@ class AgentTasksTest(unittest.TestCase):
         self.assertFalse(a.go_on())
         a.final("what time is it")
         until(lambda: ("say", "Noon.") in self.shown and not a.job)
-        self.assertEqual(states(a.tasks), [(1, "now")])     # not finished by the answer to something else
-        self.assertIn("at task 1", self.p.asked[1])
-        self.assertIn("Task 1 comes back to you by itself", self.p.asked[1])
-        self.assertEqual(self.finish(a), 1)
-        self.assertIn("You were at it before", self.p.asked[2])
-        self.assertEqual((states(a.tasks), [k for _, k in d.ran]), ([(1, "done")], ["a", "b"]))
+        self.assertIn("what time is it", self.p.asked[1])
+        self.assertEqual((states(a.tasks), [k for _, k in d.ran]), ([(1, "done")], ["a", "x"]))
 
     def test_its_words_are_not_joined_to_the_users(self):
         a, d = self.make(["SLOW", "press a"], ["done"])

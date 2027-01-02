@@ -5,7 +5,7 @@ stdin:  JSON lines {"say": text, "voice": name, "speed": x, "n": number}, {"stop
 stdout: JSON lines {"ev": ready | start | done | error, "text": sentence}
         or {"ev": "sound", "id": id, "data": an AAC file in base64, "last": bool}, one for each piece of what was to be made.
         If that fails, "data" is null and "last" is true.
-"done" has the "n" of the last thing said. "start" also has "secs", its length, and "marks": [[second, position in the text],
+"done" has the "n" of the last thing said. "start" identifies its job by "n" and also has "secs", its length, and "marks": [[second, position in the text],
 ...], when each word begins. A sentence that is the end of one played before in the same voice and at the same speed, from
 one of its words on, is played from that very sound on: this is how it picks up again.
 """
@@ -78,7 +78,6 @@ def emit(ev, **kw):
 
 
 def stdin_loop():
-    global turn
     for line in sys.stdin:
         job = json.loads(line)
         if "say" in job:
@@ -90,11 +89,25 @@ def stdin_loop():
         elif "wake" in job:
             wake()
         else:
-            with lock:
-                turn += 1
-                if player:
-                    player.kill()
+            stop()
     os._exit(0)                         # the app went away
+
+
+def stop():
+    """Cancel in-flight synthesis and discard queued replies before reading another say."""
+    global turn
+    with lock:
+        turn += 1
+        if player:
+            player.kill()
+    last = None
+    while True:
+        try:
+            _, last = jobs.get_nowait()
+        except queue.Empty:
+            break
+    if last:
+        emit("done", n=last.get("n"))
 
 
 def sentences(text):
@@ -201,7 +214,7 @@ def speak(kokoro, mine, job):
             player = play()
         SPOKEN.append(part)
         steps = {"made": round((made - began) * 1000), "waited": round((time.monotonic() - made) * 1000)} if first else {}
-        emit("start", text=part[0], secs=len(part[3]) / 24000, marks=part[4], **steps)
+        emit("start", n=job.get("n"), text=part[0], secs=len(part[3]) / 24000, marks=part[4], **steps)
         try:
             player.stdin.write(part[3].tobytes())
             player.stdin.close()

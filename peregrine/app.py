@@ -431,7 +431,7 @@ def serve(a):
         phone = QtCore.Signal(object)       # the iPhone and its pairing: see pairing()
         lesson = QtCore.Signal(str, bool)   # what to read aloud, and whether it goes on: see whose.Lesson
         cleared = QtCore.Signal()
-        held = QtCore.Signal(int)           # how many things it holds back during a video: see held.py
+        held = QtCore.Signal(int)           # queued speech or a change of screen
         draw = QtCore.Signal(object)        # a mark on the screen, or "clear": see Overlay
 
     bridge, st = Bridge(), {"on": False, "paused": False, "ready": False, "open": False, "heard": time.monotonic(), "used": time.monotonic(),
@@ -526,44 +526,58 @@ def serve(a):
     def aloud():
         return conf["voice"] and st["speech"] and not silence.on and not phone_quiet()
 
-    # ---- during a video: peregrine/held.py ----
+    def button_screen():
+        return conf["desktop"] or agent.screen
+
+    def takeover():
+        if conf["desktop"] and (len(held) or time.monotonic() - st.get("clicked", -9) < 5):
+            return
+        agent.takeover()
+
+    def media_active():
+        return desktop.video() or desktop.recording(speech.p and speech.p.pid)
+
     def hold_back(text, state="say"):
-        """Whether this is not said now, because the user is watching a video. It waits for the button then."""
-        if not (held.follows(agent.running) or desktop.video()):
+        if not (held.follows(agent.running) or media_active() or len(held) and button_screen() is None):
             return False
         if text in PASSING or text == QUIET:
             return True                     # the pill shows it, and later it would mean nothing
         held.add(text, state, agent.running, agent.question if state == "confirm" else None)
         agent.told_user("")                 # not heard yet, so no "yes" can be meant for it
-        print("held back during a video", flush=True)
+        print("held back during playback or recording", flush=True)
         return True
 
-    def say_held():
-        """The user clicked the button: they hear all that waits, once. Whether the video is paused is up to them."""
+    def say_held(clicked=False):
+        # A poll or click queued before a mode switch can arrive after it.
+        if not aloud() or clicked != (button_screen() is not None):
+            return
         items = held.take()
         if not items:
             return
-        st["clicked"] = st["heard"] = time.monotonic()
+        st["heard"] = time.monotonic()
+        if clicked:
+            st["clicked"] = time.monotonic()
         at_computer()
         for i in items:
             voice.say(i.text, conf["voice_name"], conf["voice_speed"], quick=i.state == "say")
         speech.tell("partials")
         agent.told_user(items[-1].text)
-        agent.missed.append("The user has now clicked the button and hears what was held back during their video")
+        agent.missed.append("The queued speech is now being delivered")
         if any(i.reply for i in items):
             st["reply"] = True              # the microphone opens when it has been said: see tick()
+
+    def check_media():
+        try:
+            if not media_active() and not voice.hold and time.monotonic() - st["talking"] > 0.4:
+                say_held()
+        finally:
+            st["checking_media"] = False
 
     def drop_held():
         """The user wants quiet, or stopped what was going on: what waits is as over as what was being said."""
         gone = held.drop()
         if gone:
-            agent.missed.append(f"This was held back during a video and then dropped, so the user never heard it: {json.dumps(gone)}")
-
-    def takeover():
-        """The user's mouse came onto the desktop it works on. On its own desktop they may only be on their way to the button, or back."""
-        if conf["desktop"] and (len(held) or time.monotonic() - st.get("clicked", -9) < 5):
-            return
-        agent.takeover()
+            agent.missed.append(f"This was held back during playback or recording and then dropped, so the user never heard it: {json.dumps(gone)}")
 
     # ---- the iPhone app: peregrine/phone.py ----
     asked = {}                              # the question's id at the phone: the agent's question it stands for
@@ -1052,6 +1066,8 @@ def serve(a):
             monitor = old
         else:
             conf.update(keys.save(desktop=monitor))
+            agent.screen = None
+            agent.screen_changed()
             agent.missed.append(own_note(monitor, overlay.named).strip() or
                                 "[You work on the user's own desktop again, and share its mouse and keyboard.]")
             show("idle", f"I now work on my own desktop, on {spoken(monitor, overlay.named)}" if monitor else "I now work on your desktop")
@@ -1156,6 +1172,8 @@ def serve(a):
         """Open or close the microphone. Every way to open it leads through here: switched off, it stays closed."""
         with changing:
             speech.listen(on and not st["stopped"])
+            if on and agent.running:
+                agent.working(True)
 
     def ears(how):
         """The user clicked "listen", "pause" or "off". Nothing else ends "off"."""
@@ -1337,7 +1355,7 @@ def serve(a):
             st["phone"].push("report")
         agent.missed[:] = [*agent.missed[-20:], f"You reported, about what you keep an eye on: {text}" +
                            (f" (What you know of it: {full[:1500]})" if full else "")]
-        if not silence.on and not desktop.engaged(speech.p and speech.p.pid):
+        if not silence.on and (desktop.recording(speech.p and speech.p.pid) or not desktop.engaged(speech.p and speech.p.pid)):
             agent.told_user(text)
             show("say", text)
             st["reply"] = needs_answer and not held.reply(text)     # the microphone opens when it has been said: see tick()
@@ -1532,6 +1550,12 @@ def serve(a):
         if lesson.hear(e):
             st["heard"] = time.monotonic()
             return
+        if kind == "match":
+            if (voice.speaking and st["on"] and not st["paused"] and not silence.on
+                    and not lesson.on and not names.only and speech.voice
+                    and time.monotonic() - e["at"] < 0.15 and whose.interrupt(e, conf)):
+                cut_in("voice match")
+            return
         if kind == "prefix":
             own = voice.recent(e["since"])
             text = "" if st["paused"] or silence.on else for_me(text, e) or ""
@@ -1548,7 +1572,7 @@ def serve(a):
                     st["previewed"] = e["since"]
             return
         own = voice.recent(e.get("since", 0)) if kind in ("partial", "maybe", "final") else ""
-        mine = kind not in ("partial", "maybe", "final") or gate.mine(e, conf, own)
+        mine = kind not in ("partial", "maybe", "final") or gate.mine(e, conf, own, interrupting=voice.speaking)
         if silence.on:                      # nothing is planned ahead, printed or saved
             text = without_echo(text, own, e.get("since", 0), voice.stopped(), voice.hold, e.get("ended")) if own and text else text
             if kind == "final" and text and not phantom(text):
@@ -1560,7 +1584,11 @@ def serve(a):
                 if voice.hold:
                     carry_on()
             return
-        if kind == "partial":               # only while Peregrine is talking
+        if kind == "partial":
+            if mine and st["on"] and not st["paused"] and not lesson.on and agent.job:
+                words = for_me(strip_echo(text, own), e)
+                if words:
+                    agent.interrupt(words)
             if not voice.speaking:
                 ear.forget()
             elif st["on"] and ear.check(text, own) and for_me(strip_echo(text, own), e) is not None:
@@ -1595,6 +1623,8 @@ def serve(a):
                             listen(True)
                         st["heard"] = time.monotonic()
                         show("said", names.own or "Peregrine")
+                        if len(held) and button_screen() is None:
+                            return say_held()
                         show("say", "Yes?")
                 return
             text = asked
@@ -1660,6 +1690,8 @@ def serve(a):
             heard, text = text, rest
             if not text:
                 show("said", heard)
+                if len(held) and button_screen() is None:
+                    return say_held()
                 return show("say", "Yes?")
         st["heard"] = time.monotonic()
         if kind == "maybe" and (switch(text) or pace(text, cut) or theme(text) or wish(text) is not None or hushes(text) and idle()):
@@ -1678,6 +1710,12 @@ def serve(a):
         elif kind == "final":
             at_computer()
             only_talk = quiet and stop and idle() and not (asking or "").rstrip().endswith("?")
+            if len(held) and button_screen() is None and not (stop or hushes(text) or switch(text) or wish(text) is not None):
+                if held.holds(agent.question):
+                    say_held()
+                    show("said", text)
+                    return  # speech before a queued question cannot approve it
+                say_held()
             request(text, early=early, cut=cut)
             if only_talk:                   # "stop", and there was nothing to stop but its talking
                 shut_up()
@@ -1726,6 +1764,13 @@ def serve(a):
     watcher.happened = tasks.heard
     agent.recollection, agent.recent = recollection, carry.Exchanges(history)
     agent.rules, agent.reports, agent.fit = rules, reporter, lambda: fit()
+    def working(on):
+        try:
+            speech.tell("working" if on else "idle")
+        except (OSError, ValueError):
+            pass  # the speech worker exited, and the command worker must keep running
+
+    agent.working = working
     agent.talking = lambda: voice.speaking or voice.hold or held.holds(agent.question) or time.monotonic() - st["talking"] < 1
     scheduler = agent.scheduler = schedule.Scheduler(begin, reporter.put, lambda: (bridge.schedules.emit(scheduler.entries()), awake()),
                                                      scripting=scripting)
@@ -1762,9 +1807,10 @@ def serve(a):
     bridge.subtitle.connect(subtitles.change)
     overlay = Overlay(app)
     bridge.draw.connect(overlay.apply)
-    button = HeldButton(app, lambda: conf["desktop"])
+    button = HeldButton(app, button_screen)
     bridge.held.connect(button.change)
-    button.clicked.connect(in_turn(say_held))
+    agent.screen_changed = lambda: bridge.held.emit(len(held))
+    button.clicked.connect(in_turn(lambda: say_held(True)))
     window = Window(COLORS, run(typed), in_turn(ears), run(use), run(setting), conf, run(clear_history), run(unwatch),
                     run(scheduler.remove), run(preview), models=planner.available, tasks=run(change_tasks), accounts=run(accounts),
                     pairing=in_turn(pairing))
@@ -1835,6 +1881,9 @@ def serve(a):
         if st.get("quit"):                  # Qt must be told from its own thread
             return app.quit()
         now = time.monotonic()
+        if len(held) and button_screen() is None and not st.get("checking_media"):
+            st["checking_media"] = True
+            run(check_media)()
         if not voice.unheard:
             st["waiting"] = now
         elif now - st.get("waiting", now) > 15:     # a television or a song, not the user

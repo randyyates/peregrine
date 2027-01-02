@@ -180,6 +180,31 @@ class VoiceTest(unittest.TestCase):
             stt_worker.listen(pipe, 1, vad, lambda x, *a: self.asked.append(len(x)) or "Open Safari.")
         return {e["ev"]: e for e in map(json.loads, out.getvalue().splitlines()) if e["ev"] != "error"}      # that the sound ended
 
+    def test_work_gets_partials_while_voice_is_silent(self):
+        def immediate(fn, *args):
+            result = stt_worker.futures.Future()
+            result.set_result(fn(*args))
+            return result
+        with mock.patch.object(stt_worker.decoder, "submit", immediate):
+            stt_worker.command("working")
+            self.addCleanup(stt_worker.working.clear)
+            heard = self.listen()
+            self.assertIn("partial", heard)
+            self.assertIn("final", heard)
+            stt_worker.command("idle")
+            self.assertNotIn("partial", self.listen())
+
+    def test_voice_match_before_any_transcript(self):
+        stt_worker.partials.set()
+        self.addCleanup(stt_worker.partials.clear)
+        self.assertNotIn("match", self.listen(0.3))
+        self.teach(200, 200, 200, 200)
+        self.judge.load()
+        self.assertNotIn("match", self.listen(0.1))
+        self.assertGreater(self.listen(0.3)["match"]["like"], 0.9)
+        stt_worker.partials.clear()
+        self.assertNotIn("match", self.listen(0.3))
+
     def test_the_worker_sends_the_likeness_along(self):
         self.assertNotIn("like", self.listen()["final"])     # not asked to compare
         self.teach(200, 200, 200, 200)

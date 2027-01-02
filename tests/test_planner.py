@@ -18,8 +18,31 @@ class Server(BaseHTTPRequestHandler):
         data = b"data: " + (obj if isinstance(obj, bytes) else json.dumps(obj).encode()) + b"\n\n"
         self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) + (b"0\r\n\r\n" if end else b""))
         self.wfile.flush()
+    def json(self, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/api/tags":
+            self.json(self.server.tags if self.server.tags is not None else {"models": [
+                {"name": "local-vision", "model": "local-vision",
+                 "capabilities": ["completion", "vision", "tools"],
+                 "details": {"parameter_size": "27B", "context_length": 262144}},
+                {"name": "text-only", "model": "text-only", "capabilities": ["completion", "tools"]},
+                {"name": "legacy:cloud", "model": "legacy:cloud", "remote_host": "https://ollama.com"},
+                {"name": "unknown-local", "model": "unknown-local"}
+            ]})
+            return
+        self.json({"data": []})
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/show":
+            self.json(getattr(self.server, "details", {}).get(body["model"], {"capabilities": ["completion"]}))
+            return
         self.seen.append((self.path, dict(self.headers), body))
         self.ports.add(self.client_address[1])
         if body["model"] == "stall" and not self.server.waiting.is_set():
@@ -47,6 +70,13 @@ class Server(BaseHTTPRequestHandler):
                 self.chunk({"choices": [{"delta": {"content": t}}]})
             self.chunk({"choices": [], "usage": {"prompt_tokens": 700, "completion_tokens": 9}})
             self.chunk(b"[DONE]", end=True)
+
+
+
+class ModelsServer(ThreadingHTTPServer):
+    def __init__(self, *args, **kwargs):
+        self.tags = self.details = None
+        super().__init__(*args, **kwargs)
 
 
 class LinesTest(unittest.TestCase):
@@ -90,7 +120,7 @@ class LinesTest(unittest.TestCase):
 
 class PlannerTest(unittest.TestCase):
     def setUp(self):
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        self.server = ModelsServer(("127.0.0.1", 0), Server)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
         Server.seen.clear(); Server.ports.clear()
@@ -287,6 +317,25 @@ class PlannerTest(unittest.TestCase):
         self.assertIn("0-1000 grid", p.prompt)
         self.assertEqual(actions.from_grid("click", [500, 1000, "right"], (1536, 864)), [768, 864, "right"])
         self.assertEqual(actions.from_grid("scroll", [500, 500, 3], (1536, 864)), [768, 432, 3])
+
+    def test_ollama_offers_only_models_that_accept_images(self):
+        from unittest import mock
+        with mock.patch.dict(planner.VENDORS, {"ollama": (self.url, None)}):
+            self.assertEqual(planner.list_models("ollama"), ["local-vision"])
+
+    def test_ollama_with_no_models_offers_none(self):
+        from unittest import mock
+        import io
+        with mock.patch.object(planner.urllib.request, "urlopen") as fetch:
+            fetch.return_value.__enter__.return_value = io.BytesIO(b'{"models": []}')
+            self.assertEqual(planner.ollama_models(), [])
+
+    def test_older_ollama_checks_each_models_capabilities(self):
+        from unittest import mock
+        self.server.tags = {"models": [{"name": "old"}, {"name": "vision"}]}
+        self.server.details = {"old": {}, "vision": {"capabilities": ["completion", "vision"]}}
+        with mock.patch.dict(planner.VENDORS, {"ollama": (self.url, None)}):
+            self.assertEqual(planner.list_models("ollama"), ["vision"])
 
     def test_names(self):
         self.assertEqual(planner.split("ollama:qwen3:8b"), ("ollama", "qwen3:8b"))

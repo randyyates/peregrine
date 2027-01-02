@@ -32,15 +32,27 @@ def enrolled():
     return os.path.exists(paths.PROFILE)
 
 
+def interrupt(e, conf):
+    """Without words to rule out echoes, require a full sentence's confidence."""
+    like = e.get("like")
+    return (conf["only_me"] and like is not None
+            and like >= round(needed(2) + max(0, LIMITS.get(conf["voice_match"], 0)), 3))
+
+
 class Gate:
     """Whether a piece of speech is the user's."""
     def __init__(self):
         self.passed = False                 # part of what is being said was the user's: then the rest of it counts too
 
-    def mine(self, e, conf, own=""):
+    def mine(self, e, conf, own="", *, interrupting=False):
         """e: a partial, maybe or final from the speech worker. own: what Peregrine said meanwhile. Once it knows the user's voice, only that
         counts: what is too short to have a voice, with a likeness of -1, is a noise."""
         like, text = e.get("like"), e.get("text") or ""
+        if interrupting and conf["only_me"]:
+            # No missing scores, inherited matches or discounts for "stop".
+            accepted = interrupt(e, conf)
+            self.passed = accepted and e["ev"] == "maybe"
+            return accepted
         passed = self.passed
         if e["ev"] == "final":
             self.passed = False

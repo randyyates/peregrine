@@ -287,7 +287,13 @@ INSTANT = [
 ]
 LIST = re.compile(r"(?:(?:please|hey peregrine|peregrine|ok|okay) )*(?:(show|open|bring up)|hide|close|put away)(?: me)? (?:the|your|my) "
                   r"(?:task list|list of tasks)(?: (?:again|please))*")      # needs no model, and interrupts nothing
-STOP = re.compile(r"(please )?(stop|cancel|never ?mind|stop it|halt|abort)( peregrine| that| now)?")
+ADDRESS = r"(?:(?:hey )?(?:peregrine|perry) )?(?:please )?"
+STOP = re.compile(ADDRESS + r"(?:stop|cancel|hold on|never ?mind|stop it|halt|abort)(?: peregrine| that| now| please)?")
+CORRECTION = re.compile(ADDRESS + r"(?:(?:no|wait|actually) )?(?:"
+                        r"(?:don'?t|do not) (?:do|click|press|use|type|open|send|select|close|delete|go|move|run|save|touch)\b.*"
+                        r"|(?:that.s the )?wrong (?:one|window|button|file|tab)\b.*|not (?:that|this|there|the other)\b.*|i meant .+"
+                        r"|(?:click|press|use|open|select) .+ instead|instead .+)"
+                        r"|" + ADDRESS + r"(?:no|actually) (?:don'?t|stop|(?:click|press|use|open|select|go|the other) .+)")
 UNWATCH = re.compile(r"(?:(?:please|ok|okay|peregrine) )*(?:you can )?(?:stop|cancel|end|quit) (?:the |your )?(?:live )?watch(?:ing)?"
                      r"(?: (?:it|that|this|(?:the|my) screen))?(?: (?:now|please|peregrine))*")      # ends live watches: see Agent.end_live
 AGREE = r"(?:yes|yeah|yep|yup|sure|sure thing|ok|okay|confirm|confirmed|approved|affirmative|do it|do that|go ahead|go for it|" \
